@@ -12,11 +12,14 @@ struct InstalledSpacemanSnapshotSource: WorkspaceMapSnapshotSource {
         let config = try run(executable, arguments: ["config", "show", "--json"])
         let state = FileManager.default.homeDirectoryForCurrentUser
             .appending(path: "Library/Application Support/Spaceman/workspace-state.json")
-        let stateData = try Data(contentsOf: state)
+        let stateData = try? Data(contentsOf: state)
         let applications = NSWorkspace.shared.runningApplications.compactMap { application -> SpacemanApplication? in
             guard application.processIdentifier > 0 else { return nil }
             return SpacemanApplication(
                 pid: Int(application.processIdentifier),
+                launchedAt: application.launchDate.map {
+                    UInt64(($0.timeIntervalSince1970 * 1_000).rounded())
+                },
                 name: application.localizedName ?? application.bundleIdentifier ?? "Application",
                 bundleIdentifier: application.bundleIdentifier
             )

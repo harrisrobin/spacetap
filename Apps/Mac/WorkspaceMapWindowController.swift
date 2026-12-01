@@ -139,6 +139,18 @@ private final class WorkspaceCard: NSView {
                 view.heightAnchor.constraint(equalToConstant: max(1, tile.frame.height * 136 - 4)),
             ])
         }
+        if workspace.tiles.isEmpty {
+            let detail = NSTextField(labelWithString: workspace.tileDetailsAvailable
+                ? "No tiled windows"
+                : "Tile details unavailable")
+            detail.textColor = .secondaryLabelColor
+            addSubview(detail)
+            detail.translatesAutoresizingMaskIntoConstraints = false
+            NSLayoutConstraint.activate([
+                detail.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
+                detail.topAnchor.constraint(equalTo: topAnchor, constant: 48),
+            ])
+        }
     }
 
     @available(*, unavailable)

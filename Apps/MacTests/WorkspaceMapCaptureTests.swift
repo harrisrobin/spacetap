@@ -30,8 +30,8 @@ func hiddenNestedSplit() throws {
         }
         """#.utf8),
         applications: [
-            .init(pid: 700, name: "Notes", bundleIdentifier: "com.apple.Notes"),
-            .init(pid: 800, name: "Mail", bundleIdentifier: "com.apple.Mail"),
+            .init(pid: 700, launchedAt: 99, name: "Notes", bundleIdentifier: "com.apple.Notes"),
+            .init(pid: 800, launchedAt: 100, name: "Mail", bundleIdentifier: "com.apple.Mail"),
         ]
     )
 

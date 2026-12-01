@@ -1,12 +1,15 @@
+import CoreFoundation
 import Foundation
 
 public struct SpacemanApplication: Sendable {
     public let pid: Int
+    public let launchedAt: UInt64?
     public let name: String
     public let bundleIdentifier: String?
 
-    public init(pid: Int, name: String, bundleIdentifier: String?) {
+    public init(pid: Int, launchedAt: UInt64? = nil, name: String, bundleIdentifier: String?) {
         self.pid = pid
+        self.launchedAt = launchedAt
         self.name = name
         self.bundleIdentifier = bundleIdentifier
     }
@@ -15,13 +18,13 @@ public struct SpacemanApplication: Sendable {
 public struct SpacemanCaptureInput: Sendable {
     public let workspaceListJSON: Data
     public let effectiveConfigJSON: Data
-    public let workspaceStateJSON: Data
+    public let workspaceStateJSON: Data?
     public let applications: [SpacemanApplication]
 
     public init(
         workspaceListJSON: Data,
         effectiveConfigJSON: Data,
-        workspaceStateJSON: Data,
+        workspaceStateJSON: Data?,
         applications: [SpacemanApplication]
     ) {
         self.workspaceListJSON = workspaceListJSON
@@ -43,12 +46,13 @@ public struct WorkspaceMapDisplay: Equatable, Sendable {
 
 public struct WorkspaceMapWorkspace: Equatable, Sendable {
     public let label: String
+    public let tileDetailsAvailable: Bool
     public let tiles: [WorkspaceMapTile]
 }
 
 public struct WorkspaceMapTile: Equatable, Sendable {
     public let slotID: UInt64
-    public let windowID: UInt32
+    public let windowID: UInt32?
     public let appName: String
     public let bundleIdentifier: String?
     public let frame: WorkspaceMapFrame
@@ -78,17 +82,21 @@ public struct WorkspaceMapCapture: Sendable {
     public func capture(_ input: SpacemanCaptureInput, at date: Date = Date()) throws -> WorkspaceMapSnapshot {
         let list = try object(input.workspaceListJSON, named: "workspace list")
         let config = try object(input.effectiveConfigJSON, named: "effective config")
-        let state = try object(input.workspaceStateJSON, named: "workspace state")
-        guard let listed = list["workspaces"] as? [[String: Any]],
-              let slots = state["slots"] as? [[Any]]
-        else { throw WorkspaceMapCaptureError.invalidInput("missing workspace list or saved slots") }
+        guard let listed = list["workspaces"] as? [[String: Any]] else {
+            throw WorkspaceMapCaptureError.invalidInput("missing workspace list")
+        }
+        let state = input.workspaceStateJSON.flatMap {
+            try? object($0, named: "workspace state")
+        }
 
         let requestedOrder = ((config["settings"] as? [String: Any])?["workspace_order"] as? [Any] ?? [])
             .compactMap(WorkspaceID.init)
         let entries = listed.compactMap(Route.init)
         let orderedIDs = requestedOrder + entries.map(\.workspace).filter { !requestedOrder.contains($0) }
-        let applications = Dictionary(uniqueKeysWithValues: input.applications.map { ($0.pid, $0) })
-        let layouts = state["layouts"] as? [Any] ?? []
+        let applications = input.applications.reduce(into: [AppIncarnation: SpacemanApplication]()) { result, application in
+            guard let launchedAt = application.launchedAt else { return }
+            result[AppIncarnation(pid: application.pid, launchedAt: launchedAt)] = application
+        }
 
         var displayOrder: [String] = []
         for id in orderedIDs {
@@ -98,37 +106,90 @@ public struct WorkspaceMapCapture: Sendable {
             displayOrder.append(display)
         }
 
-        let displays = try displayOrder.map { display in
-            let workspaces = try orderedIDs.compactMap { id -> WorkspaceMapWorkspace? in
+        let displays = displayOrder.map { display in
+            let workspaces = orderedIDs.compactMap { id -> WorkspaceMapWorkspace? in
                 guard entries.contains(where: { $0.workspace == id && $0.display == display }) else { return nil }
                 let index = id.index
-                let savedSlots = index < slots.count ? slots[index] : []
-                let layout = index < layouts.count ? layouts[index] : nil
-                let frames = try layout.map(layoutFrames) ?? legacyFrames(savedSlots)
-                let tiles = savedSlots.compactMap { raw -> WorkspaceMapTile? in
-                    guard let saved = raw as? [String: Any],
-                          let slot = uint(saved["id"]),
-                          let binding = saved["binding"] as? [String: Any],
-                          binding["state"] as? String == "bound",
-                          let app = binding["app"] as? [String: Any],
-                          let pid = app["pid"] as? Int,
-                          let window = uint(binding["window_id"]),
-                          let frame = frames[slot]
-                    else { return nil }
-                    let descriptor = applications[pid]
-                    return WorkspaceMapTile(
-                        slotID: slot,
-                        windowID: UInt32(clamping: window),
-                        appName: descriptor?.name ?? "App \(pid)",
-                        bundleIdentifier: descriptor?.bundleIdentifier,
-                        frame: frame
-                    )
+                guard let detail = workspaceDetail(index: index, state: state, applications: applications) else {
+                    return WorkspaceMapWorkspace(label: id.label, tileDetailsAvailable: false, tiles: [])
                 }
-                return WorkspaceMapWorkspace(label: id.label, tiles: tiles)
+                return WorkspaceMapWorkspace(label: id.label, tileDetailsAvailable: true, tiles: detail)
             }
             return WorkspaceMapDisplay(name: display, workspaces: workspaces)
         }
         return WorkspaceMapSnapshot(capturedAt: date, displays: displays)
+    }
+
+    private func workspaceDetail(
+        index: Int,
+        state: [String: Any]?,
+        applications: [AppIncarnation: SpacemanApplication]
+    ) -> [WorkspaceMapTile]? {
+        guard let state,
+              let allSlots = state["slots"] as? [Any],
+              index < allSlots.count,
+              let savedSlots = allSlots[index] as? [Any]
+        else { return nil }
+
+        let frames: [UInt64: WorkspaceMapFrame]
+        do {
+            if let layouts = state["layouts"] as? [Any], index < layouts.count {
+                frames = try layoutFrames(layouts[index])
+            } else {
+                let axes = state["axes"] as? [Any]
+                let axis = axes.flatMap { index < $0.count ? $0[index] as? String : nil } ?? "horizontal"
+                frames = try legacyFrames(savedSlots, axis: axis)
+            }
+            let slots = try savedSlots.map(savedSlot)
+            guard Set(slots.map(\.slotID)) == Set(frames.keys), slots.count == frames.count else { return nil }
+            return slots.compactMap { slot in
+                guard let frame = frames[slot.slotID] else { return nil }
+                let descriptor = slot.incarnation.flatMap { applications[$0] }
+                return WorkspaceMapTile(
+                    slotID: slot.slotID,
+                    windowID: descriptor == nil ? nil : slot.windowID,
+                    appName: descriptor?.name ?? "Window unavailable",
+                    bundleIdentifier: descriptor?.bundleIdentifier,
+                    frame: frame
+                )
+            }
+        } catch {
+            return nil
+        }
+    }
+
+    private func savedSlot(_ raw: Any) throws -> SavedTile {
+        guard let saved = raw as? [String: Any],
+              let slot = uint(saved["id"]),
+              let binding = saved["binding"] as? [String: Any],
+              let state = binding["state"] as? String
+        else { throw WorkspaceMapCaptureError.invalidInput("invalid saved slot") }
+        if state == "unresolved" {
+            guard let previous = binding["previous"] as? [String: Any],
+                  validPhysicalWindow(previous)
+            else { throw WorkspaceMapCaptureError.invalidInput("invalid unresolved slot") }
+            return SavedTile(slotID: slot, incarnation: nil, windowID: nil)
+        }
+        guard state == "bound",
+              let app = binding["app"] as? [String: Any],
+              let pid = integer(app["pid"]), (1...Int(Int32.max)).contains(pid),
+              let launchedAt = uint(app["launched_at"]),
+              let window = uint(binding["window_id"]), window <= UInt32.max
+        else { throw WorkspaceMapCaptureError.invalidInput("invalid bound slot") }
+        return SavedTile(
+            slotID: slot,
+            incarnation: AppIncarnation(pid: pid, launchedAt: launchedAt),
+            windowID: UInt32(window)
+        )
+    }
+
+    private func validPhysicalWindow(_ raw: [String: Any]) -> Bool {
+        guard let app = raw["app"] as? [String: Any],
+              let pid = integer(app["pid"]), (1...Int(Int32.max)).contains(pid),
+              uint(app["launched_at"]) != nil,
+              let window = uint(raw["window_id"]), window <= UInt32.max
+        else { return false }
+        return true
     }
 
     private func object(_ data: Data, named name: String) throws -> [String: Any] {
@@ -159,8 +220,13 @@ public struct WorkspaceMapCapture: Sendable {
               let axis = split["axis"] as? String,
               let children = split["children"] as? [[String: Any]]
         else { throw WorkspaceMapCaptureError.invalidInput("invalid split") }
-        let weights = children.map { max(1, uint($0["weight"]) ?? 1) }
-        let total = Double(weights.reduce(0, +))
+        let weights = try children.map { child -> UInt64 in
+            guard let weight = uint(child["weight"]), weight > 0 else {
+                throw WorkspaceMapCaptureError.invalidInput("invalid split weight")
+            }
+            return weight
+        }
+        let total = weights.reduce(0.0) { $0 + Double($1) }
         var offset = 0.0
         for (child, weight) in zip(children, weights) {
             guard let childNode = child["node"] else { throw WorkspaceMapCaptureError.invalidInput("missing child node") }
@@ -178,16 +244,28 @@ public struct WorkspaceMapCapture: Sendable {
         }
     }
 
-    private func legacyFrames(_ slots: [Any]) -> [UInt64: WorkspaceMapFrame] {
-        let weights = slots.map { max(1, uint(($0 as? [String: Any])?["weight"]) ?? 1) }
-        let total = Double(weights.reduce(0, +))
-        var x = 0.0
+    private func legacyFrames(_ slots: [Any], axis: String) throws -> [UInt64: WorkspaceMapFrame] {
+        guard axis == "horizontal" || axis == "vertical" else {
+            throw WorkspaceMapCaptureError.invalidInput("unknown legacy axis")
+        }
+        let weights = try slots.map { raw -> UInt64 in
+            guard let weight = uint((raw as? [String: Any])?["weight"]), weight > 0 else {
+                throw WorkspaceMapCaptureError.invalidInput("invalid legacy weight")
+            }
+            return weight
+        }
+        let total = weights.reduce(0.0) { $0 + Double($1) }
+        var offset = 0.0
         var result: [UInt64: WorkspaceMapFrame] = [:]
         for (raw, weight) in zip(slots, weights) {
-            guard let slot = uint((raw as? [String: Any])?["id"]) else { continue }
-            let width = Double(weight) / total
-            result[slot] = .init(x: x, y: 0, width: width, height: 1)
-            x += width
+            guard let slot = uint((raw as? [String: Any])?["id"]) else {
+                throw WorkspaceMapCaptureError.invalidInput("invalid legacy slot")
+            }
+            let fraction = Double(weight) / total
+            result[slot] = axis == "horizontal"
+                ? .init(x: offset, y: 0, width: fraction, height: 1)
+                : .init(x: 0, y: offset, width: 1, height: fraction)
+            offset += fraction
         }
         return result
     }
@@ -225,9 +303,36 @@ private struct WorkspaceID: Equatable, Hashable {
     }
 }
 
+private struct AppIncarnation: Equatable, Hashable {
+    let pid: Int
+    let launchedAt: UInt64
+}
+
+private struct SavedTile {
+    let slotID: UInt64
+    let incarnation: AppIncarnation?
+    let windowID: UInt32?
+}
+
 private func uint(_ raw: Any?) -> UInt64? {
-    if let value = raw as? UInt64 { return value }
-    if let value = raw as? Int, value >= 0 { return UInt64(value) }
-    if let value = raw as? NSNumber, value.int64Value >= 0 { return value.uint64Value }
-    return nil
+    guard let value = raw as? NSNumber,
+          CFGetTypeID(value) != CFBooleanGetTypeID()
+    else { return nil }
+    let decimal = value.decimalValue
+    guard decimal >= 0, decimal <= Decimal(UInt64.max), decimal.rounded() == decimal else { return nil }
+    return value.uint64Value
+}
+
+private func integer(_ raw: Any?) -> Int? {
+    guard let value = uint(raw), value <= UInt64(Int.max) else { return nil }
+    return Int(value)
+}
+
+private extension Decimal {
+    func rounded() -> Decimal {
+        var value = self
+        var result = Decimal()
+        NSDecimalRound(&result, &value, 0, .plain)
+        return result
+    }
 }
