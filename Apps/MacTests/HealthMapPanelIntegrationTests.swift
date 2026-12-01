@@ -38,7 +38,8 @@ func healthChangesPreserveRenderedMap() async throws {
     health.statusDidChange = { [weak panel] in panel?.healthDidChange($0) }
 
     let refresh = try #require(findButton(titled: "Refresh", in: panel.window?.contentView))
-    await waitForPanelRender(panel) { refresh.performClick(nil) }
+    refresh.performClick(nil)
+    await waitForPanelText("Studio", in: panel)
     let capturedEvidence = try panelEvidence(panel)
 
     health.surfaceOpened(.workspaceMap)
@@ -46,16 +47,16 @@ func healthChangesPreserveRenderedMap() async throws {
     await clock.waitForTicker()
     await healthSource.succeedWorkspaceProbe()
     await healthSource.replyWithAutomaticMode()
-    await waitForHealthStatus("Workspace state current", from: health)
+    await waitForPanelText("Workspace state current", in: panel)
     #expect(try panelEvidence(panel) == capturedEvidence)
 
     await clock.advance(by: .seconds(6))
-    await waitForHealthStatus("Workspace state stale", from: health)
+    await waitForPanelText("Workspace state stale", in: panel)
     #expect(try panelEvidence(panel) == capturedEvidence)
 
     await healthSource.succeedWorkspaceProbe()
     await healthSource.replyWithAutomaticMode()
-    await waitForHealthStatus("Workspace state current", from: health)
+    await waitForPanelText("Workspace state current", in: panel)
     #expect(try panelEvidence(panel) == capturedEvidence)
 }
 
@@ -71,42 +72,15 @@ private func panelEvidence(_ panel: WorkspaceMapWindowController) throws -> [Str
 }
 
 @MainActor
-private func waitForPanelRender(
-    _ panel: WorkspaceMapWindowController,
-    perform action: () -> Void
-) async {
-    let gate = PanelRenderGate()
-    panel.mapDidRender = { [weak panel] in
-        panel?.mapDidRender = nil
-        gate.finish(rendered: true)
-    }
-    action()
-    #expect(await gate.value(), "Timed out waiting for the workspace panel to render")
-}
-
-@MainActor
-private final class PanelRenderGate {
-    private var result: Bool?
-    private var continuation: CheckedContinuation<Bool, Never>?
-
-    init() {
-        Task { [weak self] in
-            try? await Task.sleep(for: .seconds(5))
-            self?.finish(rendered: false)
+private func waitForPanelText(_ expected: String, in panel: WorkspaceMapWindowController) async {
+    let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+    while ContinuousClock.now < deadline {
+        if textFields(in: panel.window?.contentView).contains(where: { $0.stringValue == expected }) {
+            return
         }
+        try? await Task.sleep(for: .milliseconds(10))
     }
-
-    func value() async -> Bool {
-        if let result { return result }
-        return await withCheckedContinuation { continuation = $0 }
-    }
-
-    func finish(rendered: Bool) {
-        guard result == nil else { return }
-        result = rendered
-        continuation?.resume(returning: rendered)
-        continuation = nil
-    }
+    Issue.record("Timed out waiting for panel text: \(expected)")
 }
 
 @MainActor

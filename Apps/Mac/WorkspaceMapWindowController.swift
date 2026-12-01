@@ -8,7 +8,6 @@ final class WorkspaceMapWindowController: NSWindowController {
     private let capturedLabel = NSTextField(labelWithString: "")
     private let healthLabel = NSTextField(labelWithString: "Checking Spaceman…")
     private var observers: [NSObjectProtocol] = []
-    var mapDidRender: (() -> Void)?
 
     init(
         source: any WorkspaceMapSnapshotSource,
@@ -131,7 +130,6 @@ final class WorkspaceMapWindowController: NSWindowController {
         case .masked:
             renderMasked()
         }
-        mapDidRender?()
     }
 
     private func render(_ snapshot: WorkspaceMapSnapshot, refreshFailed: Bool) {
