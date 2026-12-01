@@ -10,6 +10,8 @@ actor InstalledSpacemanSnapshotSource: WorkspaceMapSnapshotSource {
         let executable = try executableURL()
         let list = try run(executable, arguments: ["workspaces", "list", "--json"])
         let config = try run(executable, arguments: ["config", "show", "--json"])
+        let displays = try run(executable, arguments: ["displays"])
+        let live = try run(executable, arguments: ["ctl", "debug"])
         let state = FileManager.default.homeDirectoryForCurrentUser
             .appending(path: "Library/Application Support/Spaceman/workspace-state.json")
         let stateData = try? Data(contentsOf: state)
@@ -30,6 +32,8 @@ actor InstalledSpacemanSnapshotSource: WorkspaceMapSnapshotSource {
             try WorkspaceMapCapture().capture(.init(
                 workspaceListJSON: list,
                 effectiveConfigJSON: config,
+                displayListJSON: displays,
+                liveDebugJSON: live,
                 workspaceStateJSON: stateData,
                 applications: applications
             ))

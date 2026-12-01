@@ -18,17 +18,23 @@ public struct SpacemanApplication: Sendable {
 public struct SpacemanCaptureInput: Sendable {
     public let workspaceListJSON: Data
     public let effectiveConfigJSON: Data
+    public let displayListJSON: Data?
+    public let liveDebugJSON: Data?
     public let workspaceStateJSON: Data?
     public let applications: [SpacemanApplication]
 
     public init(
         workspaceListJSON: Data,
         effectiveConfigJSON: Data,
+        displayListJSON: Data? = nil,
+        liveDebugJSON: Data? = nil,
         workspaceStateJSON: Data?,
         applications: [SpacemanApplication]
     ) {
         self.workspaceListJSON = workspaceListJSON
         self.effectiveConfigJSON = effectiveConfigJSON
+        self.displayListJSON = displayListJSON
+        self.liveDebugJSON = liveDebugJSON
         self.workspaceStateJSON = workspaceStateJSON
         self.applications = applications
     }
@@ -48,14 +54,17 @@ public struct WorkspaceMapWorkspace: Equatable, Sendable {
     public let label: String
     public let tileDetailsAvailable: Bool
     public let tiles: [WorkspaceMapTile]
+    public let isOnScreen: Bool
+    public let isFullscreenLayout: Bool
 }
 
 public struct WorkspaceMapTile: Equatable, Sendable {
-    public let slotID: UInt64
+    public let slotID: UInt64?
     public let windowID: UInt32?
     public let appName: String
     public let bundleIdentifier: String?
     public let frame: WorkspaceMapFrame
+    public let isFocused: Bool
 }
 
 public struct WorkspaceMapFrame: Equatable, Sendable {
@@ -82,6 +91,10 @@ public struct WorkspaceMapCapture: Sendable {
     public func capture(_ input: SpacemanCaptureInput, at date: Date = Date()) throws -> WorkspaceMapSnapshot {
         let list = try object(input.workspaceListJSON, named: "workspace list")
         let config = try object(input.effectiveConfigJSON, named: "effective config")
+        let live = try LiveWorkspaceProjection(
+            displaysJSON: input.displayListJSON,
+            debugJSON: input.liveDebugJSON
+        )
         guard let listed = list["workspaces"] as? [[String: Any]] else {
             throw WorkspaceMapCaptureError.invalidInput("missing workspace list")
         }
@@ -98,24 +111,48 @@ public struct WorkspaceMapCapture: Sendable {
             result[AppIncarnation(pid: application.pid, launchedAt: launchedAt)] = application
         }
 
-        var displayOrder: [String] = []
+        func resolvedDisplay(for id: WorkspaceID) -> LiveWorkspaceProjection.Display? {
+            if let visible = live.displayShowing(id) { return visible }
+            guard let selector = entries.first(where: { $0.workspace == id })?.display else { return nil }
+            return live.resolve(selector: selector)
+        }
+
+        var displayOrder: [LiveWorkspaceProjection.Display] = []
         for id in orderedIDs {
-            guard let display = entries.first(where: { $0.workspace == id })?.display,
-                  !displayOrder.contains(display)
+            guard let display = resolvedDisplay(for: id) else { continue }
+            guard !displayOrder.contains(where: { $0.identity == display.identity })
             else { continue }
             displayOrder.append(display)
         }
 
         let displays = displayOrder.map { display in
             let workspaces = orderedIDs.compactMap { id -> WorkspaceMapWorkspace? in
-                guard entries.contains(where: { $0.workspace == id && $0.display == display }) else { return nil }
+                guard entries.contains(where: { $0.workspace == id }),
+                      resolvedDisplay(for: id)?.identity == display.identity
+                else { return nil }
                 let index = id.index
-                guard let detail = workspaceDetail(index: index, state: state, applications: applications) else {
-                    return WorkspaceMapWorkspace(label: id.label, tileDetailsAvailable: false, tiles: [])
+                let saved = workspaceDetail(index: index, state: state, applications: applications)
+                if let visible = live.visibleWorkspace(id, on: display) {
+                    return WorkspaceMapWorkspace(
+                        label: id.label,
+                        tileDetailsAvailable: true,
+                        tiles: visible.tiles(
+                            applications: applications,
+                            savedSlotIDs: savedSlotIDs(index: index, state: state)
+                        ),
+                        isOnScreen: true,
+                        isFullscreenLayout: visible.isFullscreenLayout
+                    )
                 }
-                return WorkspaceMapWorkspace(label: id.label, tileDetailsAvailable: true, tiles: detail)
+                return WorkspaceMapWorkspace(
+                    label: id.label,
+                    tileDetailsAvailable: saved != nil,
+                    tiles: saved ?? [],
+                    isOnScreen: false,
+                    isFullscreenLayout: false
+                )
             }
-            return WorkspaceMapDisplay(name: display, workspaces: workspaces)
+            return WorkspaceMapDisplay(name: display.name, workspaces: workspaces)
         }
         return WorkspaceMapSnapshot(capturedAt: date, displays: displays)
     }
@@ -150,7 +187,8 @@ public struct WorkspaceMapCapture: Sendable {
                     windowID: descriptor == nil ? nil : slot.windowID,
                     appName: descriptor?.name ?? "Window unavailable",
                     bundleIdentifier: descriptor?.bundleIdentifier,
-                    frame: frame
+                    frame: frame,
+                    isFocused: false
                 )
             }
         } catch {
@@ -181,6 +219,24 @@ public struct WorkspaceMapCapture: Sendable {
             incarnation: AppIncarnation(pid: pid, launchedAt: launchedAt),
             windowID: UInt32(window)
         )
+    }
+
+    private func savedSlotIDs(
+        index: Int,
+        state: [String: Any]?
+    ) -> [PhysicalWindowIdentity: UInt64] {
+        guard let allSlots = state?["slots"] as? [Any],
+              index < allSlots.count,
+              let slots = allSlots[index] as? [[String: Any]]
+        else { return [:] }
+        return Dictionary(uniqueKeysWithValues: slots.compactMap { slot in
+            guard let slotID = uint(slot["id"]),
+                  let binding = slot["binding"] as? [String: Any],
+                  binding["state"] as? String == "bound",
+                  let identity = PhysicalWindowIdentity(binding)
+            else { return nil }
+            return (identity, slotID)
+        })
     }
 
     private func validPhysicalWindow(_ raw: [String: Any]) -> Bool {
@@ -283,7 +339,7 @@ private struct Route {
     }
 }
 
-private struct WorkspaceID: Equatable, Hashable {
+struct WorkspaceID: Equatable, Hashable {
     let label: String
     let index: Int
 
@@ -303,7 +359,7 @@ private struct WorkspaceID: Equatable, Hashable {
     }
 }
 
-private struct AppIncarnation: Equatable, Hashable {
+struct AppIncarnation: Equatable, Hashable {
     let pid: Int
     let launchedAt: UInt64
 }
@@ -314,7 +370,7 @@ private struct SavedTile {
     let windowID: UInt32?
 }
 
-private func uint(_ raw: Any?) -> UInt64? {
+func uint(_ raw: Any?) -> UInt64? {
     guard let value = raw as? NSNumber,
           CFGetTypeID(value) != CFBooleanGetTypeID()
     else { return nil }
@@ -323,7 +379,7 @@ private func uint(_ raw: Any?) -> UInt64? {
     return value.uint64Value
 }
 
-private func integer(_ raw: Any?) -> Int? {
+func integer(_ raw: Any?) -> Int? {
     guard let value = uint(raw), value <= UInt64(Int.max) else { return nil }
     return Int(value)
 }

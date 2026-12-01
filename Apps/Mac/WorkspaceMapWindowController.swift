@@ -164,7 +164,9 @@ private final class WorkspaceCard: NSView {
         layer?.borderWidth = 1
         layer?.cornerRadius = 8
 
-        let label = NSTextField(labelWithString: "Workspace \(workspace.label)")
+        let state = workspace.isOnScreen ? " · On screen" : ""
+        let layout = workspace.isFullscreenLayout ? " · Fullscreen Layout" : ""
+        let label = NSTextField(labelWithString: "Workspace \(workspace.label)\(state)\(layout)")
         label.font = .preferredFont(forTextStyle: .headline)
         addSubview(label)
         label.translatesAutoresizingMaskIntoConstraints = false
@@ -180,14 +182,16 @@ private final class WorkspaceCard: NSView {
             view.drawsBackground = true
             view.backgroundColor = .controlBackgroundColor
             view.wantsLayer = true
-            view.layer?.borderColor = NSColor.quaternaryLabelColor.cgColor
-            view.layer?.borderWidth = 1
-            view.toolTip = "\(tile.appName), slot \(tile.slotID)"
+            view.layer?.borderColor = (tile.isFocused ? NSColor.keyboardFocusIndicatorColor : NSColor.quaternaryLabelColor).cgColor
+            view.layer?.borderWidth = tile.isFocused ? 3 : 1
+            let slot = tile.slotID.map { ", slot \($0)" } ?? ""
+            view.toolTip = "\(tile.appName)\(slot)\(tile.isFocused ? ", focused" : "")"
             let horizontal = tile.frame.x + tile.frame.width / 2 < 0.34 ? "left" :
                 (tile.frame.x + tile.frame.width / 2 > 0.66 ? "right" : "center")
             let vertical = tile.frame.y + tile.frame.height / 2 < 0.34 ? "top" :
                 (tile.frame.y + tile.frame.height / 2 > 0.66 ? "bottom" : "middle")
-            view.setAccessibilityLabel("Workspace \(workspace.label), \(tile.appName), \(horizontal) \(vertical), slot \(tile.slotID)")
+            let focus = tile.isFocused ? ", focused" : ""
+            view.setAccessibilityLabel("Workspace \(workspace.label), \(tile.appName), \(horizontal) \(vertical)\(slot)\(focus)")
             addSubview(view)
             view.translatesAutoresizingMaskIntoConstraints = false
             NSLayoutConstraint.activate([
