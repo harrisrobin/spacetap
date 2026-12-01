@@ -40,7 +40,11 @@ actor MacPairingService {
         let authority = authority
         let identity = identity
         let macName = macName
-        let listener = try PairingTLSListener(identity: identity.identity, port: stablePort) { request in
+        let listener = try PairingTLSListener(
+            identity: identity.identity,
+            port: stablePort,
+            advertisedServiceName: macName
+        ) { request in
             switch request {
             case let .redeem(device, invitationSecret):
                 guard Self.valid(device: device, secret: invitationSecret) else { return .rejected(.invalidRequest) }

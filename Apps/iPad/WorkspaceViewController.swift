@@ -6,6 +6,10 @@ final class WorkspaceViewController: UIViewController {
     private let pasteButton = UIButton(type: .system)
     private let pairingStore = KeychainSavedPairingStore(keychain: .init(service: "org.spacetap.panel.pairing"))
     private let identityStore = KeychainDeviceIdentityStore(keychain: .init(service: "org.spacetap.panel.device"))
+    private let connection = PairingConnectionFlow(
+        discovery: BonjourPairingDiscovery(),
+        sender: PairingTLSClient()
+    )
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -52,9 +56,10 @@ final class WorkspaceViewController: UIViewController {
             let invitation = try PairingInvitation.decode(encoded)
             statusLabel.text = "Connecting to Mac…"
             let deviceID = try identityStore.loadOrCreate()
-            let response = try await PairingTLSClient().request(
+            let response = try await connection.request(
                 .redeem(device: .init(id: deviceID, name: UIDevice.current.name), invitationSecret: invitation.secret),
-                host: invitation.host, port: invitation.port, pinnedFingerprint: invitation.fingerprint
+                fallback: .hostPort(host: invitation.host, port: invitation.port),
+                pinnedFingerprint: invitation.fingerprint
             )
             guard case let .paired(macID, macName, credential) = response else {
                 if case let .rejected(reason) = response { throw PairingTransportError.rejected(reason) }
@@ -78,9 +83,10 @@ final class WorkspaceViewController: UIViewController {
         statusLabel.text = "Connecting to \(pairing.macName)…"
         Task {
             do {
-                let response = try await PairingTLSClient().request(
+                let response = try await connection.request(
                     .authenticate(deviceID: pairing.deviceID, credential: pairing.credential),
-                    host: pairing.host, port: pairing.port, pinnedFingerprint: pairing.fingerprint
+                    fallback: .hostPort(host: pairing.host, port: pairing.port),
+                    pinnedFingerprint: pairing.fingerprint
                 )
                 guard case .authenticated = response else { throw PairingTransportError.connectionFailed }
                 statusLabel.text = "Paired with \(pairing.macName)"
@@ -88,8 +94,7 @@ final class WorkspaceViewController: UIViewController {
             } catch PairingTransportError.invalidPeerIdentity {
                 showPairingError("This Mac’s identity changed. Pair again with a new invitation.")
             } catch {
-                statusLabel.text = "Pair with Mac"
-                pasteButton.isHidden = false
+                statusLabel.text = "Couldn’t reach \(pairing.macName). Check Wi-Fi and try again."
             }
         }
     }

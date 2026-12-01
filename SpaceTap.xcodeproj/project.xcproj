@@ -89,9 +89,8 @@
         "ASSETCATALOG_COMPILER_APPICON_NAME": "AppIcon",
         "COMBINE_HIDPI_IMAGES": "YES",
         "ENABLE_HARDENED_RUNTIME": "YES",
-        "INFOPLIST_KEY_CFBundleDisplayName": "Space Tap Companion",
-        "INFOPLIST_KEY_LSUIElement": "YES",
-        "INFOPLIST_KEY_NSLocalNetworkUsageDescription": "Space Tap accepts connections from paired iPads over your local Wi-Fi network.",
+        "GENERATE_INFOPLIST_FILE": "NO",
+        "INFOPLIST_FILE": "Config/Mac-Info.plist",
         "LD_RUNPATH_SEARCH_PATHS": [
           "$(inherited)",
           "@executable_path/../Frameworks",
