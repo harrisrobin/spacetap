@@ -22,6 +22,57 @@ public protocol PairingRecoveryPersisting: Sendable {
     func loadPending() throws -> PendingPairingRedemption?
     func removePending() throws
     func savePairing(_ value: SavedPairing) throws
+    func removePairing() throws
+}
+
+public enum SavedPairingConnectionResult: Equatable, Sendable {
+    case connected
+    case retry
+    case pairAgain
+    case identityChanged
+}
+
+public actor SavedPairingConnectionCoordinator {
+    private let connection: PairingConnectionFlow
+    private let persistence: any PairingRecoveryPersisting
+
+    public init(connection: PairingConnectionFlow, persistence: any PairingRecoveryPersisting) {
+        self.connection = connection
+        self.persistence = persistence
+    }
+
+    public func connect(_ pairing: SavedPairing) async throws -> SavedPairingConnectionResult {
+        do {
+            let response = try await connection.request(
+                .authenticate(deviceID: pairing.deviceID, credential: pairing.credential),
+                fallback: .hostPort(host: pairing.host, port: pairing.port),
+                pinnedFingerprint: pairing.fingerprint
+            )
+            switch response {
+            case .authenticated:
+                return .connected
+            case .rejected(.credentialRejected):
+                try clearRevokedPairing()
+                return .pairAgain
+            case .rejected, .paired:
+                return .retry
+            }
+        } catch PairingTransportError.invalidPeerIdentity {
+            return .identityChanged
+        } catch PairingTransportError.rejected(.credentialRejected) {
+            try clearRevokedPairing()
+            return .pairAgain
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            return .retry
+        }
+    }
+
+    private func clearRevokedPairing() throws {
+        try persistence.removePending()
+        try persistence.removePairing()
+    }
 }
 
 public enum PairingRedemptionResult: Equatable, Sendable {

@@ -115,6 +115,25 @@ struct PairingAuthorityTests {
             invitation: replacement, device: .init(id: "ipad-1", name: "Renamed iPad")
         )
     }
+
+    @Test("revoking one iPad immediately rejects it while another paired iPad keeps access")
+    func revocationIsPerDevice() async throws {
+        let authority = PairingAuthority()
+        let firstInvitation = await authority.createInvitation(host: "mac.local", port: 4_321, fingerprint: "fingerprint")
+        let first = try await authority.redeem(
+            invitation: firstInvitation, device: .init(id: "ipad-1", name: "Desk iPad")
+        )
+        let secondInvitation = await authority.createInvitation(host: "mac.local", port: 4_321, fingerprint: "fingerprint")
+        let second = try await authority.redeem(
+            invitation: secondInvitation, device: .init(id: "ipad-2", name: "Kitchen iPad")
+        )
+
+        try await authority.revoke(deviceID: "ipad-1")
+
+        #expect(!(await authority.authenticate(deviceID: "ipad-1", credential: first)))
+        #expect(await authority.authenticate(deviceID: "ipad-2", credential: second))
+        #expect(await authority.pairedDevices() == [.init(id: "ipad-2", name: "Kitchen iPad")])
+    }
 }
 
 private final class AdjustablePairingClock: PairingClock, @unchecked Sendable {

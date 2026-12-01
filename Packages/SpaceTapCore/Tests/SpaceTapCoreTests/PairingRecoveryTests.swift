@@ -63,6 +63,39 @@ struct PairingRecoveryTests {
         #expect(try persistence.loadPending() == nil)
         #expect(try persistence.loadSaved() == nil)
     }
+
+    @Test("a revoked saved pairing is cleared and asks to pair again while Wi-Fi loss remains retryable")
+    func revokedSavedPairingStopsRetries() async throws {
+        let persistence = MemoryPairingRecoveryPersistence()
+        let pairing = SavedPairing.fixture()
+        try persistence.savePairing(pairing)
+        try persistence.savePending(.init(
+            invitation: .fixture(), device: .init(id: pairing.deviceID, name: "Desk iPad"),
+            recoveryCredential: pairing.credential
+        ))
+        let revoked = SavedPairingConnectionCoordinator(
+            connection: .init(
+                discovery: RecoveryDiscovery(), sender: RejectingSavedCredentialTransport(),
+                discoveryTimeout: .milliseconds(1), attemptTimeout: .seconds(1)
+            ),
+            persistence: persistence
+        )
+
+        #expect(try await revoked.connect(pairing) == .pairAgain)
+        #expect(try persistence.loadSaved() == nil)
+        #expect(try persistence.loadPending() == nil)
+
+        try persistence.savePairing(pairing)
+        let offline = SavedPairingConnectionCoordinator(
+            connection: .init(
+                discovery: RecoveryDiscovery(), sender: OfflineSavedCredentialTransport(),
+                discoveryTimeout: .milliseconds(1), attemptTimeout: .seconds(1)
+            ),
+            persistence: persistence
+        )
+        #expect(try await offline.connect(pairing) == .retry)
+        #expect(try persistence.loadSaved() == pairing)
+    }
 }
 
 private struct RecoveryDiscovery: PairingPeerDiscovering {
@@ -106,6 +139,22 @@ private struct RejectingRecoveryTransport: PairingRequestSending {
     }
 }
 
+private struct RejectingSavedCredentialTransport: PairingRequestSending {
+    func request(
+        _ request: PairingWireRequest,
+        endpoint: PairingConnectionEndpoint,
+        pinnedFingerprint: String
+    ) async throws -> PairingWireResponse { .rejected(.credentialRejected) }
+}
+
+private struct OfflineSavedCredentialTransport: PairingRequestSending {
+    func request(
+        _ request: PairingWireRequest,
+        endpoint: PairingConnectionEndpoint,
+        pinnedFingerprint: String
+    ) async throws -> PairingWireResponse { throw PairingTransportError.connectionFailed }
+}
+
 private final class MemoryPairingRecoveryPersistence: PairingRecoveryPersisting, @unchecked Sendable {
     private var pending: PendingPairingRedemption?
     private var saved: SavedPairing?
@@ -114,6 +163,7 @@ private final class MemoryPairingRecoveryPersistence: PairingRecoveryPersisting,
     func loadPending() throws -> PendingPairingRedemption? { pending }
     func removePending() throws { pending = nil }
     func savePairing(_ value: SavedPairing) throws { saved = value }
+    func removePairing() throws { saved = nil }
     func loadSaved() throws -> SavedPairing? { saved }
 }
 
@@ -121,6 +171,15 @@ private extension PairingInvitation {
     static func fixture() -> Self {
         try! decode(
             "eyJob3N0IjoibWFjLmxvY2FsIiwicG9ydCI6NDMyMSwiZmluZ2VycHJpbnQiOiJmaW5nZXJwcmludCIsInNlY3JldCI6InNlY3JldCIsImNyZWF0ZWRBdCI6MCwiZ2VuZXJhdGlvbiI6IjAwMDAwMDAwLTAwMDAtMDAwMC0wMDAwLTAwMDAwMDAwMDAwMCJ9"
+        )
+    }
+}
+
+private extension SavedPairing {
+    static func fixture() -> Self {
+        .init(
+            macID: "mac-1", macName: "Studio Mac", host: "mac.local", port: 4_321,
+            fingerprint: "fingerprint", deviceID: "ipad-1", credential: .init(value: "credential")
         )
     }
 }

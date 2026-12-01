@@ -190,6 +190,14 @@ public actor PairingAuthority {
         state.paired.values.map(\.device).sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
     }
 
+    public func revoke(deviceID: String) throws {
+        guard state.paired[deviceID] != nil else { return }
+        var prospectiveState = state
+        prospectiveState.paired.removeValue(forKey: deviceID)
+        try persistence.save(prospectiveState)
+        state = prospectiveState
+    }
+
     private static func randomSecret() -> String {
         var generator = SystemRandomNumberGenerator()
         let bytes = (0..<32).map { _ in UInt8.random(in: .min ... .max, using: &generator) }

@@ -128,6 +128,10 @@ public struct KeychainSavedPairingStore: Sendable {
         guard let data = try keychain.load(account: "current-pairing") else { return nil }
         return try JSONDecoder().decode(SavedPairing.self, from: data)
     }
+
+    public func remove() throws {
+        try keychain.remove(account: "current-pairing")
+    }
 }
 
 public struct KeychainPairingRecoveryPersistence: PairingRecoveryPersisting {
@@ -152,6 +156,10 @@ public struct KeychainPairingRecoveryPersistence: PairingRecoveryPersisting {
 
     public func savePairing(_ value: SavedPairing) throws {
         try keychain.save(try JSONEncoder().encode(value), account: pairingAccount)
+    }
+
+    public func removePairing() throws {
+        try keychain.remove(account: pairingAccount)
     }
 }
 
