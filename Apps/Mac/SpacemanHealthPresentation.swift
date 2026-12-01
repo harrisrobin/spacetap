@@ -106,6 +106,7 @@ final class SpacemanHealthPresentation {
     private var workspaceDeadlineGeneration = 0
     private var modeExpiryTask: Task<Void, Never>?
     private var remoteExpiryTasks: [String: Task<Void, Never>] = [:]
+    private var workspaceReplyWaiters: [UUID: AsyncStream<Void>.Continuation] = [:]
     private let sessionID = UUID()
 
     private(set) var status: SpacemanHealthStatus = .checking {
@@ -157,7 +158,32 @@ final class SpacemanHealthPresentation {
     func remoteHealthRequested(requestID: UInt64, observerID: String) async -> RemoteHealthReply {
         let now = await clock.now()
         renewRemoteDemand(observerID, at: now)
+        if let observedAt = workspaceObservedAt {
+            let age = now - observedAt
+            if age >= pollingInterval - .milliseconds(500), age < workspaceFreshness {
+                await waitForUpcomingObservation(until: now + .seconds(1))
+            }
+        }
+        // The iPad anchors these durations at request send. Keep that reference
+        // even when a scheduled observation completes during this exchange.
         return remoteReply(requestID: requestID, at: now)
+    }
+
+    private func waitForUpcomingObservation(until deadline: Duration) async {
+        // Independent polling clocks can drift into phase. Include the next scheduled
+        // result when it is imminent, but keep answering if Spaceman is blocked.
+        let id = UUID()
+        let (events, completion) = AsyncStream<Void>.makeStream()
+        workspaceReplyWaiters[id] = completion
+        let timeout = Task { [clock] in
+            try? await clock.sleep(until: deadline)
+            completion.finish()
+        }
+        defer {
+            timeout.cancel()
+            workspaceReplyWaiters[id] = nil
+        }
+        for await _ in events {}
     }
 
     func remoteAccessRevoked(observerID: String) {
@@ -274,6 +300,7 @@ final class SpacemanHealthPresentation {
     private func workspaceProbeFinished(generation: Int) {
         guard visibilityGeneration == generation else { return }
         workspaceProbeTask = nil
+        for waiter in workspaceReplyWaiters.values { waiter.finish() }
     }
 
     private func modeProbeFinished(generation: Int) {

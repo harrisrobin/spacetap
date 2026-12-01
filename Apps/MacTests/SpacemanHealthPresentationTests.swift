@@ -22,6 +22,22 @@ func healthyRemoteObservationCoversNextHeartbeat() async {
     await clock.advance(to: .seconds(3))
     let reply = await health.remoteHealthRequested(requestID: 2, observerID: "ipad")
     #expect(reply.workspace == .observed(remainingMilliseconds: 4_500))
+    // Drift the heartbeat just ahead of the next scheduled check.
+    await clock.advance(to: .milliseconds(4_250))
+    let overlapping = Task { await health.remoteHealthRequested(requestID: 3, observerID: "ipad") }
+    await clock.waitForSleeper(deadline: .milliseconds(5_250))
+    await clock.advance(to: .milliseconds(4_500))
+    await source.waitForWorkspaceProbe(count: 3)
+    await source.completeHealthProbe()
+    #expect(await overlapping.value.workspace == .observed(remainingMilliseconds: 6_250))
+
+    // A held workspace query still gets a bounded Mac response, carrying the
+    // same evidence and the same expiry relative to the request.
+    await clock.advance(to: .milliseconds(7_250))
+    let blocked = Task { await health.remoteHealthRequested(requestID: 4, observerID: "ipad") }
+    await clock.waitForSleeper(deadline: .milliseconds(8_250))
+    await clock.advance(to: .milliseconds(8_250))
+    #expect(await blocked.value.workspace == .observed(remainingMilliseconds: 3_250))
     health.remoteAccessRevoked(observerID: "ipad")
 }
 
