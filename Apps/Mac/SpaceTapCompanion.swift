@@ -137,13 +137,15 @@ private final class CompanionDelegate: NSObject, NSApplicationDelegate, NSMenuDe
 
     private func refreshPairedDevices(in menu: NSMenu?) async {
         guard let menu, let pairing else { return }
-        pairedDeviceItems.forEach(menu.removeItem)
         let devices = await pairing.pairedDevices()
+        pairedDeviceItems.forEach(menu.removeItem)
         let insertionIndex = min(2, menu.items.count)
         let items = devices.isEmpty
             ? [NSMenuItem(title: "No paired iPads", action: nil, keyEquivalent: "")]
             : devices.map { device in
-                let item = NSMenuItem(title: device.name, action: nil, keyEquivalent: "")
+                let sameName = devices.filter { $0.name == device.name }.count > 1
+                let title = sameName ? "\(device.name) · \(device.id.prefix(8))" : device.name
+                let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
                 let submenu = NSMenu()
                 let revoke = submenu.addItem(
                     withTitle: "Revoke Access", action: #selector(revokePairedIPad(_:)), keyEquivalent: ""

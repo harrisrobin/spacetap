@@ -17,10 +17,6 @@ final class WorkspaceViewController: UIViewController {
     private let pairingStore = KeychainSavedPairingStore(keychain: .init(service: "org.spacetap.panel.pairing"))
     private let identityStore = KeychainDeviceIdentityStore(keychain: .init(service: "org.spacetap.panel.device"))
     private let pairingRecovery = IPadPairingRecovery()
-    private let connection = PairingConnectionFlow(
-        discovery: BonjourPairingDiscovery(),
-        sender: PairingTLSClient()
-    )
     private var remoteHealth: RemoteHealthController?
     private var panelIsActive = false
 
@@ -52,10 +48,15 @@ final class WorkspaceViewController: UIViewController {
             stack.leadingAnchor.constraint(greaterThanOrEqualTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 24),
             stack.trailingAnchor.constraint(lessThanOrEqualTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -24),
         ])
+        setPairingEnabled(false)
         pairingRecovery.resume { [weak self] state in
             guard let self else { return }
-            if case .noPendingAttempt = state { reconnectSavedPairing() }
-            else { apply(state) }
+            if case .noPendingAttempt = state {
+                setPairingEnabled(true)
+                reconnectSavedPairing()
+            } else {
+                apply(state)
+            }
         }
     }
 
@@ -82,17 +83,13 @@ final class WorkspaceViewController: UIViewController {
     }
 
     private func receive(_ input: PairingInvitationInput) {
+        guard scanButton.isEnabled, !scanButton.isHidden else { return }
+        setPairingEnabled(false)
         scanner?.stop()
-        Task { await redeem(input) }
+        redeem(input)
     }
 
-    private func redeem(_ input: PairingInvitationInput) async {
-        scanButton.isEnabled = false
-        pasteControl.isEnabled = false
-        defer {
-            scanButton.isEnabled = true
-            pasteControl.isEnabled = true
-        }
+    private func redeem(_ input: PairingInvitationInput) {
         do {
             let invitation = try input.decode()
             statusLabel.text = "Connecting to Mac…"
@@ -144,6 +141,7 @@ final class WorkspaceViewController: UIViewController {
 
     func panelEnteredBackground() {
         panelIsActive = false
+        scanner?.stop()
         remoteHealth?.stop()
     }
 
@@ -170,7 +168,13 @@ final class WorkspaceViewController: UIViewController {
         showPairingError("Access was revoked. Create a new invitation on the Mac.")
     }
 
+    private func setPairingEnabled(_ enabled: Bool) {
+        scanButton.isEnabled = enabled
+        pasteControl.isEnabled = enabled
+    }
+
     private func showPairingError(_ message: String) {
+        setPairingEnabled(true)
         statusLabel.text = message
         setPairingActionsHidden(false)
     }
