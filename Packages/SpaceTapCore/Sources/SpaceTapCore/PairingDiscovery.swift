@@ -28,9 +28,40 @@ public protocol PairingRequestSending: Sendable {
         endpoint: PairingConnectionEndpoint,
         pinnedFingerprint: String
     ) async throws -> PairingWireResponse
+
+    func exchange(
+        _ request: PairingWireRequest,
+        endpoint: PairingConnectionEndpoint,
+        pinnedFingerprint: String,
+        now: @Sendable () -> Duration
+    ) async throws -> PairingExchange
+}
+
+public struct PairingExchange: Sendable {
+    public let response: PairingWireResponse
+    public let sentAt: Duration
+
+    public init(response: PairingWireResponse, sentAt: Duration) {
+        self.response = response
+        self.sentAt = sentAt
+    }
+}
+
+public extension PairingRequestSending {
+    func exchange(
+        _ request: PairingWireRequest,
+        endpoint: PairingConnectionEndpoint,
+        pinnedFingerprint: String,
+        now: @Sendable () -> Duration
+    ) async throws -> PairingExchange {
+        let sentAt = now()
+        let response = try await self.request(request, endpoint: endpoint, pinnedFingerprint: pinnedFingerprint)
+        return PairingExchange(response: response, sentAt: sentAt)
+    }
 }
 
 public struct PairingResolvedResponse: Sendable {
+    public let sentAt: Duration
     public let response: PairingWireResponse
     public let endpoint: PairingConnectionEndpoint
 }
@@ -110,15 +141,18 @@ public struct PairingConnectionFlow: Sendable {
         _ request: PairingWireRequest,
         preferred: PairingConnectionEndpoint? = nil,
         fallback: PairingConnectionEndpoint,
-        pinnedFingerprint: String
+        pinnedFingerprint: String,
+        now suppliedClock: (@Sendable () -> Duration)? = nil
     ) async throws -> PairingResolvedResponse {
+        let origin = ContinuousClock.now
+        let now = suppliedClock ?? { origin.duration(to: .now) }
         var lastRetryableError: PairingTransportError = .connectionFailed
         if let preferred {
             do {
-                let response = try await requestWithTimeout(
-                    request, endpoint: preferred, pinnedFingerprint: pinnedFingerprint
+                let exchange = try await requestWithTimeout(
+                    request, endpoint: preferred, pinnedFingerprint: pinnedFingerprint, now: now
                 )
-                return .init(response: response, endpoint: preferred)
+                return .init(sentAt: exchange.sentAt, response: exchange.response, endpoint: preferred)
             } catch let error as PairingTransportError {
                 switch error {
                 case .connectionFailed, .timedOut, .invalidPeerIdentity:
@@ -141,10 +175,10 @@ public struct PairingConnectionFlow: Sendable {
 
         for endpoint in endpoints {
             do {
-                let response = try await requestWithTimeout(
-                    request, endpoint: endpoint, pinnedFingerprint: pinnedFingerprint
+                let exchange = try await requestWithTimeout(
+                    request, endpoint: endpoint, pinnedFingerprint: pinnedFingerprint, now: now
                 )
-                return .init(response: response, endpoint: endpoint)
+                return .init(sentAt: exchange.sentAt, response: exchange.response, endpoint: endpoint)
             } catch let error as PairingTransportError {
                 switch error {
                 case .connectionFailed, .timedOut, .invalidPeerIdentity:
@@ -160,14 +194,16 @@ public struct PairingConnectionFlow: Sendable {
     private func requestWithTimeout(
         _ request: PairingWireRequest,
         endpoint: PairingConnectionEndpoint,
-        pinnedFingerprint: String
-    ) async throws -> PairingWireResponse {
+        pinnedFingerprint: String,
+        now: @escaping @Sendable () -> Duration
+    ) async throws -> PairingExchange {
         try await withThrowingTaskGroup(of: PairingAttemptOutcome.self) { group in
             group.addTask {
-                .response(try await sender.request(
+                .response(try await sender.exchange(
                     request,
                     endpoint: endpoint,
-                    pinnedFingerprint: pinnedFingerprint
+                    pinnedFingerprint: pinnedFingerprint,
+                    now: now
                 ))
             }
             group.addTask {
@@ -185,7 +221,7 @@ public struct PairingConnectionFlow: Sendable {
 }
 
 private enum PairingAttemptOutcome: Sendable {
-    case response(PairingWireResponse)
+    case response(PairingExchange)
     case timedOut
 }
 

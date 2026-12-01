@@ -93,7 +93,6 @@ final class RemoteHealthController {
         guard requestTask == nil else { return }
         let requestID = nextRequestID
         nextRequestID += 1
-        let requestStartedAt = now
         requestTask = Task { [weak self, pairing] in
             defer { self?.requestFinished(generation: generation) }
             let request = PairingWireRequest.health(
@@ -105,11 +104,12 @@ final class RemoteHealthController {
                     request,
                     preferred: self.resolvedEndpoint,
                     fallback: self.fallback,
-                    pinnedFingerprint: pairing.fingerprint
+                    pinnedFingerprint: pairing.fingerprint,
+                    now: self.nowProvider
                 )
                 guard self.generation == generation else { return }
                 self.resolvedEndpoint = result.endpoint
-                self.receive(result.response, evidenceAnchor: requestStartedAt, generation: generation)
+                self.receive(result.response, evidenceAnchor: result.sentAt, generation: generation)
             } catch PairingTransportError.localNetworkDenied {
                 guard let self, self.generation == generation else { return }
                 let status = "Local Network access denied · Enable Space Tap in Settings"

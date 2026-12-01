@@ -153,10 +153,44 @@ func permissionAndOrdinaryFailuresStayDistinct() async {
 }
 
 @MainActor
+@Test("route recovery does not age a workspace observation taken after discovering the Mac", .timeLimit(.minutes(1)))
+func discoveryDelayDoesNotExpireFreshObservation() async {
+    let clock = TestRemoteHealthClock()
+    let sender = ControlledHealthSender()
+    let recorder = StatusRecorder()
+    let controller = makeController(
+        clock: clock, sender: sender, recorder: recorder,
+        discovery: DelayedDiscovery(clock: clock)
+    )
+
+    controller.start()
+    defer { controller.stop() }
+    await sender.waitForRequests(1)
+    await sender.failRequest(1, with: PairingTransportError.connectionFailed)
+    await sender.waitForRequests(2)
+    await sender.succeedRequest(2, response: healthResponse(requestID: 1, remainingMilliseconds: 3_000))
+    await recorder.waitFor("MacBook · Workspace state current")
+    await clock.advance(to: .milliseconds(7_999))
+    #expect(recorder.last == "MacBook · Workspace state current")
+    await clock.advance(to: .seconds(8))
+    await recorder.waitFor("MacBook · Mac connected · workspace state stale")
+}
+
+private struct DelayedDiscovery: PairingPeerDiscovering {
+    let clock: TestRemoteHealthClock
+
+    func endpoints(timeout: Duration) async throws -> [PairingConnectionEndpoint] {
+        await clock.advance(to: .seconds(5))
+        return [.service(name: "MacBook")]
+    }
+}
+
+@MainActor
 private func makeController(
     clock: TestRemoteHealthClock,
     sender: any PairingRequestSending,
-    recorder: StatusRecorder
+    recorder: StatusRecorder,
+    discovery: any PairingPeerDiscovering = EmptyDiscovery()
 ) -> RemoteHealthController {
     RemoteHealthController(
         pairing: .init(
@@ -164,7 +198,7 @@ private func makeController(
             fingerprint: "fingerprint", deviceID: "ipad-1", credential: .init(value: "credential")
         ),
         sender: sender,
-        discovery: EmptyDiscovery(),
+        discovery: discovery,
         now: { clock.now },
         sleepUntil: { try await clock.sleep(until: $0) },
         statusDidChange: { recorder.record($0) },

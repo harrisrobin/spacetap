@@ -215,6 +215,15 @@ public final class PairingTLSClient: PairingRequestSending, @unchecked Sendable 
         endpoint: PairingConnectionEndpoint,
         pinnedFingerprint: String
     ) async throws -> PairingWireResponse {
+        try await exchange(request, endpoint: endpoint, pinnedFingerprint: pinnedFingerprint, now: { .zero }).response
+    }
+
+    public func exchange(
+        _ request: PairingWireRequest,
+        endpoint: PairingConnectionEndpoint,
+        pinnedFingerprint: String,
+        now: @Sendable () -> Duration
+    ) async throws -> PairingExchange {
         guard pinnedFingerprint.utf8.count <= 128 else { throw PairingTransportError.invalidMessage }
         let nwEndpoint: NWEndpoint
         switch endpoint {
@@ -237,8 +246,11 @@ public final class PairingTLSClient: PairingRequestSending, @unchecked Sendable 
         return try await withTaskCancellationHandler {
             defer { connection.cancel() }
             try await waitUntilReady(connection)
+            // The Mac can observe Spaceman throughout discovery and TLS negotiation.
+            let sentAt = now()
             try await PairingTLSListener.sendMessage(request, over: connection)
-            return try await PairingTLSListener.receiveMessage(from: connection)
+            let response: PairingWireResponse = try await PairingTLSListener.receiveMessage(from: connection)
+            return PairingExchange(response: response, sentAt: sentAt)
         } onCancel: {
             connection.cancel()
         }
