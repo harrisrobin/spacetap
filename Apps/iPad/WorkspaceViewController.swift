@@ -19,6 +19,7 @@ final class WorkspaceViewController: UIViewController {
     private let pairingRecovery = IPadPairingRecovery()
     private var remoteHealth: RemoteHealthController?
     private var panelIsActive = false
+    private var awaitingLocalNetworkPermission = false
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -116,6 +117,9 @@ final class WorkspaceViewController: UIViewController {
             statusLabel.text = "Paired with \(pairing.macName)"
             setPairingActionsHidden(true)
             beginHealth(using: pairing)
+        case .localNetworkDenied:
+            awaitingLocalNetworkPermission = true
+            showPairingError("Local Network access denied. Enable Space Tap in Settings, then try again.")
         case .identityChanged:
             showPairingError("This Mac’s identity changed. Pair again with a new invitation.")
         case .rejected:
@@ -136,6 +140,11 @@ final class WorkspaceViewController: UIViewController {
 
     func panelBecameActive() {
         panelIsActive = true
+        if awaitingLocalNetworkPermission {
+            awaitingLocalNetworkPermission = false
+            setPairingEnabled(false)
+            pairingRecovery.resume { [weak self] state in self?.apply(state) }
+        }
         remoteHealth?.start()
     }
 

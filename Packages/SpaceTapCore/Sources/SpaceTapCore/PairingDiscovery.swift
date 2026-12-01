@@ -113,6 +113,7 @@ public struct PairingConnectionFlow: Sendable {
         pinnedFingerprint: String
     ) async throws -> PairingResolvedResponse {
         var lastRetryableError: PairingTransportError = .connectionFailed
+        var trustedIdentityMismatch = false
         if let preferred {
             do {
                 let response = try await requestWithTimeout(
@@ -120,12 +121,12 @@ public struct PairingConnectionFlow: Sendable {
                 )
                 return .init(response: response, endpoint: preferred)
             } catch let error as PairingTransportError {
-                switch error {
-                case .connectionFailed, .timedOut, .invalidPeerIdentity:
-                    lastRetryableError = error
-                case .invalidMessage, .messageTooLarge, .localNetworkDenied, .rejected:
-                    throw error
-                }
+                try classify(
+                    error,
+                    trustedEndpoint: true,
+                    lastRetryableError: &lastRetryableError,
+                    trustedIdentityMismatch: &trustedIdentityMismatch
+                )
             }
         }
         let discovered: [PairingConnectionEndpoint]
@@ -146,15 +147,32 @@ public struct PairingConnectionFlow: Sendable {
                 )
                 return .init(response: response, endpoint: endpoint)
             } catch let error as PairingTransportError {
-                switch error {
-                case .connectionFailed, .timedOut, .invalidPeerIdentity:
-                    lastRetryableError = error
-                case .invalidMessage, .messageTooLarge, .localNetworkDenied, .rejected:
-                    throw error
-                }
+                try classify(
+                    error,
+                    trustedEndpoint: endpoint == fallback,
+                    lastRetryableError: &lastRetryableError,
+                    trustedIdentityMismatch: &trustedIdentityMismatch
+                )
             }
         }
+        if trustedIdentityMismatch { throw PairingTransportError.invalidPeerIdentity }
         throw lastRetryableError
+    }
+
+    private func classify(
+        _ error: PairingTransportError,
+        trustedEndpoint: Bool,
+        lastRetryableError: inout PairingTransportError,
+        trustedIdentityMismatch: inout Bool
+    ) throws {
+        switch error {
+        case .invalidPeerIdentity:
+            if trustedEndpoint { trustedIdentityMismatch = true }
+        case .connectionFailed, .timedOut:
+            lastRetryableError = error
+        case .invalidMessage, .messageTooLarge, .localNetworkDenied, .rejected:
+            throw error
+        }
     }
 
     private func requestWithTimeout(

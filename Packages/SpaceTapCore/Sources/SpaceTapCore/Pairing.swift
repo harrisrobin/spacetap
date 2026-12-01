@@ -144,6 +144,11 @@ public actor PairingAuthority {
         device: PairingDevice,
         recoveryCredential: PairingCredential
     ) throws -> PairingCredential {
+        if let accepted = state.paired[device.id],
+           accepted.device == device,
+           accepted.credentialDigest == Self.digest(recoveryCredential.value) {
+            return recoveryCredential
+        }
         guard var activeInvitation else { throw PairingError.invitationReplaced }
         guard activeInvitation.invitation.generation == invitation.generation,
               activeInvitation.invitation.secret == invitation.secret else {

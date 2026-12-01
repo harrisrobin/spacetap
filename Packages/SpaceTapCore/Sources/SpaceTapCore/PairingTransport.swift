@@ -229,14 +229,15 @@ public final class PairingTLSClient: PairingRequestSending, @unchecked Sendable 
             nwEndpoint = .service(name: name, type: type, domain: domain, interface: nil)
         }
         let tls = NWProtocolTLS.Options()
+        let identityVerification = PairingTLSIdentityVerification()
         sec_protocol_options_set_verify_block(tls.securityProtocolOptions, { _, trust, complete in
             let secTrust = sec_trust_copy_ref(trust).takeRetainedValue()
-            complete(PairingPublicKeyFingerprint.value(for: secTrust) == pinnedFingerprint)
+            complete(identityVerification.verify(trust: secTrust, pinnedFingerprint: pinnedFingerprint))
         }, queue)
         let connection = NWConnection(to: nwEndpoint, using: NWParameters(tls: tls, tcp: .init()))
         return try await withTaskCancellationHandler {
             defer { connection.cancel() }
-            try await waitUntilReady(connection)
+            try await waitUntilReady(connection, identityVerification: identityVerification)
             try await PairingTLSListener.sendMessage(request, over: connection)
             return try await PairingTLSListener.receiveMessage(from: connection)
         } onCancel: {
@@ -244,7 +245,10 @@ public final class PairingTLSClient: PairingRequestSending, @unchecked Sendable 
         }
     }
 
-    private func waitUntilReady(_ connection: NWConnection) async throws {
+    private func waitUntilReady(
+        _ connection: NWConnection,
+        identityVerification: PairingTLSIdentityVerification
+    ) async throws {
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 let gate = ContinuationGate<Void>(continuation)
@@ -252,9 +256,14 @@ public final class PairingTLSClient: PairingRequestSending, @unchecked Sendable 
                     switch state {
                     case .ready: gate.resume(returning: ())
                     case let .waiting(error), let .failed(error):
-                        if case .tls = error { gate.resume(throwing: PairingTransportError.invalidPeerIdentity) }
-                        else if Self.isLocalNetworkDenied(error) { gate.resume(throwing: PairingTransportError.localNetworkDenied) }
-                        else { gate.resume(throwing: PairingTransportError.connectionFailed) }
+                        if Self.isLocalNetworkDenied(error, path: connection.currentPath) {
+                            gate.resume(throwing: PairingTransportError.localNetworkDenied)
+                        } else {
+                            gate.resume(throwing: Self.readinessError(
+                                for: error,
+                                peerIdentityMismatch: identityVerification.peerIdentityMismatch
+                            ))
+                        }
                     case .cancelled:
                         gate.resume(throwing: PairingTransportError.connectionFailed)
                     default: break
@@ -267,12 +276,35 @@ public final class PairingTLSClient: PairingRequestSending, @unchecked Sendable 
         }
     }
 
-    private static func isLocalNetworkDenied(_ error: NWError) -> Bool {
-        switch error {
+    static func readinessError(
+        for error: NWError,
+        peerIdentityMismatch: Bool
+    ) -> PairingTransportError {
+        if case .tls = error, peerIdentityMismatch { return .invalidPeerIdentity }
+        return .connectionFailed
+    }
+
+    private static func isLocalNetworkDenied(_ error: NWError, path: NWPath?) -> Bool {
+        if path?.status == .unsatisfied, path?.unsatisfiedReason == .localNetworkDenied { return true }
+        return switch error {
         case let .posix(code): code == .EACCES || code == .EPERM
         case let .dns(code): code == -65_570
         default: false
         }
+    }
+}
+
+private final class PairingTLSIdentityVerification: @unchecked Sendable {
+    private let lock = NSLock()
+    private var mismatch = false
+
+    var peerIdentityMismatch: Bool { lock.withLock { mismatch } }
+
+    func verify(trust: SecTrust, pinnedFingerprint: String) -> Bool {
+        guard let fingerprint = PairingPublicKeyFingerprint.value(for: trust) else { return false }
+        let matches = fingerprint == pinnedFingerprint
+        lock.withLock { mismatch = !matches }
+        return matches
     }
 }
 
