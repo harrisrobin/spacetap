@@ -67,6 +67,23 @@ func verifiedZeroTileLayouts() throws {
     #expect(snapshot.displays[0].workspaces.allSatisfy { $0.tiles.isEmpty })
 }
 
+@Test("an empty letter workspace that Spaceman trims from the saved file has no tiled windows")
+func trimmedEmptyLetterWorkspace() throws {
+    let emptyNumbered = Array(repeating: "[]", count: 10).joined(separator: ",")
+    let emptyLayouts = Array(repeating: #"{"root":{"Split":{"axis":"horizontal","children":[]}}}"#, count: 10)
+        .joined(separator: ",")
+    let snapshot = try capture(
+        workspaces: #"[{"workspace":1,"monitor":"Studio"},{"workspace":"A","monitor":"Studio"}]"#,
+        order: #"[1,"A"]"#,
+        state: #"{"active":[],"layouts":[\#(emptyLayouts)],"slots":[\#(emptyNumbered)]}"#
+    )
+
+    let letter = snapshot.displays[0].workspaces[1]
+    #expect(letter.label == "A")
+    #expect(letter.tileDetailsAvailable)
+    #expect(letter.tiles.isEmpty)
+}
+
 @Test("one malformed saved layout hides only that workspace's tile details")
 func malformedWorkspaceLayoutIsIsolated() throws {
     let snapshot = try capture(

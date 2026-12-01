@@ -161,11 +161,17 @@ public nonisolated struct WorkspaceMapCapture: Sendable {
         state: [String: Any]?,
         applications: [SpacemanApplication]
     ) -> [WorkspaceMapTile]? {
-        guard let state,
-              let allSlots = state["slots"] as? [Any],
-              index < allSlots.count,
-              let savedSlots = allSlots[index] as? [Any]
-        else { return nil }
+        guard let state, let allSlots = state["slots"] as? [Any] else { return nil }
+        // Spaceman saves only up to its last non-empty workspace (at least the ten
+        // numbered ones) and restores a missing entry as an empty layout.
+        guard index < allSlots.count else {
+            // A legacy file has no layouts; a current one saves both arrays at the same length.
+            if state.keys.contains("layouts") {
+                guard (state["layouts"] as? [Any])?.count == allSlots.count else { return nil }
+            }
+            return []
+        }
+        guard let savedSlots = allSlots[index] as? [Any] else { return nil }
 
         let frames: [UInt64: WorkspaceMapFrame]
         do {
