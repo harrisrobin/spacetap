@@ -5,6 +5,11 @@ import SpaceTapCore
 enum SpaceTapCompanion {
     static func main() {
         let app = NSApplication.shared
+        // Hosted tests create isolated listeners and Keychain records of their own.
+        if ProcessInfo.processInfo.environment["SPACETAP_UNIT_TEST_HOST"] == "1" {
+            app.run()
+            return
+        }
         let delegate = CompanionDelegate()
         app.delegate = delegate
         withExtendedLifetime(delegate) { app.run() }

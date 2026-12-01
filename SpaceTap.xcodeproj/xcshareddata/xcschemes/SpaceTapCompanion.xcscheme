@@ -10,7 +10,10 @@
       </BuildActionEntry>
     </BuildActionEntries>
   </BuildAction>
-  <TestAction buildConfiguration="Debug" selectedDebuggerIdentifier="Xcode.DebuggerFoundation.Debugger.LLDB" selectedLauncherIdentifier="Xcode.DebuggerFoundation.Launcher.LLDB" shouldUseLaunchSchemeArgsEnv="YES">
+  <TestAction buildConfiguration="Debug" selectedDebuggerIdentifier="Xcode.DebuggerFoundation.Debugger.LLDB" selectedLauncherIdentifier="Xcode.DebuggerFoundation.Launcher.LLDB" shouldUseLaunchSchemeArgsEnv="NO">
+    <EnvironmentVariables>
+      <EnvironmentVariable key="SPACETAP_UNIT_TEST_HOST" value="1" isEnabled="YES"/>
+    </EnvironmentVariables>
     <MacroExpansion>
       <BuildableReference BuildableIdentifier="primary" BlueprintIdentifier="7B693AE038532A2368C330C3" BuildableName="SpaceTapCompanion.app" BlueprintName="SpaceTapCompanion" ReferencedContainer="container:SpaceTap.xcodeproj"/>
     </MacroExpansion>
