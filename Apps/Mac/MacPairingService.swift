@@ -1,0 +1,102 @@
+import Foundation
+import SpaceTapCore
+import Darwin
+
+actor MacPairingService {
+    struct Started: Sendable {
+        let invitation: PairingInvitation
+        let pairedDevices: [PairingDevice]
+    }
+
+    private let identity: MacTLSIdentity
+    private let authority: PairingAuthority
+    private let macName: String
+    private var listener: PairingTLSListener?
+    private var port: UInt16?
+    private let stablePort: UInt16 = 58_431
+
+    init() throws {
+        identity = try MacTLSIdentityStore().loadOrCreate()
+        let persistence = KeychainPairingAuthorityPersistence(
+            keychain: .init(service: "org.spacetap.companion.pairings", useDataProtectionKeychain: false)
+        )
+        authority = PairingAuthority(state: try persistence.load(), persistence: persistence)
+        macName = Host.current().localizedName ?? "Mac"
+    }
+
+    func createInvitation() async throws -> Started {
+        let port = try await ensureListening()
+        guard let host = Self.localIPv4Address() else { throw PairingTransportError.connectionFailed }
+        let invitation = await authority.createInvitation(host: host, port: port, fingerprint: identity.fingerprint)
+        return .init(invitation: invitation, pairedDevices: await authority.pairedDevices())
+    }
+
+    func pairedDevices() async -> [PairingDevice] { await authority.pairedDevices() }
+
+    func start() async throws { _ = try await ensureListening() }
+
+    private func ensureListening() async throws -> UInt16 {
+        if let port { return port }
+        let authority = authority
+        let identity = identity
+        let macName = macName
+        let listener = try PairingTLSListener(identity: identity.identity, port: stablePort) { request in
+            switch request {
+            case let .redeem(device, invitationSecret):
+                guard Self.valid(device: device, secret: invitationSecret) else { return .rejected(.invalidRequest) }
+                do {
+                    let credential = try await authority.redeem(invitationSecret: invitationSecret, device: device)
+                    return .paired(macID: identity.macID, macName: macName, credential: credential)
+                } catch let error as PairingError {
+                    return .rejected(Self.rejection(for: error))
+                } catch {
+                    return .rejected(.invalidRequest)
+                }
+            case let .authenticate(deviceID, credential):
+                guard deviceID.utf8.count <= 128, credential.value.utf8.count <= 128 else {
+                    return .rejected(.invalidRequest)
+                }
+                return await authority.authenticate(deviceID: deviceID, credential: credential)
+                    ? .authenticated(macID: identity.macID, macName: macName)
+                    : .rejected(.credentialRejected)
+            }
+        }
+        let startedPort = try await listener.start()
+        self.listener = listener
+        port = startedPort
+        return startedPort
+    }
+
+    private static func localIPv4Address() -> String? {
+        var addresses: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&addresses) == 0 else { return nil }
+        defer { freeifaddrs(addresses) }
+        var cursor = addresses
+        while let interface = cursor?.pointee {
+            defer { cursor = interface.ifa_next }
+            guard interface.ifa_addr.pointee.sa_family == UInt8(AF_INET),
+                  interface.ifa_flags & UInt32(IFF_LOOPBACK) == 0 else { continue }
+            var address = interface.ifa_addr.pointee
+            var host = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+            guard getnameinfo(&address, socklen_t(interface.ifa_addr.pointee.sa_len), &host, socklen_t(host.count), nil, 0, NI_NUMERICHOST) == 0 else { continue }
+            let bytes = host.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }
+            return String(decoding: bytes, as: UTF8.self)
+        }
+        return nil
+    }
+
+    private static func valid(device: PairingDevice, secret: String) -> Bool {
+        !device.id.isEmpty && device.id.utf8.count <= 128 &&
+            !device.name.isEmpty && device.name.utf8.count <= 256 &&
+            !secret.isEmpty && secret.utf8.count <= 128
+    }
+
+    private static func rejection(for error: PairingError) -> PairingWireRejection {
+        switch error {
+        case .invalidInvitation: .invalidRequest
+        case .invitationExpired: .invitationExpired
+        case .invitationReplaced: .invitationReplaced
+        case .invitationSpent: .invitationSpent
+        }
+    }
+}

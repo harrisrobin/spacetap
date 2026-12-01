@@ -1,0 +1,55 @@
+import Foundation
+import SpaceTapCore
+import Testing
+@testable import SpaceTapCompanion
+
+@MainActor
+@Test("pairing redeems over real pinned TLS and a wrong pin sends no invitation secret")
+func pairingTLSRoundTripPinsBeforeSecret() async throws {
+    let service = "org.spacetap.tests.identity.\(UUID().uuidString)"
+    defer { try? KeychainDataStore(service: service, useDataProtectionKeychain: false).removeAll() }
+    let identity = try MacTLSIdentityStore(service: service, useDataProtectionKeychain: false).loadOrCreate()
+    let authority = PairingAuthority()
+    let requests = PairingRequestCounter()
+    let listener = try PairingTLSListener(identity: identity.identity) { request in
+        await requests.record()
+        guard case let .redeem(device, secret) = request else { return .rejected(.invalidRequest) }
+        do {
+            let credential = try await authority.redeem(invitationSecret: secret, device: device)
+            return .paired(macID: identity.macID, macName: "Test Mac", credential: credential)
+        } catch {
+            return .rejected(.invalidRequest)
+        }
+    }
+    let port = try await listener.start()
+    defer { listener.cancel() }
+    let invitation = await authority.createInvitation(
+        host: "127.0.0.1", port: port, fingerprint: identity.fingerprint
+    )
+    let request = PairingWireRequest.redeem(
+        device: .init(id: "ipad-1", name: "Desk iPad"),
+        invitationSecret: invitation.secret
+    )
+
+    let response = try await PairingTLSClient().request(
+        request, host: invitation.host, port: invitation.port, pinnedFingerprint: invitation.fingerprint
+    )
+    guard case let .paired(_, _, credential) = response else {
+        Issue.record("Expected the pairing to succeed")
+        return
+    }
+    #expect(await authority.authenticate(deviceID: "ipad-1", credential: credential))
+
+    await #expect(throws: PairingTransportError.invalidPeerIdentity) {
+        try await PairingTLSClient().request(
+            request, host: invitation.host, port: invitation.port,
+            pinnedFingerprint: "seckey-v1-sha256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+        )
+    }
+    #expect(await requests.count == 1)
+}
+
+private actor PairingRequestCounter {
+    private(set) var count = 0
+    func record() { count += 1 }
+}

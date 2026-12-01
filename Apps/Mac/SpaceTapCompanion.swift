@@ -1,4 +1,5 @@
 import AppKit
+import SpaceTapCore
 
 @main
 enum SpaceTapCompanion {
@@ -12,7 +13,9 @@ enum SpaceTapCompanion {
 
 private final class CompanionDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var statusItem: NSStatusItem?
+    private var pairedDeviceItems: [NSMenuItem] = []
     private var healthItem: NSMenuItem?
+    private var pairing: MacPairingService?
     private let health = SpacemanHealthPresentation(source: InstalledSpacemanHealthSource())
     private lazy var workspaceMap = WorkspaceMapWindowController(
         source: InstalledSpacemanSnapshotSource(),
@@ -20,11 +23,15 @@ private final class CompanionDelegate: NSObject, NSApplicationDelegate, NSMenuDe
     )
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        do { pairing = try MacPairingService() }
+        catch { pairing = nil }
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         item.button?.image = NSImage(systemSymbolName: "ipad", accessibilityDescription: "Space Tap")
 
         let menu = NSMenu()
-        menu.addItem(withTitle: "No iPad connected", action: nil, keyEquivalent: "")
+        let pair = menu.addItem(withTitle: "Pair an iPad", action: #selector(pairIPad), keyEquivalent: "")
+        pair.target = self
+        menu.addItem(.separator())
         let healthItem = menu.addItem(withTitle: health.status.label, action: nil, keyEquivalent: "")
         self.healthItem = healthItem
         menu.addItem(.separator())
@@ -36,6 +43,9 @@ private final class CompanionDelegate: NSObject, NSApplicationDelegate, NSMenuDe
         menu.delegate = self
         item.menu = menu
         statusItem = item
+        if let pairing {
+            Task { try? await pairing.start() }
+        }
         health.statusDidChange = { [weak self] status in
             self?.healthItem?.title = status.label
             self?.workspaceMap.healthDidChange(status)
@@ -46,11 +56,66 @@ private final class CompanionDelegate: NSObject, NSApplicationDelegate, NSMenuDe
         workspaceMap.show()
     }
 
+    @objc private func pairIPad() {
+        guard let pairing else {
+            let alert = NSAlert()
+            alert.messageText = "Pairing is unavailable"
+            alert.informativeText = "Space Tap could not access its Keychain identity. Unlock your login Keychain and relaunch the companion."
+            alert.runModal()
+            return
+        }
+        Task {
+            do {
+                let started = try await pairing.createInvitation()
+                showInvitation(started.invitation)
+                await refreshPairedDevices(in: statusItem?.menu)
+            } catch {
+                let alert = NSAlert()
+                alert.messageText = "Couldn’t create a pairing invitation"
+                alert.informativeText = "Check that this Mac is connected to Wi-Fi and try again."
+                alert.runModal()
+            }
+        }
+    }
+
+    private func showInvitation(_ invitation: PairingInvitation) {
+        guard let encoded = try? invitation.encoded() else { return }
+        let alert = NSAlert()
+        alert.messageText = "Pair an iPad"
+        alert.informativeText = "On the iPad, choose Pair with Mac, then Paste Invitation. This invitation expires in 5 minutes."
+        alert.addButton(withTitle: "Copy Invitation")
+        alert.addButton(withTitle: "Create New Invitation")
+        alert.addButton(withTitle: "Cancel")
+        switch alert.runModal() {
+        case .alertFirstButtonReturn:
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(encoded, forType: .string)
+        case .alertSecondButtonReturn:
+            pairIPad()
+        default:
+            break
+        }
+    }
+
     func menuWillOpen(_ menu: NSMenu) {
         health.surfaceOpened(.menu)
+        Task { await refreshPairedDevices(in: menu) }
     }
 
     func menuDidClose(_ menu: NSMenu) {
         health.surfaceClosed(.menu)
+    }
+
+
+    private func refreshPairedDevices(in menu: NSMenu?) async {
+        guard let menu, let pairing else { return }
+        pairedDeviceItems.forEach(menu.removeItem)
+        let devices = await pairing.pairedDevices()
+        let insertionIndex = min(2, menu.items.count)
+        let items = devices.isEmpty
+            ? [NSMenuItem(title: "No paired iPads", action: nil, keyEquivalent: "")]
+            : devices.map { NSMenuItem(title: $0.name, action: nil, keyEquivalent: "") }
+        for (offset, item) in items.enumerated() { menu.insertItem(item, at: insertionIndex + offset) }
+        pairedDeviceItems = items
     }
 }
