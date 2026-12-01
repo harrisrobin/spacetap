@@ -1,0 +1,60 @@
+[package]
+name = "spaceman-agent"
+version = "0.3.8"
+edition = "2024"
+rust-version = "1.100"
+license = "MIT"
+description = "Spaceman's macOS menu-bar and Rune host"
+publish = false
+
+[dependencies]
+spaceman = { path = ".." }
+procwatch = { git = "https://github.com/anomalyco/rune", rev = "dbe04be337a7072e7ed16dee5e01a266c13c2b87" }
+rune = { git = "https://github.com/anomalyco/rune", rev = "dbe04be337a7072e7ed16dee5e01a266c13c2b87" }
+rune-kit = { git = "https://github.com/anomalyco/rune", rev = "dbe04be337a7072e7ed16dee5e01a266c13c2b87" }
+rune-mac = { git = "https://github.com/anomalyco/rune", rev = "dbe04be337a7072e7ed16dee5e01a266c13c2b87" }
+rune-theme-opencode = { git = "https://github.com/anomalyco/rune", rev = "dbe04be337a7072e7ed16dee5e01a266c13c2b87" }
+toml_edit = "0.23"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6"
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3.2", default-features = false, features = [
+  "std",
+  "block2",
+  "objc2-core-foundation",
+  "NSAccessibility",
+  "NSApplication",
+  "NSBitmapImageRep",
+  "NSEvent",
+  "NSGraphics",
+  "NSGraphicsContext",
+  "NSImage",
+  "NSImageRep",
+  "NSResponder",
+  "NSRunningApplication",
+  "NSSound",
+  "NSWindow",
+  "NSWorkspace",
+] }
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = [
+  "std",
+  "CFRunLoop",
+] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = [
+  "std",
+  "block2",
+  "NSArray",
+  "NSBundle",
+  "NSFileManager",
+  "NSGeometry",
+  "NSProcessInfo",
+  "NSRunLoop",
+  "NSString",
+  "NSTimer",
+  "NSURL",
+  "NSUserDefaults",
+] }
+
+[lints]
+workspace = true

@@ -1,0 +1,178 @@
+use serde_json::Value;
+use spaceman::{WorkspaceId, config::Config};
+
+use super::TempConfig;
+
+#[test]
+fn workspaces_list_assign_and_clear_round_trip() {
+    let temp = TempConfig::new("workspaces");
+
+    // Default list has 1..=10 (1-5 main, 6-10 secondary)
+    let initial: Value = serde_json::from_str(
+        temp.run(&["workspaces", "list", "--json"])
+            .stdout
+            .as_deref()
+            .unwrap(),
+    )
+    .unwrap();
+    let entries = initial["workspaces"].as_array().unwrap();
+    assert_eq!(entries.len(), 10);
+    assert_eq!(entries[0]["workspace"], 1);
+    assert_eq!(entries[0]["monitor"], "main");
+    assert_eq!(entries[0]["configured"], false);
+    assert_eq!(entries[5]["workspace"], 6);
+    assert_eq!(entries[5]["monitor"], "secondary");
+    assert_eq!(entries[5]["configured"], false);
+
+    // Assign workspace 9 to main and workspace D to a named display
+    let assign_9 = temp.run(&["workspaces", "assign", "9", "main", "--json"]);
+    assert_eq!(assign_9.exit_code, 0);
+    let assign_d = temp.run(&["workspaces", "assign", "d", "Studio Display"]);
+    assert_eq!(assign_d.exit_code, 0);
+    assert_eq!(
+        assign_d.stdout.as_deref(),
+        Some("assigned workspace D -> Studio Display")
+    );
+
+    // Updating existing workspace replaces in place without creating duplicates
+    let update_9 = temp.run(&["workspaces", "assign", "9", "secondary"]);
+    assert_eq!(update_9.exit_code, 0);
+
+    let parsed = Config::parse(&temp.read()).unwrap();
+    let mut workspaces = spaceman::Workspaces::default();
+    parsed.configure_workspaces(&mut workspaces);
+    assert_eq!(
+        workspaces.assignment(WorkspaceId::named('D').unwrap()),
+        &spaceman::DisplaySelector::Preferred("Studio Display".into())
+    );
+
+    // List now includes workspace D
+    let after_assign: Value = serde_json::from_str(
+        temp.run(&["workspaces", "list", "--json"])
+            .stdout
+            .as_deref()
+            .unwrap(),
+    )
+    .unwrap();
+    let entries = after_assign["workspaces"].as_array().unwrap();
+    assert_eq!(entries.len(), 11);
+    assert_eq!(entries[8]["workspace"], 9);
+    assert_eq!(entries[8]["monitor"], "secondary");
+    assert_eq!(entries[8]["configured"], true);
+    assert_eq!(entries[10]["workspace"], "D");
+    assert_eq!(entries[10]["monitor"], "Studio Display");
+    assert_eq!(entries[10]["configured"], true);
+
+    // Clear workspace 9
+    let clear_9 = temp.run(&["workspaces", "clear", "9", "--json"]);
+    assert_eq!(clear_9.exit_code, 0);
+    let clear_9_json: Value = serde_json::from_str(&clear_9.stdout.unwrap()).unwrap();
+    assert_eq!(clear_9_json["cleared"], true);
+    assert_eq!(clear_9_json["monitor"], "secondary");
+
+    // Clearing again is idempotent
+    let clear_9_again = temp.run(&["workspaces", "clear", "9", "--json"]);
+    assert_eq!(clear_9_again.exit_code, 0);
+    let clear_9_again_json: Value = serde_json::from_str(&clear_9_again.stdout.unwrap()).unwrap();
+    assert_eq!(clear_9_again_json["cleared"], false);
+
+    assert!(Config::parse(&temp.read()).is_ok());
+}
+
+#[test]
+fn workspaces_rejects_invalid_inputs() {
+    let temp = TempConfig::new("workspaces-invalid");
+    assert_eq!(
+        temp.run(&["workspaces", "assign", "11", "main"]).exit_code,
+        1
+    );
+    assert_eq!(temp.run(&["workspaces", "assign", "1", "   "]).exit_code, 1);
+    assert_eq!(temp.run(&["workspaces", "clear", "AA"]).exit_code, 1);
+    assert!(!temp.path.exists());
+}
+
+#[test]
+fn workspaces_clear_keeps_solely_declared_named_workspace_on_main() {
+    let temp = TempConfig::new("workspaces-clear-named");
+    temp.write("version = 1\n[[workspaces]]\nworkspace = \"D\"\nmonitor = \"secondary\"\n");
+
+    let clear_d = temp.run(&["workspaces", "clear", "D"]);
+    assert_eq!(clear_d.exit_code, 0, "stderr: {:?}", clear_d.stderr);
+    assert_eq!(
+        clear_d.stdout.as_deref(),
+        Some("cleared workspace D (default: main)")
+    );
+
+    let after_clear: Value = serde_json::from_str(
+        temp.run(&["workspaces", "list", "--json"])
+            .stdout
+            .as_deref()
+            .unwrap(),
+    )
+    .unwrap();
+    let d_entry = after_clear["workspaces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["workspace"] == "D")
+        .expect("solely declared named workspace D must remain listed");
+    assert_eq!(d_entry["monitor"], "main");
+    assert_eq!(d_entry["configured"], true);
+
+    let parsed = Config::parse(&temp.read()).unwrap();
+    let d = WorkspaceId::named('D').unwrap();
+    assert_eq!(parsed.named_workspaces().collect::<Vec<_>>(), vec![d]);
+
+    // Clearing again is idempotent and still preserves D on main.
+    let clear_again = temp.run(&["workspaces", "clear", "D", "--json"]);
+    assert_eq!(clear_again.exit_code, 0);
+    let clear_again_json: Value = serde_json::from_str(&clear_again.stdout.unwrap()).unwrap();
+    assert_eq!(clear_again_json["cleared"], false);
+    assert_eq!(clear_again_json["monitor"], "main");
+    assert_eq!(
+        Config::parse(&temp.read())
+            .unwrap()
+            .named_workspaces()
+            .collect::<Vec<_>>(),
+        vec![d]
+    );
+
+    // Clearing an unconfigured named workspace does not declare it.
+    let clear_z = temp.run(&["workspaces", "clear", "Z", "--json"]);
+    assert_eq!(clear_z.exit_code, 0);
+    let clear_z_json: Value = serde_json::from_str(&clear_z.stdout.unwrap()).unwrap();
+    assert_eq!(clear_z_json["cleared"], false);
+    assert_eq!(
+        Config::parse(&temp.read())
+            .unwrap()
+            .named_workspaces()
+            .collect::<Vec<_>>(),
+        vec![d]
+    );
+
+    // When a route rule also references D, clearing removes the redundant [[workspaces]] entry.
+    assert_eq!(
+        temp.run(&[
+            "rules",
+            "add",
+            "--app",
+            "com.example.App",
+            "--workspace",
+            "D"
+        ])
+        .exit_code,
+        0
+    );
+    let clear_routed = temp.run(&["workspaces", "clear", "D", "--json"]);
+    assert_eq!(clear_routed.exit_code, 0);
+    let clear_routed_json: Value = serde_json::from_str(&clear_routed.stdout.unwrap()).unwrap();
+    assert_eq!(clear_routed_json["cleared"], true);
+    assert!(!temp.read().contains("[[workspaces]]"));
+    assert_eq!(
+        Config::parse(&temp.read())
+            .unwrap()
+            .named_workspaces()
+            .collect::<Vec<_>>(),
+        vec![d]
+    );
+}

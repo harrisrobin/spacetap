@@ -1,0 +1,220 @@
+//! A switch's parks and restores as batches (#628): one window-server read
+//! and one `parked-windows.json` write for each side of the switch, instead
+//! of one of each per window.
+//!
+//! The recovery invariants hold for the whole batch: every outgoing window's
+//! recovery frame is durable before the first one moves off screen, and an
+//! incoming window's record is retired only once the window server shows it
+//! back and its removal is durable.
+
+use super::super::parking::{ParkPlan, ParkRecord, Relocate};
+use super::*;
+
+/// Why a batch stopped before its last window.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(in crate::app) enum BatchStop {
+    Cancelled,
+    /// This window's park or restore could not be written.
+    Window(crate::PhysicalWindowId, macos::ApplyOutcome),
+}
+
+/// What a batch did. `done` are the windows a rollback must undo, `gone` the
+/// ones that closed meanwhile.
+#[derive(Debug, Default)]
+pub(in crate::app) struct Batch {
+    pub(in crate::app) done: Vec<crate::PhysicalWindowId>,
+    pub(in crate::app) gone: Vec<crate::PhysicalWindowId>,
+    pub(in crate::app) stopped: Option<BatchStop>,
+}
+
+impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
+    /// Write every parked incoming window's recovery frame, then confirm them
+    /// all against one window-server read and retire the confirmed records in
+    /// one persist. Unconfirmed windows keep their records for the reveal wait.
+    /// `done` lists every window whose restore was attempted.
+    pub(in crate::app) fn restore_incoming(
+        &mut self,
+        incoming: &[crate::PhysicalWindowId],
+        cancelled: &AtomicBool,
+    ) -> Batch {
+        let mut batch = Batch::default();
+        let mut removed = Vec::new();
+        for window in incoming {
+            if cancelled.load(Ordering::Acquire) {
+                batch.stopped = Some(BatchStop::Cancelled);
+                break;
+            }
+            let Some(record) = self.parked.record(window).cloned() else {
+                continue;
+            };
+            batch.done.push(window.clone());
+            let outcome = match self.recovery_target(window) {
+                Some(target) => self.write_recovery_frame(window, target),
+                None => macos::ApplyOutcome::Applied,
+            };
+            if !self.parked.contains_key(window) {
+                removed.push((window.clone(), record));
+            }
+            match outcome {
+                macos::ApplyOutcome::Applied => {}
+                macos::ApplyOutcome::Gone => batch.gone.push(window.clone()),
+                outcome => {
+                    batch.stopped = Some(BatchStop::Window(window.clone(), outcome));
+                    break;
+                }
+            }
+        }
+        if batch.stopped.is_none() {
+            removed.extend(self.confirm_restored(&batch.done));
+        }
+        self.persist_removals_or_rollback(removed);
+        batch
+    }
+
+    /// Retire the records of `windows` the window server shows at their
+    /// recovery frames, from one snapshot; returns them for one persist.
+    fn confirm_restored(
+        &mut self,
+        windows: &[crate::PhysicalWindowId],
+    ) -> Vec<(crate::PhysicalWindowId, ParkRecord)> {
+        let pending: Vec<_> = windows
+            .iter()
+            .filter(|window| self.parked.contains_key(window))
+            .cloned()
+            .collect();
+        if pending.is_empty() {
+            return Vec::new();
+        }
+        let frames = self.reveal_frames(&pending);
+        let mut confirmed = Vec::new();
+        for window in pending {
+            let Some(target) = self.recovery_target(&window) else {
+                continue;
+            };
+            // Without a snapshot each window is asked on its own, as before.
+            let actual = match &frames {
+                Some(frames) => frames.get(&window.window_id).copied(),
+                None => self.backend.window_server_frame(&window),
+            };
+            if actual.is_some_and(|actual| {
+                actual.position_approximately_equals(target, RESTORE_CONFIRM_TOLERANCE)
+            }) {
+                confirmed.extend(self.commit_unparked(&window).map(|r| (window.clone(), r)));
+            } else {
+                // Accessibility read-back is optimistic for apps that apply
+                // moves asynchronously; the reveal wait confirms it later.
+                log_event!(
+                    "restore pending: {:?} not yet at {:?} per the window server",
+                    window,
+                    target
+                );
+            }
+        }
+        confirmed
+    }
+
+    /// Park `outgoing` (back to front) for a switch: read every window, make
+    /// all their recovery frames durable in one persist, and only then move
+    /// them off screen. `done` lists the windows parked (or already off
+    /// screen); a stop leaves no record behind for a window it did not move.
+    pub(in crate::app) fn park_outgoing(
+        &mut self,
+        outgoing: &[crate::PhysicalWindowId],
+        output: crate::Rect,
+        outputs: &macos::DisplayOutputs,
+        cancelled: &AtomicBool,
+    ) -> Batch {
+        let mut batch = Batch::default();
+        let server_frames = self.backend.window_server_frames();
+        let mut plans = Vec::new();
+        for window in outgoing {
+            if cancelled.load(Ordering::Acquire) {
+                batch.stopped = Some(BatchStop::Cancelled);
+                return batch;
+            }
+            match self.plan_park(
+                window,
+                output,
+                Relocate::Keep,
+                outputs,
+                server_frames.as_ref(),
+            ) {
+                Ok(Some(plan)) => plans.push(plan),
+                Ok(None) => batch.done.push(window.clone()),
+                Err(macos::ApplyOutcome::Gone) => batch.gone.push(window.clone()),
+                Err(outcome) => {
+                    batch.stopped = Some(BatchStop::Window(window.clone(), outcome));
+                    return batch;
+                }
+            }
+        }
+        if let Err(window) = self.record_recoveries(&plans) {
+            batch.stopped = Some(BatchStop::Window(window, macos::ApplyOutcome::Unavailable));
+            return batch;
+        }
+        let mut plans = plans.into_iter();
+        while let Some(plan) = plans.next() {
+            if cancelled.load(Ordering::Acquire) {
+                batch.stopped = Some(BatchStop::Cancelled);
+                self.discard_unmoved(std::iter::once(plan).chain(plans));
+                return batch;
+            }
+            let window = plan.window.clone();
+            match self.write_park(plan) {
+                macos::ApplyOutcome::Applied => batch.done.push(window),
+                macos::ApplyOutcome::Gone => batch.gone.push(window),
+                outcome => {
+                    batch.stopped = Some(BatchStop::Window(window, outcome));
+                    self.discard_unmoved(plans);
+                    return batch;
+                }
+            }
+        }
+        batch
+    }
+
+    /// Record every plan's recovery frame and persist them in one write. On
+    /// failure memory rolls back and the first window is named.
+    fn record_recoveries(&mut self, plans: &[ParkPlan]) -> Result<(), crate::PhysicalWindowId> {
+        let mut previous = Vec::new();
+        for plan in plans {
+            if self.parked.get(&plan.window) == Some(&plan.recovery) {
+                continue;
+            }
+            let display = self.recovery_display(plan.recovery);
+            let record = self
+                .parked
+                .insert(plan.window.clone(), plan.recovery, display);
+            previous.push((plan.window.clone(), record));
+        }
+        if previous.is_empty() {
+            return Ok(());
+        }
+        if let Err(error) = self.persist_parked() {
+            for (window, record) in previous {
+                match record {
+                    Some(record) => self.parked.put(window, record),
+                    None => drop(self.parked.remove(&window)),
+                }
+            }
+            log_event!("failed to persist parked windows: {error}");
+            return Err(plans[0].window.clone());
+        }
+        Ok(())
+    }
+
+    /// Drop the records a stopped batch made for windows it never moved, in
+    /// one persist; they are still on screen.
+    fn discard_unmoved(&mut self, plans: impl IntoIterator<Item = ParkPlan>) {
+        let unmoved: Vec<_> = plans
+            .into_iter()
+            .filter(|plan| !plan.was_parked)
+            .filter_map(|plan| {
+                self.parked
+                    .remove(&plan.window)
+                    .map(|record| (plan.window, record))
+            })
+            .collect();
+        self.persist_removals_or_rollback(unmoved);
+    }
+}
