@@ -90,10 +90,11 @@ final class SpacemanHealthPresentation {
     private var explicitMode: String?
     private var automaticTilingObserved = false
     private var modeReportGeneration = 0
-    private var workspaceProbeInFlight = false
-    private var modeProbeInFlight = false
     private var openSurfaces: Set<SpacemanHealthSurface> = []
     private var pollingTask: Task<Void, Never>?
+    private var workspaceProbeTask: Task<Void, Never>?
+    private var modeProbeTask: Task<Void, Never>?
+    private var visibilityGeneration = 0
     private var workspaceDeadlineTask: Task<Void, Never>?
     private var workspaceDeadlineGeneration = 0
     private var modeExpiryTask: Task<Void, Never>?
@@ -135,6 +136,11 @@ final class SpacemanHealthPresentation {
         if openSurfaces.isEmpty {
             pollingTask?.cancel()
             pollingTask = nil
+            visibilityGeneration += 1
+            workspaceProbeTask?.cancel()
+            workspaceProbeTask = nil
+            modeProbeTask?.cancel()
+            modeProbeTask = nil
         }
     }
 
@@ -151,31 +157,47 @@ final class SpacemanHealthPresentation {
     }
 
     private func probe() {
-        if !workspaceProbeInFlight {
-            workspaceProbeInFlight = true
-            Task { [weak self, source, clock] in
-                defer { self?.workspaceProbeInFlight = false }
+        let generation = visibilityGeneration
+        if workspaceProbeTask == nil {
+            workspaceProbeTask = Task { [weak self, source, clock] in
                 let startedAt = await clock.now()
+                guard self?.visibilityGeneration == generation else { return }
                 self?.workspaceProbeStarted(at: startedAt)
                 do {
                     try await source.queryWorkspaceState()
+                    guard self?.visibilityGeneration == generation else { return }
+                    self?.workspaceProbeFinished(generation: generation)
                     self?.workspaceProbeSucceeded(at: await clock.now())
                 } catch {
+                    guard self?.visibilityGeneration == generation else { return }
+                    self?.workspaceProbeFinished(generation: generation)
                     self?.workspaceProbeFailed()
                 }
             }
         }
-        if !modeProbeInFlight {
-            modeProbeInFlight = true
-            Task { [weak self, source, clock] in
-                defer { self?.modeProbeInFlight = false }
+        if modeProbeTask == nil {
+            modeProbeTask = Task { [weak self, source, clock] in
                 do {
                     let mode = try await source.queryTilingMode()
                     let receivedAt = await clock.now()
+                    guard self?.visibilityGeneration == generation else { return }
+                    self?.modeProbeFinished(generation: generation)
                     self?.receive(mode, at: receivedAt)
-                } catch {}
+                } catch {
+                    self?.modeProbeFinished(generation: generation)
+                }
             }
         }
+    }
+
+    private func workspaceProbeFinished(generation: Int) {
+        guard visibilityGeneration == generation else { return }
+        workspaceProbeTask = nil
+    }
+
+    private func modeProbeFinished(generation: Int) {
+        guard visibilityGeneration == generation else { return }
+        modeProbeTask = nil
     }
 
     private func workspaceProbeStarted(at startedAt: Duration) {

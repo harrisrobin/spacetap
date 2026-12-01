@@ -8,6 +8,8 @@ Open `SpaceTap.xcodeproj` in Xcode 27 or later. The project uses Xcode’s JSON 
 
 With Spaceman running, choose **Show Workspace Map** from the companion’s menu bar. The capture time tells you when the map was read. Choose **Refresh** after switching workspaces on the keyboard to see the new active workspace and focused tile.
 
+The menu and open workspace map also show live Spaceman health. Checks run immediately and every 3 seconds while either surface is open. A workspace observation becomes stale after 6 seconds; an explicit paused or transition state takes precedence until its own 6-second receipt deadline expires. Health updates do not refresh or replace the captured map.
+
 The project uses Swift 6 language mode with main-actor isolation in both app targets. The deployment floors are iPadOS 18 and macOS 15. The shared package requires Swift 6.2 or newer. For a physical iPad, choose your development team and an available bundle identifier in Signing & Capabilities.
 
 Run these checks from the repository root:
