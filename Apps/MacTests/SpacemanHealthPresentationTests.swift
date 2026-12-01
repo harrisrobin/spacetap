@@ -87,6 +87,96 @@ func independentCoalescedProbes() async {
 }
 
 @MainActor
+@Test("the first workspace error is unavailable immediately and a later reply recovers")
+func initialWorkspaceErrorAndRecovery() async {
+    let source = HealthProbeSource()
+    let clock = ManualHealthPolling()
+    let health = SpacemanHealthPresentation(source: source, clock: clock)
+
+    health.surfaceOpened(.menu)
+    await source.waitForWorkspaceProbe(count: 1)
+    await source.failWorkspaceProbe()
+    await waitForStatus("Workspace state unavailable", from: health)
+    #expect(health.status.label == "Workspace state unavailable")
+
+    await clock.tick()
+    await source.waitForWorkspaceProbe(count: 2)
+    await source.succeedWorkspaceProbe()
+    await waitForStatus("Workspace state current · tiling mode unknown", from: health)
+}
+
+@MainActor
+@Test("a blocked first workspace query expires exactly six seconds from its first start")
+func blockedInitialWorkspaceQueryExpiresAtAbsoluteDeadline() async {
+    let source = HealthProbeSource()
+    let clock = ManualHealthPolling()
+    let health = SpacemanHealthPresentation(source: source, clock: clock)
+
+    health.surfaceOpened(.menu)
+    await source.waitForWorkspaceProbe(count: 1)
+    await clock.advance(by: .seconds(3))
+    health.surfaceOpened(.workspaceMap)
+    await source.replyWithAutomaticMode()
+    await clock.advance(by: .milliseconds(2_999))
+    #expect(health.status.label == "Checking Spaceman…")
+
+    await clock.advance(by: .milliseconds(1))
+    await waitForStatus("Workspace state unavailable", from: health)
+    #expect(health.status.label == "Workspace state unavailable")
+    #expect(await source.workspaceProbeCount == 1)
+}
+
+@MainActor
+@Test("workspace freshness expires at the last success and a fresh unchanged reply recovers")
+func successfulWorkspaceQueryExpiresAndRecovers() async {
+    let source = HealthProbeSource()
+    let clock = ManualHealthPolling()
+    let health = SpacemanHealthPresentation(source: source, clock: clock)
+
+    health.surfaceOpened(.workspaceMap)
+    await source.waitForWorkspaceProbe(count: 1)
+    await source.succeedWorkspaceProbe()
+    await waitForStatus("Workspace state current · tiling mode unknown", from: health)
+
+    await clock.advance(by: .seconds(3))
+    await source.waitForWorkspaceProbe(count: 2)
+    await clock.advance(by: .milliseconds(2_999))
+    #expect(health.status.label == "Workspace state current · tiling mode unknown")
+
+    await clock.advance(by: .milliseconds(1))
+    await waitForStatus("Workspace state stale", from: health)
+    #expect(health.status.label == "Workspace state stale")
+    await source.succeedWorkspaceProbe()
+    await waitForStatus("Workspace state current · tiling mode unknown", from: health)
+}
+
+@MainActor
+@Test("a fresh reply replaces the old deadline and reopening later does not resurrect it")
+func oldDeadlineCannotResurrectAfterRecoveryOrReopen() async {
+    let source = HealthProbeSource()
+    let clock = ManualHealthPolling()
+    let health = SpacemanHealthPresentation(source: source, clock: clock)
+
+    health.surfaceOpened(.menu)
+    await source.waitForWorkspaceProbe(count: 1)
+    await clock.advance(by: .seconds(5))
+    await source.succeedWorkspaceProbe()
+    await waitForStatus("Workspace state current · tiling mode unknown", from: health)
+
+    health.surfaceClosed(.menu)
+    await clock.advance(by: .seconds(1))
+    #expect(health.status.label == "Workspace state current · tiling mode unknown")
+    await clock.advance(by: .seconds(5))
+    await waitForStatus("Workspace state stale", from: health)
+
+    health.surfaceOpened(.workspaceMap)
+    #expect(health.status.label == "Workspace state stale")
+    await source.waitForWorkspaceProbe(count: 2)
+    await source.succeedWorkspaceProbe()
+    await waitForStatus("Workspace state current · tiling mode unknown", from: health)
+}
+
+@MainActor
 private func waitForStatus(_ label: String, from health: SpacemanHealthPresentation) async {
     for _ in 0..<100 where health.status.label != label {
         await Task.yield()
@@ -134,6 +224,10 @@ private actor HealthProbeSource: SpacemanHealthSource {
         workspaceContinuations.removeFirst().resume()
     }
 
+    func failWorkspaceProbe() {
+        workspaceContinuations.removeFirst().resume(throwing: ProbeFailure())
+    }
+
     func replyWithAutomaticMode() {
         modeContinuations.removeFirst().resume(returning: .init(name: "automatic"))
     }
@@ -157,10 +251,18 @@ private actor HealthProbeSource: SpacemanHealthSource {
     }
 }
 
+private struct ProbeFailure: Error {}
+
 private actor ManualHealthPolling: SpacemanHealthClock {
+    private struct Sleeper {
+        let deadline: Duration
+        let continuation: AsyncStream<Void>.Continuation
+    }
+
     private var continuations: [AsyncStream<Void>.Continuation] = []
     private(set) var requestedIntervals: [Duration] = []
     private var elapsed: Duration = .zero
+    private var sleepers: [Sleeper] = []
 
     func ticks(every interval: Duration) -> AsyncStream<Void> {
         requestedIntervals.append(interval)
@@ -171,11 +273,38 @@ private actor ManualHealthPolling: SpacemanHealthClock {
 
     func now() -> Duration { elapsed }
 
+    func sleep(until deadline: Duration) async throws {
+        if elapsed >= deadline { return }
+        let (stream, continuation) = AsyncStream.makeStream(of: Void.self)
+        sleepers.append(.init(deadline: deadline, continuation: continuation))
+        for await _ in stream {
+            return
+        }
+        try Task.checkCancellation()
+    }
+
+    func advance(by duration: Duration) async {
+        elapsed += duration
+        let due = sleepers.filter { elapsed >= $0.deadline }
+        sleepers.removeAll { elapsed >= $0.deadline }
+        due.forEach {
+            $0.continuation.yield()
+            $0.continuation.finish()
+        }
+        for _ in 0..<20 { await Task.yield() }
+    }
+
     func tick() {
         elapsed += .seconds(3)
         continuations.removeAll { continuation in
             if case .terminated = continuation.yield() { return true }
             return false
+        }
+        let due = sleepers.filter { elapsed >= $0.deadline }
+        sleepers.removeAll { elapsed >= $0.deadline }
+        due.forEach {
+            $0.continuation.yield()
+            $0.continuation.finish()
         }
     }
 }

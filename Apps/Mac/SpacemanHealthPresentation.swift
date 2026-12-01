@@ -7,6 +7,7 @@ nonisolated protocol SpacemanHealthSource: Sendable {
 
 nonisolated protocol SpacemanHealthClock: Sendable {
     func now() async -> Duration
+    func sleep(until deadline: Duration) async throws
     func ticks(every interval: Duration) async -> AsyncStream<Void>
 }
 
@@ -15,6 +16,10 @@ nonisolated struct ContinuousSpacemanHealthClock: SpacemanHealthClock {
 
     func now() async -> Duration {
         origin.duration(to: ContinuousClock.now)
+    }
+
+    func sleep(until deadline: Duration) async throws {
+        try await ContinuousClock().sleep(until: origin.advanced(by: deadline))
     }
 
     func ticks(every interval: Duration) async -> AsyncStream<Void> {
@@ -47,12 +52,18 @@ enum SpacemanHealthSurface: Hashable, Sendable {
 
 nonisolated enum SpacemanHealthStatus: Equatable, Sendable {
     case checking
+    case workspaceUnavailable
+    case workspaceStale
     case workspaceCurrent(automaticTiling: Bool)
 
     var label: String {
         switch self {
         case .checking:
             "Checking Spaceman…"
+        case .workspaceUnavailable:
+            "Workspace state unavailable"
+        case .workspaceStale:
+            "Workspace state stale"
         case .workspaceCurrent(automaticTiling: true):
             "Workspace state current"
         case .workspaceCurrent(automaticTiling: false):
@@ -66,13 +77,19 @@ final class SpacemanHealthPresentation {
     private let source: any SpacemanHealthSource
     private let clock: any SpacemanHealthClock
     private let pollingInterval: Duration
+    private let workspaceFreshness: Duration
+    private var firstWorkspaceProbeStartedAt: Duration?
     private var workspaceObservedAt: Duration?
+    private var initialWorkspaceProbeFailed = false
+    private var workspaceEvidenceExpired = false
     private var modeObservedAt: Duration?
     private var automaticTilingObserved = false
     private var workspaceProbeInFlight = false
     private var modeProbeInFlight = false
     private var openSurfaces: Set<SpacemanHealthSurface> = []
     private var pollingTask: Task<Void, Never>?
+    private var workspaceDeadlineTask: Task<Void, Never>?
+    private var workspaceDeadlineGeneration = 0
 
     private(set) var status: SpacemanHealthStatus = .checking {
         didSet { statusDidChange?(status) }
@@ -82,11 +99,13 @@ final class SpacemanHealthPresentation {
     init(
         source: any SpacemanHealthSource,
         clock: any SpacemanHealthClock = ContinuousSpacemanHealthClock(),
-        pollingInterval: Duration = .seconds(3)
+        pollingInterval: Duration = .seconds(3),
+        workspaceFreshness: Duration = .seconds(6)
     ) {
         self.source = source
         self.clock = clock
         self.pollingInterval = pollingInterval
+        self.workspaceFreshness = workspaceFreshness
     }
 
     func surfaceOpened(_ surface: SpacemanHealthSurface) {
@@ -121,11 +140,14 @@ final class SpacemanHealthPresentation {
             workspaceProbeInFlight = true
             Task { [weak self, source, clock] in
                 defer { self?.workspaceProbeInFlight = false }
+                let startedAt = await clock.now()
+                self?.workspaceProbeStarted(at: startedAt)
                 do {
                     try await source.queryWorkspaceState()
-                    self?.workspaceObservedAt = await clock.now()
-                    self?.publishStatus()
-                } catch {}
+                    self?.workspaceProbeSucceeded(at: await clock.now())
+                } catch {
+                    self?.workspaceProbeFailed()
+                }
             }
         }
         if !modeProbeInFlight {
@@ -146,9 +168,60 @@ final class SpacemanHealthPresentation {
         }
     }
 
+    private func workspaceProbeStarted(at startedAt: Duration) {
+        guard firstWorkspaceProbeStartedAt == nil else { return }
+        firstWorkspaceProbeStartedAt = startedAt
+        scheduleWorkspaceDeadline(from: startedAt)
+    }
+
+    private func workspaceProbeSucceeded(at observedAt: Duration) {
+        workspaceObservedAt = observedAt
+        initialWorkspaceProbeFailed = false
+        scheduleWorkspaceDeadline(from: observedAt)
+        publishStatus()
+    }
+
+    private func workspaceProbeFailed() {
+        if workspaceObservedAt == nil {
+            initialWorkspaceProbeFailed = true
+            publishStatus()
+        }
+    }
+
+    private func scheduleWorkspaceDeadline(from observedAt: Duration) {
+        workspaceEvidenceExpired = false
+        workspaceDeadlineGeneration += 1
+        let generation = workspaceDeadlineGeneration
+        let deadline = observedAt + workspaceFreshness
+        workspaceDeadlineTask?.cancel()
+        workspaceDeadlineTask = Task { [weak self, clock] in
+            do {
+                try await clock.sleep(until: deadline)
+            } catch {
+                return
+            }
+            guard !Task.isCancelled else { return }
+            self?.workspaceDeadlineReached(generation: generation)
+        }
+    }
+
+    private func workspaceDeadlineReached(generation: Int) {
+        guard generation == workspaceDeadlineGeneration else { return }
+        workspaceEvidenceExpired = true
+        publishStatus()
+    }
+
     private func publishStatus() {
-        status = workspaceObservedAt != nil
-            ? .workspaceCurrent(automaticTiling: automaticTilingObserved)
-            : .checking
+        if workspaceObservedAt != nil {
+            if workspaceEvidenceExpired {
+                status = .workspaceStale
+            } else {
+                status = .workspaceCurrent(automaticTiling: automaticTilingObserved)
+            }
+        } else {
+            status = initialWorkspaceProbeFailed || workspaceEvidenceExpired
+                ? .workspaceUnavailable
+                : .checking
+        }
     }
 }
