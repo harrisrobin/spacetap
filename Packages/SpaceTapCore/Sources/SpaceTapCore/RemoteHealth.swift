@@ -31,6 +31,7 @@ public struct RemoteHealthState: Sendable {
     private var latestRequestID: UInt64?
     private var connectionAttemptedAt: Duration?
     private var replyReceivedAt: Duration?
+    private var explicitlyDisconnected = false
     private var workspace: TimedWorkspace = .checking
     private var mode: TimedMode = .unknown
     private let linkFreshness: Duration
@@ -46,6 +47,7 @@ public struct RemoteHealthState: Sendable {
         at now: Duration
     ) {
         guard latestRequestID.map({ reply.requestID > $0 }) ?? true else { return }
+        explicitlyDisconnected = false
         if connectionAttemptedAt == nil { connectionAttemptedAt = now }
         latestRequestID = reply.requestID
         replyReceivedAt = now
@@ -63,10 +65,16 @@ public struct RemoteHealthState: Sendable {
     }
 
     public mutating func connectionStarted(at now: Duration) {
+        explicitlyDisconnected = false
         connectionAttemptedAt = now
     }
 
+    public mutating func connectionFailed() {
+        explicitlyDisconnected = true
+    }
+
     public func label(at now: Duration) -> String {
+        if explicitlyDisconnected { return "\(macName) · Mac not responding" }
         guard let replyReceivedAt, now < replyReceivedAt + linkFreshness else {
             if latestRequestID == nil, let connectionAttemptedAt, now < connectionAttemptedAt + linkFreshness {
                 return "Connecting to \(macName)…"
@@ -92,6 +100,7 @@ public struct RemoteHealthState: Sendable {
     }
 
     public func nextDeadline(after now: Duration) -> Duration? {
+        if explicitlyDisconnected { return nil }
         var candidates: [Duration] = []
         if latestRequestID == nil, let connectionAttemptedAt { candidates.append(connectionAttemptedAt + linkFreshness) }
         if let replyReceivedAt { candidates.append(replyReceivedAt + linkFreshness) }

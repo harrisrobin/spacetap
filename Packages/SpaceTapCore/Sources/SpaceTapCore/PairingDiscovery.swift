@@ -108,9 +108,26 @@ public struct PairingConnectionFlow: Sendable {
 
     public func requestResolved(
         _ request: PairingWireRequest,
+        preferred: PairingConnectionEndpoint? = nil,
         fallback: PairingConnectionEndpoint,
         pinnedFingerprint: String
     ) async throws -> PairingResolvedResponse {
+        var lastRetryableError: PairingTransportError = .connectionFailed
+        if let preferred {
+            do {
+                let response = try await requestWithTimeout(
+                    request, endpoint: preferred, pinnedFingerprint: pinnedFingerprint
+                )
+                return .init(response: response, endpoint: preferred)
+            } catch let error as PairingTransportError {
+                switch error {
+                case .connectionFailed, .timedOut, .invalidPeerIdentity:
+                    lastRetryableError = error
+                case .invalidMessage, .messageTooLarge, .localNetworkDenied, .rejected:
+                    throw error
+                }
+            }
+        }
         let discovered: [PairingConnectionEndpoint]
         do {
             discovered = try await discovery.endpoints(timeout: discoveryTimeout)
@@ -119,9 +136,8 @@ public struct PairingConnectionFlow: Sendable {
         } catch {
             discovered = []
         }
-        var endpoints = Array(discovered.prefix(8))
-        if !endpoints.contains(fallback) { endpoints.append(fallback) }
-        var lastRetryableError: PairingTransportError = .connectionFailed
+        var endpoints = Array(discovered.prefix(8)).filter { $0 != preferred }
+        if fallback != preferred, !endpoints.contains(fallback) { endpoints.append(fallback) }
 
         for endpoint in endpoints {
             do {
@@ -131,7 +147,7 @@ public struct PairingConnectionFlow: Sendable {
                 return .init(response: response, endpoint: endpoint)
             } catch let error as PairingTransportError {
                 switch error {
-                case .connectionFailed, .invalidPeerIdentity:
+                case .connectionFailed, .timedOut, .invalidPeerIdentity:
                     lastRetryableError = error
                 case .invalidMessage, .messageTooLarge, .localNetworkDenied, .rejected:
                     throw error
@@ -162,7 +178,7 @@ public struct PairingConnectionFlow: Sendable {
             group.cancelAll()
             switch first {
             case let .response(response): return response
-            case .timedOut: throw PairingTransportError.connectionFailed
+            case .timedOut: throw PairingTransportError.timedOut
             }
         }
     }

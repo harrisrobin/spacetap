@@ -127,7 +127,7 @@ public actor PairingRedemptionCoordinator {
                 fallback: .hostPort(host: invitation.host, port: invitation.port),
                 pinnedFingerprint: invitation.fingerprint
             )
-        } catch PairingTransportError.connectionFailed {
+        } catch PairingTransportError.connectionFailed, PairingTransportError.timedOut {
             return .uncertain
         } catch is CancellationError {
             return .uncertain

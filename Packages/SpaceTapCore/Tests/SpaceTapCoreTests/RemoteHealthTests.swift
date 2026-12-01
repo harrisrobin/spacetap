@@ -70,3 +70,19 @@ func delayedHeartbeatPreservesEvidenceDeadline() {
     #expect(health.label(at: .milliseconds(5_999)) == "MacBook · Workspace state current")
     #expect(health.label(at: .seconds(6)) == "MacBook · Mac connected · workspace state stale")
 }
+
+@Test("an explicit disconnect is visible immediately and the next reply recovers")
+func explicitDisconnectAndRecovery() {
+    var health = RemoteHealthState(macName: "MacBook")
+    health.connectionStarted(at: .zero)
+    health.connectionFailed()
+    #expect(health.label(at: .seconds(1)) == "MacBook · Mac not responding")
+
+    health.received(.init(
+        requestID: 1,
+        sessionID: UUID(),
+        workspace: .observed(remainingMilliseconds: 6_000),
+        mode: .automatic(remainingMilliseconds: 6_000)
+    ), at: .seconds(2))
+    #expect(health.label(at: .seconds(2)) == "MacBook · Workspace state current")
+}
