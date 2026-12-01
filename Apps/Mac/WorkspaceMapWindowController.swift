@@ -3,15 +3,19 @@ import AppKit
 @MainActor
 final class WorkspaceMapWindowController: NSWindowController {
     private let refreshModel: WorkspaceMapRefresh
+    private let health: SpacemanHealthPresentation
     private let content = NSStackView()
     private let capturedLabel = NSTextField(labelWithString: "")
+    private let healthLabel = NSTextField(labelWithString: "Checking Spaceman…")
     private var observers: [NSObjectProtocol] = []
 
     init(
         source: any WorkspaceMapSnapshotSource,
+        health: SpacemanHealthPresentation,
         session: any WorkspaceMapSessionSource = CurrentMacSessionSource()
     ) {
         refreshModel = WorkspaceMapRefresh(source: source, session: session)
+        self.health = health
         let window = NSPanel(
             contentRect: NSRect(x: 0, y: 0, width: 720, height: 560),
             styleMask: [.titled, .closable, .resizable, .nonactivatingPanel],
@@ -23,7 +27,9 @@ final class WorkspaceMapWindowController: NSWindowController {
         window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         window.level = .floating
         super.init(window: window)
+        window.delegate = self
         configureContent()
+        healthLabel.stringValue = health.status.label
         refreshModel.stateDidChange = { [weak self] state in self?.render(state) }
         observeSessionChanges()
     }
@@ -32,6 +38,9 @@ final class WorkspaceMapWindowController: NSWindowController {
     required init?(coder: NSCoder) { nil }
 
     func show() {
+        if window?.isVisible != true {
+            health.surfaceOpened(.workspaceMap)
+        }
         refresh()
         window?.orderFront(nil)
         window?.center()
@@ -39,7 +48,11 @@ final class WorkspaceMapWindowController: NSWindowController {
 
     private func configureContent() {
         let refresh = NSButton(title: "Refresh", target: self, action: #selector(refresh))
-        let header = NSStackView(views: [capturedLabel, NSView(), refresh])
+        let labels = NSStackView(views: [capturedLabel, healthLabel])
+        labels.orientation = .vertical
+        labels.alignment = .leading
+        labels.spacing = 4
+        let header = NSStackView(views: [labels, NSView(), refresh])
         header.orientation = .horizontal
         header.alignment = .centerY
         content.orientation = .vertical
@@ -60,6 +73,10 @@ final class WorkspaceMapWindowController: NSWindowController {
             content.topAnchor.constraint(equalTo: scroll.contentView.topAnchor, constant: 20),
             content.widthAnchor.constraint(equalTo: scroll.contentView.widthAnchor, constant: -40),
         ])
+    }
+
+    func healthDidChange(_ status: SpacemanHealthStatus) {
+        healthLabel.stringValue = status.label
     }
 
     @objc private func refresh() {
@@ -147,6 +164,12 @@ final class WorkspaceMapWindowController: NSWindowController {
             content.removeArrangedSubview(view)
             view.removeFromSuperview()
         }
+    }
+}
+
+extension WorkspaceMapWindowController: NSWindowDelegate {
+    func windowWillClose(_ notification: Notification) {
+        health.surfaceClosed(.workspaceMap)
     }
 }
 
