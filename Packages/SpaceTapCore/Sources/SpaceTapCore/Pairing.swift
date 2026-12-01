@@ -120,28 +120,65 @@ public actor PairingAuthority {
     }
 
     public func redeem(invitation: PairingInvitation, device: PairingDevice) throws -> PairingCredential {
+        try redeem(
+            invitation: invitation,
+            device: device,
+            recoveryCredential: .init(value: Self.randomSecret())
+        )
+    }
+
+    public func redeem(
+        invitation: PairingInvitation,
+        device: PairingDevice,
+        recoveryCredential: PairingCredential
+    ) throws -> PairingCredential {
         guard var activeInvitation else { throw PairingError.invitationReplaced }
         guard activeInvitation.invitation.generation == invitation.generation,
               activeInvitation.invitation.secret == invitation.secret else {
             throw PairingError.invitationReplaced
         }
+        if activeInvitation.spent {
+            guard let accepted = state.paired[device.id],
+                  accepted.device == device,
+                  accepted.credentialDigest == Self.digest(recoveryCredential.value) else {
+                throw PairingError.invitationSpent
+            }
+            return recoveryCredential
+        }
         guard clock.elapsed < activeInvitation.expiresAt else { throw PairingError.invitationExpired }
-        guard !activeInvitation.spent else { throw PairingError.invitationSpent }
 
-        let credential = PairingCredential(value: Self.randomSecret())
         var prospectiveState = state
-        prospectiveState.paired[device.id] = .init(device: device, credentialDigest: Self.digest(credential.value))
+        prospectiveState.paired[device.id] = .init(
+            device: device,
+            credentialDigest: Self.digest(recoveryCredential.value)
+        )
         try persistence.save(prospectiveState)
         state = prospectiveState
         activeInvitation.spent = true
         self.activeInvitation = activeInvitation
-        return credential
+        return recoveryCredential
     }
 
     public func redeem(invitationSecret: String, device: PairingDevice) throws -> PairingCredential {
+        try redeem(
+            invitationSecret: invitationSecret,
+            device: device,
+            recoveryCredential: .init(value: Self.randomSecret())
+        )
+    }
+
+    public func redeem(
+        invitationSecret: String,
+        device: PairingDevice,
+        recoveryCredential: PairingCredential
+    ) throws -> PairingCredential {
         guard let invitation = activeInvitation?.invitation,
               invitation.secret == invitationSecret else { throw PairingError.invitationReplaced }
-        return try redeem(invitation: invitation, device: device)
+        return try redeem(
+            invitation: invitation,
+            device: device,
+            recoveryCredential: recoveryCredential
+        )
     }
 
     public func authenticate(deviceID: String, credential: PairingCredential) -> Bool {

@@ -4,7 +4,11 @@ import Network
 import Security
 
 public enum PairingWireRequest: Codable, Sendable {
-    case redeem(device: PairingDevice, invitationSecret: String)
+    case redeem(
+        device: PairingDevice,
+        invitationSecret: String,
+        recoveryCredential: PairingCredential
+    )
     case authenticate(deviceID: String, credential: PairingCredential)
 }
 

@@ -6,6 +6,7 @@ final class WorkspaceViewController: UIViewController {
     private let pasteButton = UIButton(type: .system)
     private let pairingStore = KeychainSavedPairingStore(keychain: .init(service: "org.spacetap.panel.pairing"))
     private let identityStore = KeychainDeviceIdentityStore(keychain: .init(service: "org.spacetap.panel.device"))
+    private let pairingRecovery = IPadPairingRecovery()
     private let connection = PairingConnectionFlow(
         discovery: BonjourPairingDiscovery(),
         sender: PairingTLSClient()
@@ -38,7 +39,11 @@ final class WorkspaceViewController: UIViewController {
             stack.leadingAnchor.constraint(greaterThanOrEqualTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 24),
             stack.trailingAnchor.constraint(lessThanOrEqualTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -24),
         ])
-        reconnectSavedPairing()
+        pairingRecovery.resume { [weak self] state in
+            guard let self else { return }
+            if case .noPendingAttempt = state { reconnectSavedPairing() }
+            else { apply(state) }
+        }
     }
 
     @objc private func pasteInvitation() {
@@ -56,25 +61,35 @@ final class WorkspaceViewController: UIViewController {
             let invitation = try PairingInvitation.decode(encoded)
             statusLabel.text = "Connecting to Mac…"
             let deviceID = try identityStore.loadOrCreate()
-            let response = try await connection.request(
-                .redeem(device: .init(id: deviceID, name: UIDevice.current.name), invitationSecret: invitation.secret),
-                fallback: .hostPort(host: invitation.host, port: invitation.port),
-                pinnedFingerprint: invitation.fingerprint
-            )
-            guard case let .paired(macID, macName, credential) = response else {
-                if case let .rejected(reason) = response { throw PairingTransportError.rejected(reason) }
-                throw PairingTransportError.invalidMessage
+            pairingRecovery.begin(
+                invitation: invitation,
+                device: .init(id: deviceID, name: UIDevice.current.name)
+            ) { [weak self] state in
+                self?.apply(state)
             }
-            try pairingStore.save(.init(
-                macID: macID, macName: macName, host: invitation.host, port: invitation.port,
-                fingerprint: invitation.fingerprint, deviceID: deviceID, credential: credential
-            ))
-            statusLabel.text = "Paired with \(macName)"
-            pasteButton.isHidden = true
         } catch PairingTransportError.invalidPeerIdentity {
             showPairingError("This Mac’s identity does not match the invitation. Pair again with a new invitation.")
         } catch {
             showPairingError("The invitation could not be used. Create a new invitation on the Mac and try again.")
+        }
+    }
+
+    private func apply(_ state: IPadPairingRecovery.State) {
+        switch state {
+        case .recovering:
+            statusLabel.text = "Pairing accepted or interrupted. Reconnecting…"
+            pasteButton.isHidden = true
+        case let .paired(pairing):
+            statusLabel.text = "Paired with \(pairing.macName)"
+            pasteButton.isHidden = true
+        case .identityChanged:
+            showPairingError("This Mac’s identity changed. Pair again with a new invitation.")
+        case .rejected:
+            showPairingError("The invitation was rejected. Create a new invitation on the Mac and try again.")
+        case .unavailable:
+            showPairingError("The invitation could not be used. Create a new invitation on the Mac and try again.")
+        case .noPendingAttempt:
+            break
         }
     }
 
