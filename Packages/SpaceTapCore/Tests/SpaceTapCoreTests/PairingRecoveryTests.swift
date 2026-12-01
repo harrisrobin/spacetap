@@ -64,6 +64,26 @@ struct PairingRecoveryTests {
         #expect(try persistence.loadSaved() == nil)
     }
 
+    @Test("local network denial keeps the pending attempt for recovery")
+    func localNetworkDenialPreservesPendingAttempt() async throws {
+        let persistence = MemoryPairingRecoveryPersistence()
+        let coordinator = PairingRedemptionCoordinator(
+            connection: .init(
+                discovery: RecoveryDiscovery(), sender: LocalNetworkDeniedTransport(),
+                discoveryTimeout: .milliseconds(1), attemptTimeout: .seconds(1)
+            ),
+            persistence: persistence
+        )
+
+        let result = try await coordinator.begin(
+            invitation: .fixture(),
+            device: .init(id: "ipad-1", name: "Desk iPad")
+        )
+
+        #expect(result == .localNetworkDenied)
+        #expect(try persistence.loadPending() != nil)
+    }
+
     @Test("a revoked saved pairing is cleared and asks to pair again while Wi-Fi loss remains retryable")
     func revokedSavedPairingStopsRetries() async throws {
         let persistence = MemoryPairingRecoveryPersistence()
@@ -136,6 +156,16 @@ private struct RejectingRecoveryTransport: PairingRequestSending {
         pinnedFingerprint: String
     ) async throws -> PairingWireResponse {
         .rejected(.invitationSpent)
+    }
+}
+
+private struct LocalNetworkDeniedTransport: PairingRequestSending {
+    func request(
+        _ request: PairingWireRequest,
+        endpoint: PairingConnectionEndpoint,
+        pinnedFingerprint: String
+    ) async throws -> PairingWireResponse {
+        throw PairingTransportError.localNetworkDenied
     }
 }
 

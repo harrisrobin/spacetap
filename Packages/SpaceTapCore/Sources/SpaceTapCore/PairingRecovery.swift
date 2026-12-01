@@ -78,6 +78,7 @@ public actor SavedPairingConnectionCoordinator {
 public enum PairingRedemptionResult: Equatable, Sendable {
     case paired(SavedPairing)
     case uncertain
+    case localNetworkDenied
     case rejected(PairingWireRejection)
     case identityChanged
     case invalidResponse
@@ -129,6 +130,8 @@ public actor PairingRedemptionCoordinator {
             )
         } catch PairingTransportError.connectionFailed, PairingTransportError.timedOut {
             return .uncertain
+        } catch PairingTransportError.localNetworkDenied {
+            return .localNetworkDenied
         } catch is CancellationError {
             return .uncertain
         } catch PairingTransportError.invalidPeerIdentity {

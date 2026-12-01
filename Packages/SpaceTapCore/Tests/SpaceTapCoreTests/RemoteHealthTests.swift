@@ -42,9 +42,9 @@ func oldSessionReplyIsDiscarded() {
     var health = RemoteHealthState(macName: "MacBook")
     let old = UUID()
     let current = UUID()
-    health.received(.init(requestID: 1, sessionID: old, workspace: .unavailable, mode: .unknown), at: .zero)
-    health.received(.init(requestID: 3, sessionID: current, workspace: .observed(remainingMilliseconds: 6_000), mode: .automatic(remainingMilliseconds: 6_000)), at: .seconds(1))
-    health.received(.init(requestID: 2, sessionID: old, workspace: .unavailable, mode: .unknown), at: .seconds(2))
+    health.received(.init(requestID: 8, sessionID: old, workspace: .unavailable, mode: .unknown), at: .zero)
+    health.received(.init(requestID: 1, sessionID: current, workspace: .observed(remainingMilliseconds: 6_000), mode: .automatic(remainingMilliseconds: 6_000)), at: .seconds(1))
+    health.received(.init(requestID: 9, sessionID: old, workspace: .unavailable, mode: .unknown), at: .seconds(2))
 
     #expect(health.label(at: .seconds(2)) == "MacBook · Workspace state current")
 }

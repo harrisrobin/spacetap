@@ -28,6 +28,8 @@ public struct RemoteHealthReply: Codable, Equatable, Sendable {
 
 public struct RemoteHealthState: Sendable {
     private let macName: String
+    private var currentSessionID: UUID?
+    private var retiredSessionIDs: Set<UUID> = []
     private var latestRequestID: UInt64?
     private var connectionAttemptedAt: Duration?
     private var replyReceivedAt: Duration?
@@ -46,6 +48,16 @@ public struct RemoteHealthState: Sendable {
         requestStartedAt: Duration? = nil,
         at now: Duration
     ) {
+        if let currentSessionID, currentSessionID != reply.sessionID {
+            guard !retiredSessionIDs.contains(reply.sessionID) else { return }
+            retiredSessionIDs.insert(currentSessionID)
+            self.currentSessionID = reply.sessionID
+            latestRequestID = nil
+            workspace = .checking
+            mode = .unknown
+        } else if currentSessionID == nil {
+            currentSessionID = reply.sessionID
+        }
         guard latestRequestID.map({ reply.requestID > $0 }) ?? true else { return }
         explicitlyDisconnected = false
         if connectionAttemptedAt == nil { connectionAttemptedAt = now }

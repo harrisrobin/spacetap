@@ -5,6 +5,7 @@ final class IPadPairingRecovery {
     enum State {
         case recovering
         case paired(SavedPairing)
+        case localNetworkDenied
         case identityChanged
         case rejected
         case unavailable
@@ -63,6 +64,9 @@ final class IPadPairingRecovery {
                         update(.recovering)
                         try await Task.sleep(for: .seconds(3))
                         result = try await coordinator.resume()
+                    case .localNetworkDenied:
+                        update(.localNetworkDenied)
+                        return
                     case .identityChanged:
                         update(.identityChanged)
                         return

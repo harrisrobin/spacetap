@@ -1,8 +1,26 @@
+import Network
+import Security
 import Testing
 @testable import SpaceTapCore
 
 @Suite("Pairing connection discovery")
 struct PairingDiscoveryTests {
+    @Test("only a verifier-observed pin mismatch is an identity change")
+    func tlsFailureClassificationRequiresPinMismatch() {
+        let genericTLSFailure = NWError.tls(errSSLProtocol)
+
+        #expect(
+            PairingTLSClient.readinessError(
+                for: genericTLSFailure, peerIdentityMismatch: false
+            ) == .connectionFailed
+        )
+        #expect(
+            PairingTLSClient.readinessError(
+                for: genericTLSFailure, peerIdentityMismatch: true
+            ) == .invalidPeerIdentity
+        )
+    }
+
     @Test("recovery returns the authenticated route for subsequent heartbeats")
     func resolvedRouteIsReturned() async throws {
         let discovered = PairingConnectionEndpoint.service(name: "Studio Mac")
@@ -116,6 +134,30 @@ struct PairingDiscoveryTests {
         await #expect(throws: PairingTransportError.connectionFailed) {
             try await flow.request(
                 .authenticate(deviceID: "ipad-1", credential: .init(value: "credential")),
+                fallback: fallback,
+                pinnedFingerprint: "fingerprint"
+            )
+        }
+    }
+
+    @Test("a pin mismatch on the trusted route survives later unreachable routes")
+    func trustedRouteMismatchIsPreserved() async {
+        let preferred = PairingConnectionEndpoint.service(name: "Studio Mac")
+        let unrelated = PairingConnectionEndpoint.service(name: "Other Mac")
+        let fallback = PairingConnectionEndpoint.hostPort(host: "192.0.2.10", port: 58_431)
+        let sender = RecordingPairingSender(results: [
+            preferred: .failure(.invalidPeerIdentity),
+            unrelated: .failure(.connectionFailed),
+            fallback: .failure(.timedOut),
+        ])
+        let flow = PairingConnectionFlow(
+            discovery: StubPairingDiscovery(endpoints: [unrelated]), sender: sender
+        )
+
+        await #expect(throws: PairingTransportError.invalidPeerIdentity) {
+            try await flow.requestResolved(
+                .authenticate(deviceID: "ipad-1", credential: .init(value: "credential")),
+                preferred: preferred,
                 fallback: fallback,
                 pinnedFingerprint: "fingerprint"
             )

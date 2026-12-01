@@ -108,6 +108,37 @@ struct PairingAuthorityTests {
         }
     }
 
+    @Test("the accepted iPad can recover after the companion restarts or replaces its invitation")
+    func acceptedIPadRecoversAfterRestartAndReplacement() async throws {
+        let persistence = RecordingPersistence()
+        let authority = PairingAuthority(persistence: persistence)
+        let invitation = await authority.createInvitation(
+            host: "mac.local", port: 4_321, fingerprint: "fingerprint"
+        )
+        let acceptedDevice = PairingDevice(id: "ipad-1", name: "Desk iPad")
+        let durableProof = PairingCredential(value: "prepared-before-redemption")
+        _ = try await authority.redeem(
+            invitation: invitation, device: acceptedDevice, recoveryCredential: durableProof
+        )
+        _ = await authority.createInvitation(
+            host: "mac.local", port: 4_321, fingerprint: "fingerprint"
+        )
+
+        let restarted = PairingAuthority(state: try #require(persistence.savedState))
+        let recovered = try await restarted.redeem(
+            invitation: invitation, device: acceptedDevice, recoveryCredential: durableProof
+        )
+
+        #expect(recovered == durableProof)
+        await #expect(throws: PairingError.invitationReplaced) {
+            try await restarted.redeem(
+                invitation: invitation,
+                device: .init(id: "ipad-2", name: "Other iPad"),
+                recoveryCredential: durableProof
+            )
+        }
+    }
+
     @Test("a failed durable write preserves the old pairing and leaves the invitation usable")
     func persistenceFailureIsAtomic() async throws {
         let persistence = AdjustablePersistence()
@@ -165,4 +196,9 @@ private final class AdjustablePersistence: PairingAuthorityPersisting, @unchecke
     func save(_ state: PairingAuthorityState) throws {
         if shouldFail { throw PersistenceError.failed }
     }
+}
+
+private final class RecordingPersistence: PairingAuthorityPersisting, @unchecked Sendable {
+    private(set) var savedState: PairingAuthorityState?
+    func save(_ state: PairingAuthorityState) throws { savedState = state }
 }
