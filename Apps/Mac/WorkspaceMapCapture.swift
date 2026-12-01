@@ -188,7 +188,7 @@ public nonisolated struct WorkspaceMapCapture: Sendable {
             guard Set(slots.map(\.slotID)) == Set(frames.keys), slots.count == frames.count else { return nil }
             return slots.compactMap { slot in
                 guard let splitFrame = frames[slot.slotID] else { return nil }
-                let descriptor = slot.incarnation.flatMap { application(matching: $0, in: applications) }
+                let descriptor = slot.incarnation.flatMap(applications.running)
                 let frame = savedFullscreenLayout(index: index, state: state)
                     ? WorkspaceMapFrame(x: 0, y: 0, width: 1, height: 1)
                     : splitFrame
@@ -214,21 +214,13 @@ public nonisolated struct WorkspaceMapCapture: Sendable {
         else { throw WorkspaceMapCaptureError.invalidInput("invalid saved slot") }
         if state == "unresolved" {
             guard let previous = binding["previous"] as? [String: Any],
-                  validPhysicalWindow(previous)
+                  PhysicalWindowIdentity(previous) != nil
             else { throw WorkspaceMapCaptureError.invalidInput("invalid unresolved slot") }
             return SavedTile(slotID: slot, incarnation: nil, windowID: nil)
         }
-        guard state == "bound",
-              let app = binding["app"] as? [String: Any],
-              let pid = integer(app["pid"]), (1...Int(Int32.max)).contains(pid),
-              let launchedAt = uint(app["launched_at"]),
-              let window = uint(binding["window_id"]), window <= UInt32.max
+        guard state == "bound", let window = PhysicalWindowIdentity(binding)
         else { throw WorkspaceMapCaptureError.invalidInput("invalid bound slot") }
-        return SavedTile(
-            slotID: slot,
-            incarnation: AppIncarnation(pid: pid, launchedAt: launchedAt),
-            windowID: UInt32(window)
-        )
+        return SavedTile(slotID: slot, incarnation: window.app, windowID: window.windowID)
     }
 
     private func savedSlotIDs(
@@ -250,15 +242,6 @@ public nonisolated struct WorkspaceMapCapture: Sendable {
             result[identity] = slotID
         }
         return result
-    }
-
-    private func validPhysicalWindow(_ raw: [String: Any]) -> Bool {
-        guard let app = raw["app"] as? [String: Any],
-              let pid = integer(app["pid"]), (1...Int(Int32.max)).contains(pid),
-              uint(app["launched_at"]) != nil,
-              let window = uint(raw["window_id"]), window <= UInt32.max
-        else { return false }
-        return true
     }
 
     private func object(_ data: Data, named name: String) throws -> [String: Any] {
@@ -346,16 +329,6 @@ public nonisolated struct WorkspaceMapCapture: Sendable {
         guard let values = state?["fullscreen_layout"] as? [Any], index < values.count else { return false }
         return values[index] as? Bool ?? false
     }
-
-    private func application(
-        matching incarnation: AppIncarnation,
-        in applications: [SpacemanApplication]
-    ) -> SpacemanApplication? {
-        applications.first { application in
-            guard application.pid == incarnation.pid, let launchedAt = application.launchedAt else { return false }
-            return sameLaunch(launchedAt, incarnation.launchedAt)
-        }
-    }
 }
 
 private nonisolated struct Route {
@@ -421,6 +394,17 @@ nonisolated private extension Decimal {
         var result = Decimal()
         NSDecimalRound(&result, &value, 0, .plain)
         return result
+    }
+}
+
+nonisolated extension [SpacemanApplication] {
+    /// The running application for a recorded incarnation; a reused PID with a
+    /// different launch time matches nothing.
+    func running(_ incarnation: AppIncarnation) -> SpacemanApplication? {
+        first { application in
+            guard application.pid == incarnation.pid, let launchedAt = application.launchedAt else { return false }
+            return sameLaunch(launchedAt, incarnation.launchedAt)
+        }
     }
 }
 
