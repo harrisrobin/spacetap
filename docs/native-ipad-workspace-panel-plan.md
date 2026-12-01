@@ -61,6 +61,20 @@ Put a small, tappable status control beside **Workspaces**, visible at the narro
 - **Make the desk display comfortable.** Offer an opt-in “Keep awake while plugged in” setting scoped to the visible panel. Use a static status label during normal operation and place continuously changing timing data inside the details sheet. Verify narrow-window readability, VoiceOver and suspension on the physical iPad.
 - **Give both apps a version story.** Negotiate protocol and feature support at pairing/reconnect. If an update removes hidden-tile support, workspace switching can still work. For a wholly incompatible protocol, identify which app needs updating.
 
+## First slice on the Mac
+
+Choose **Show Workspace Map** from the companion’s menu bar to capture a read-only snapshot. Show its capture time and a **Refresh** button. Opening and refreshing the map must preserve the current workspace and keyboard focus. The snapshot stays fixed between captures.
+
+Show tiled windows only. Label a workspace **No tiled windows** when its layout is known to have zero tiles, including when it contains only floating windows.
+
+Use the live report for each display’s on-screen workspace, visible tiles and current focus. Show a focus marker only when the reported window can be matched to a visible tile. Use saved layouts for hidden workspaces. In a fixture where the saved file still marks workspace 1 on screen and the live report shows workspace 3, verify that 3 alone gets that display’s on-screen marker and 1 retains its saved tile arrangement.
+
+Verify the map with repeatable fixture cases. In a hidden split, two windows of the same app must remain distinguishable by position. In a workspace containing only floating windows, expect **No tiled windows**. When one tile’s position is known but its current window cannot be identified, keep the position and label it **Window unavailable**. If the hidden layout cannot be read, label that workspace **Tile details unavailable**.
+
+If the first capture fails, show **Workspace map unavailable** with **Retry**. If a later capture fails, keep the previous snapshot and its original timestamp, for example **Refresh failed · showing capture from 10:42:08**. An unreadable hidden layout affects only the detail it supplied. A confirmed lock or user switch takes precedence over showing cached content until the session is verified again.
+
+On the Mac, open the map, switch workspaces using the keyboard, then click **Refresh**. Verify that the on-screen marker moves to the newly visible workspace and that keyboard focus stays with the same window.
+
 ## Build order and proof
 
 1. **Mac adapter and diagnostics.** Reconstruct the reference map, including a hidden nested workspace, two windows of one app and an empty workspace. Unplug a monitor and confirm the revised map. Pause Spaceman, then stall only its state query. The Mac menu must distinguish pause from stale state while its listener remains responsive. Simulate an unreadable hidden layout and verify workspace headers still work.
