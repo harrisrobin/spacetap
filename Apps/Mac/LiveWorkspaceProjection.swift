@@ -55,10 +55,7 @@ nonisolated struct LiveWorkspaceProjection {
                     display.layout[left].distance(to: normalized) < display.layout[right].distance(to: normalized)
                 }
                 if let layoutIndex { remainingLayout.removeAll { $0 == layoutIndex } }
-                let application = applications.first { candidate in
-                    guard candidate.pid == tile.window.app.pid, let launchedAt = candidate.launchedAt else { return false }
-                    return sameLaunch(launchedAt, tile.window.app.launchedAt)
-                }
+                let application = applications.running(tile.window.app)
                 placed.append((layoutIndex ?? Int.max, WorkspaceMapTile(
                     slotID: savedSlotIDs[tile.window],
                     windowID: application == nil ? nil : tile.window.windowID,
