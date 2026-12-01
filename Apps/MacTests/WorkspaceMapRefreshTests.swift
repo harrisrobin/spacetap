@@ -53,6 +53,23 @@ func sessionMasking() async {
 }
 
 @MainActor
+@Test("a failed refresh after the session is verified again keeps the capture from before masking")
+func failedRefreshAfterMaskingKeepsCachedCapture() async {
+    let snapshot = fixtureSnapshot(at: 100)
+    let refresh = WorkspaceMapRefresh(
+        source: CaptureSequence([.success(snapshot), .failure(FixtureError.failed)]),
+        session: AvailableSession()
+    )
+
+    await refresh.capture()
+    refresh.sessionBecameUnavailable()
+    #expect(refresh.state == .masked)
+
+    await refresh.capture()
+    #expect(refresh.state == .snapshot(snapshot, refreshFailed: true))
+}
+
+@MainActor
 @Test("the session is verified again before a completed capture is revealed")
 func sessionChangesDuringCapture() async {
     let refresh = WorkspaceMapRefresh(

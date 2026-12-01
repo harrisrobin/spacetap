@@ -16,6 +16,9 @@ final class WorkspaceMapRefresh {
     private let source: any WorkspaceMapSnapshotSource
     private let session: any WorkspaceMapSessionSource
     private var generation = 0
+    // Survives masking so a failed refresh after the session is verified again
+    // can still show the last successful capture.
+    private var lastSnapshot: WorkspaceMapSnapshot?
 
     private(set) var state: WorkspaceMapRefreshState = .unavailable {
         didSet { stateDidChange?(state) }
@@ -46,6 +49,7 @@ final class WorkspaceMapRefresh {
                 state = .masked
                 return
             }
+            lastSnapshot = snapshot
             state = .snapshot(snapshot, refreshFailed: false)
         } catch {
             guard captureGeneration == generation else { return }
@@ -55,8 +59,8 @@ final class WorkspaceMapRefresh {
                 state = .masked
                 return
             }
-            if case let .snapshot(snapshot, _) = state {
-                state = .snapshot(snapshot, refreshFailed: true)
+            if let lastSnapshot {
+                state = .snapshot(lastSnapshot, refreshFailed: true)
             } else {
                 state = .unavailable
             }
