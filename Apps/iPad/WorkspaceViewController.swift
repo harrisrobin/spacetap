@@ -4,6 +4,7 @@ import UIKit
 import UniformTypeIdentifiers
 
 final class WorkspaceViewController: UIViewController {
+    private let pairingHeading = UILabel()
     private let statusLabel = UILabel()
     private let scanButton = UIButton(type: .system)
     private let pasteControl: UIPasteControl = {
@@ -37,11 +38,10 @@ final class WorkspaceViewController: UIViewController {
         pasteConfiguration = UIPasteConfiguration(acceptableTypeIdentifiers: [UTType.plainText.identifier])
         pasteControl.target = self
 
-        let heading = UILabel()
-        heading.text = "Pair with Mac"
-        heading.font = .preferredFont(forTextStyle: .largeTitle)
-        heading.textAlignment = .center
-        let stack = UIStackView(arrangedSubviews: [heading, statusLabel, scanButton, pasteControl])
+        pairingHeading.text = "Pair with Mac"
+        pairingHeading.font = .preferredFont(forTextStyle: .largeTitle)
+        pairingHeading.textAlignment = .center
+        let stack = UIStackView(arrangedSubviews: [pairingHeading, statusLabel, scanButton, pasteControl])
         stack.axis = .vertical
         stack.spacing = 20
         stack.translatesAutoresizingMaskIntoConstraints = false
@@ -167,7 +167,7 @@ final class WorkspaceViewController: UIViewController {
         try? persistence.removePending()
         try? persistence.removePairing()
         remoteHealth = nil
-        showPairingError("Pair with Mac")
+        showPairingError("Access was revoked. Create a new invitation on the Mac.")
     }
 
     private func showPairingError(_ message: String) {
@@ -176,6 +176,7 @@ final class WorkspaceViewController: UIViewController {
     }
 
     private func setPairingActionsHidden(_ hidden: Bool) {
+        pairingHeading.isHidden = hidden
         scanButton.isHidden = hidden
         pasteControl.isHidden = hidden
     }

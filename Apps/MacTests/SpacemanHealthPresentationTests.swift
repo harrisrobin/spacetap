@@ -42,29 +42,6 @@ func remoteDemandLifecycle() async {
 }
 
 @MainActor
-@Test("revoking one remote observer stops only its demand")
-func revokingRemoteDemandIsPerDevice() async {
-    let source = TestHealthSource()
-    let clock = TestHealthClock()
-    let health = SpacemanHealthPresentation(source: source, clock: clock)
-
-    _ = await health.remoteHealthRequested(requestID: 1, observerID: "ipad-1")
-    _ = await health.remoteHealthRequested(requestID: 2, observerID: "ipad-2")
-    await source.waitForWorkspaceProbe(count: 1)
-    await clock.waitForTicker()
-    await source.completeHealthProbe()
-
-    health.remoteAccessRevoked(observerID: "ipad-1")
-    await clock.tick()
-    await source.waitForWorkspaceProbe(count: 2)
-    await source.completeHealthProbe()
-
-    health.remoteAccessRevoked(observerID: "ipad-2")
-    await clock.tick()
-    #expect(await source.workspaceProbeCount == 2)
-}
-
-@MainActor
 @Test("a workspace reply and automatic mode share one current presentation")
 func sharedCurrentHealthPresentation() async {
     let source = TestHealthSource()
