@@ -177,6 +177,53 @@ func oldDeadlineCannotResurrectAfterRecoveryOrReopen() async {
 }
 
 @MainActor
+@Test("an immediate workspace failure stays masked by pause until both six-second deadlines")
+func pausedModeExpiresToUnavailableWorkspace() async {
+    let source = HealthProbeSource()
+    let clock = ManualHealthPolling()
+    let health = SpacemanHealthPresentation(source: source, clock: clock)
+
+    health.surfaceOpened(.menu)
+    await source.waitForWorkspaceProbe(count: 1)
+    await source.failWorkspaceProbe()
+    await source.replyWithMode("paused")
+    await waitForStatus("Spaceman paused", from: health)
+
+    await clock.advance(by: .milliseconds(5_999))
+    #expect(health.status.label == "Spaceman paused")
+    await clock.advance(by: .milliseconds(1))
+    await waitForStatus("Workspace state unavailable", from: health)
+}
+
+@MainActor
+@Test("mode expiry falls back to workspace state that became stale during the override")
+func pausedModeExpiresToStaleWorkspace() async {
+    let source = HealthProbeSource()
+    let clock = ManualHealthPolling()
+    let health = SpacemanHealthPresentation(source: source, clock: clock)
+
+    health.surfaceOpened(.workspaceMap)
+    await source.waitForWorkspaceProbe(count: 1)
+    await source.succeedWorkspaceProbe()
+    await source.replyWithAutomaticMode()
+    await waitForStatus("Workspace state current", from: health)
+
+    await clock.tick()
+    for _ in 0..<20 { await Task.yield() }
+    await source.waitForWorkspaceProbe(count: 2)
+    await source.waitForModeProbe(count: 2)
+    await source.replyWithMode("paused")
+    await waitForStatus("Spaceman paused", from: health)
+
+    await clock.advance(by: .seconds(3))
+    #expect(health.status.label == "Spaceman paused")
+    await clock.advance(by: .milliseconds(2_999))
+    #expect(health.status.label == "Spaceman paused")
+    await clock.advance(by: .milliseconds(1))
+    await waitForStatus("Workspace state stale", from: health)
+}
+
+@MainActor
 private func waitForStatus(_ label: String, from health: SpacemanHealthPresentation) async {
     for _ in 0..<100 where health.status.label != label {
         await Task.yield()
@@ -230,6 +277,10 @@ private actor HealthProbeSource: SpacemanHealthSource {
 
     func replyWithAutomaticMode() {
         modeContinuations.removeFirst().resume(returning: .init(name: "automatic"))
+    }
+
+    func replyWithMode(_ name: String) {
+        modeContinuations.removeFirst().resume(returning: .init(name: name))
     }
 
     func completeHealthProbe() {
