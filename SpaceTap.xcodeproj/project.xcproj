@@ -19,6 +19,7 @@
   "files": [
     { "kind": "folder", "path": "Apps/iPad", "target-membership": [ "SpaceTap" ] },
     { "kind": "folder", "path": "Apps/Mac", "target-membership": [ "SpaceTapCompanion" ] },
+    { "kind": "folder", "path": "Apps/MacTests", "target-membership": [ "SpaceTapCompanionTests" ] },
     {
       "kind": "group",
       "path": "Packages",
@@ -31,6 +32,7 @@
       "children": [
         { "path": "<PRODUCTS>/SpaceTap.app", "id": "DBBCDFDA930CC278BCF6CE19", "index": false },
         { "path": "<PRODUCTS>/SpaceTapCompanion.app", "id": "C034CE7C01F20B25FF6DF252", "type": "wrapper.application", "index": false },
+        { "path": "<PRODUCTS>/SpaceTapCompanionTests.xctest", "id": "381EC31398D148C58D2740B1", "type": "wrapper.cfbundle", "index": false },
       ],
     },
   ],
@@ -95,6 +97,24 @@
         ],
         "PRODUCT_BUNDLE_IDENTIFIER": "org.spacetap.companion",
         "SDKROOT": "macosx",
+      },
+    }, {
+      "name": "SpaceTapCompanionTests",
+      "id": "0F328F0370334E458E380A76",
+      "product": "Products/SpaceTapCompanionTests.xctest",
+      "product-type": "bundle.unit-test",
+      "build-phases": [
+        "compile-sources",
+        "resources",
+        "frameworks",
+      ],
+      "dependencies": [ "SpaceTapCompanion" ],
+      "build-settings": {
+        "BUNDLE_LOADER": "$(TEST_HOST)",
+        "GENERATE_INFOPLIST_FILE": "YES",
+        "PRODUCT_BUNDLE_IDENTIFIER": "org.spacetap.companion-tests",
+        "SDKROOT": "macosx",
+        "TEST_HOST": "$(BUILT_PRODUCTS_DIR)/SpaceTapCompanion.app/Contents/MacOS/SpaceTapCompanion",
       },
     },
   ],
