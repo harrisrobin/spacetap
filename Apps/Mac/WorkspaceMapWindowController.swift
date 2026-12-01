@@ -2,12 +2,16 @@ import AppKit
 
 @MainActor
 final class WorkspaceMapWindowController: NSWindowController {
-    private let source: WorkspaceMapSnapshotSource
+    private let refreshModel: WorkspaceMapRefresh
     private let content = NSStackView()
     private let capturedLabel = NSTextField(labelWithString: "")
+    private var observers: [NSObjectProtocol] = []
 
-    init(source: WorkspaceMapSnapshotSource) {
-        self.source = source
+    init(
+        source: any WorkspaceMapSnapshotSource,
+        session: any WorkspaceMapSessionSource = CurrentMacSessionSource()
+    ) {
+        refreshModel = WorkspaceMapRefresh(source: source, session: session)
         let window = NSPanel(
             contentRect: NSRect(x: 0, y: 0, width: 720, height: 560),
             styleMask: [.titled, .closable, .resizable, .nonactivatingPanel],
@@ -20,13 +24,15 @@ final class WorkspaceMapWindowController: NSWindowController {
         window.level = .floating
         super.init(window: window)
         configureContent()
+        refreshModel.stateDidChange = { [weak self] state in self?.render(state) }
+        observeSessionChanges()
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { nil }
 
     func show() {
-        if !window!.isVisible { refresh() }
+        refresh()
         window?.orderFront(nil)
         window?.center()
     }
@@ -57,16 +63,64 @@ final class WorkspaceMapWindowController: NSWindowController {
     }
 
     @objc private func refresh() {
-        do {
-            render(try source.capture())
-        } catch {
-            renderError(error)
+        Task { await refreshModel.capture() }
+    }
+
+    private func observeSessionChanges() {
+        let center = NSWorkspace.shared.notificationCenter
+        observers.append(center.addObserver(
+            forName: NSWorkspace.sessionDidResignActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.refreshModel.sessionBecameUnavailable() }
+        })
+        observers.append(center.addObserver(
+            forName: NSWorkspace.sessionDidBecomeActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.verifySessionIfVisible() }
+        })
+        DistributedNotificationCenter.default().addObserver(
+            self,
+            selector: #selector(sessionLocked),
+            name: .init("com.apple.screenIsLocked"),
+            object: nil
+        )
+        DistributedNotificationCenter.default().addObserver(
+            self,
+            selector: #selector(verifySessionIfVisible),
+            name: .init("com.apple.screenIsUnlocked"),
+            object: nil
+        )
+    }
+
+    @objc private func sessionLocked() {
+        refreshModel.sessionBecameUnavailable()
+    }
+
+    @objc private func verifySessionIfVisible() {
+        if window?.isVisible == true { refresh() }
+    }
+
+    private func render(_ state: WorkspaceMapRefreshState) {
+        switch state {
+        case .unavailable:
+            renderUnavailable()
+        case let .snapshot(snapshot, refreshFailed):
+            render(snapshot, refreshFailed: refreshFailed)
+        case .masked:
+            renderMasked()
         }
     }
 
-    private func render(_ snapshot: WorkspaceMapSnapshot) {
+    private func render(_ snapshot: WorkspaceMapSnapshot, refreshFailed: Bool) {
         clearMap()
-        capturedLabel.stringValue = "Captured \(snapshot.capturedAt.formatted(date: .omitted, time: .standard))"
+        let time = snapshot.capturedAt.formatted(date: .omitted, time: .standard)
+        capturedLabel.stringValue = refreshFailed
+            ? "Refresh failed · showing capture from \(time)"
+            : "Captured \(time)"
         for display in snapshot.displays {
             let title = NSTextField(labelWithString: display.name)
             title.font = .preferredFont(forTextStyle: .headline)
@@ -77,13 +131,17 @@ final class WorkspaceMapWindowController: NSWindowController {
         }
     }
 
-    private func renderError(_ error: Error) {
+    private func renderUnavailable() {
         clearMap()
         capturedLabel.stringValue = "Workspace map unavailable"
-        let message = NSTextField(wrappingLabelWithString: error.localizedDescription)
-        message.textColor = .secondaryLabelColor
-        content.addArrangedSubview(message)
         let retry = NSButton(title: "Retry", target: self, action: #selector(refresh))
+        content.addArrangedSubview(retry)
+    }
+
+    private func renderMasked() {
+        clearMap()
+        capturedLabel.stringValue = "Workspace map hidden while this Mac is locked or another user is active"
+        let retry = NSButton(title: "Verify Session", target: self, action: #selector(refresh))
         content.addArrangedSubview(retry)
     }
 
