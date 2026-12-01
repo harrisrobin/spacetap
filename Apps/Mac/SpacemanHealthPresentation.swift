@@ -8,6 +8,7 @@ nonisolated protocol SpacemanHealthSource: Sendable {
 nonisolated protocol SpacemanHealthClock: Sendable {
     func now() async -> Duration
     func ticks(every interval: Duration) async -> AsyncStream<Void>
+    func sleep(until deadline: Duration) async throws
 }
 
 nonisolated struct ContinuousSpacemanHealthClock: SpacemanHealthClock {
@@ -34,6 +35,19 @@ nonisolated struct ContinuousSpacemanHealthClock: SpacemanHealthClock {
             continuation.onTermination = { _ in task.cancel() }
         }
     }
+
+    func sleep(until deadline: Duration) async throws {
+        try await ContinuousClock().sleep(until: origin.advanced(by: deadline))
+    }
+}
+
+nonisolated extension SpacemanHealthClock {
+    func sleep(until deadline: Duration) async throws {
+        let remaining = deadline - (await now())
+        if remaining > .zero {
+            try await Task.sleep(for: remaining)
+        }
+    }
 }
 
 nonisolated struct SpacemanTilingModeReport: Equatable, Sendable {
@@ -48,6 +62,7 @@ enum SpacemanHealthSurface: Hashable, Sendable {
 nonisolated enum SpacemanHealthStatus: Equatable, Sendable {
     case checking
     case workspaceCurrent(automaticTiling: Bool)
+    case spacemanMode(String)
 
     var label: String {
         switch self {
@@ -57,6 +72,8 @@ nonisolated enum SpacemanHealthStatus: Equatable, Sendable {
             "Workspace state current"
         case .workspaceCurrent(automaticTiling: false):
             "Workspace state current · tiling mode unknown"
+        case let .spacemanMode(name):
+            "Spaceman \(name)"
         }
     }
 }
@@ -66,13 +83,16 @@ final class SpacemanHealthPresentation {
     private let source: any SpacemanHealthSource
     private let clock: any SpacemanHealthClock
     private let pollingInterval: Duration
+    private let modeFreshnessBudget: Duration
     private var workspaceObservedAt: Duration?
-    private var modeObservedAt: Duration?
+    private var explicitMode: String?
     private var automaticTilingObserved = false
+    private var modeReportGeneration = 0
     private var workspaceProbeInFlight = false
     private var modeProbeInFlight = false
     private var openSurfaces: Set<SpacemanHealthSurface> = []
     private var pollingTask: Task<Void, Never>?
+    private var modeExpiryTask: Task<Void, Never>?
 
     private(set) var status: SpacemanHealthStatus = .checking {
         didSet { statusDidChange?(status) }
@@ -82,11 +102,13 @@ final class SpacemanHealthPresentation {
     init(
         source: any SpacemanHealthSource,
         clock: any SpacemanHealthClock = ContinuousSpacemanHealthClock(),
-        pollingInterval: Duration = .seconds(3)
+        pollingInterval: Duration = .seconds(3),
+        modeFreshnessBudget: Duration = .seconds(6)
     ) {
         self.source = source
         self.clock = clock
         self.pollingInterval = pollingInterval
+        self.modeFreshnessBudget = modeFreshnessBudget
     }
 
     func surfaceOpened(_ surface: SpacemanHealthSurface) {
@@ -134,21 +156,51 @@ final class SpacemanHealthPresentation {
                 defer { self?.modeProbeInFlight = false }
                 do {
                     let mode = try await source.queryTilingMode()
-                    self?.modeObservedAt = await clock.now()
-                    self?.automaticTilingObserved = mode.name == "automatic"
-                    self?.publishStatus()
-                } catch {
-                    self?.modeObservedAt = nil
-                    self?.automaticTilingObserved = false
-                    self?.publishStatus()
-                }
+                    let receivedAt = await clock.now()
+                    self?.receive(mode, at: receivedAt)
+                } catch {}
             }
         }
     }
 
+    private func receive(_ report: SpacemanTilingModeReport, at receivedAt: Duration) {
+        modeReportGeneration += 1
+        let generation = modeReportGeneration
+        explicitMode = switch report.name {
+        case "paused", "restoring", "restarting", "updating", "quitting", "terminating":
+            report.name
+        default:
+            nil
+        }
+        automaticTilingObserved = report.name == "automatic"
+        publishStatus()
+
+        modeExpiryTask?.cancel()
+        let deadline = receivedAt + modeFreshnessBudget
+        modeExpiryTask = Task { [weak self, clock] in
+            do {
+                try await clock.sleep(until: deadline)
+            } catch {
+                return
+            }
+            guard let self, self.modeReportGeneration == generation else { return }
+            self.expireModeReport()
+        }
+    }
+
+    private func expireModeReport() {
+        explicitMode = nil
+        automaticTilingObserved = false
+        publishStatus()
+    }
+
     private func publishStatus() {
-        status = workspaceObservedAt != nil
-            ? .workspaceCurrent(automaticTiling: automaticTilingObserved)
-            : .checking
+        if let explicitMode {
+            status = .spacemanMode(explicitMode)
+        } else {
+            status = workspaceObservedAt != nil
+                ? .workspaceCurrent(automaticTiling: automaticTilingObserved)
+                : .checking
+        }
     }
 }
