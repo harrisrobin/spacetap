@@ -9,6 +9,7 @@ final class CameraInvitationScanner {
     private let session = AVCaptureSession()
     private var previewLayer: AVCaptureVideoPreviewLayer?
     private var delegate: QRMetadataDelegate?
+    private var stopped = false
 
     init(
         previewHost: UIView,
@@ -40,12 +41,14 @@ final class CameraInvitationScanner {
     }
 
     func stop() {
+        stopped = true
         if session.isRunning { session.stopRunning() }
         previewLayer?.removeFromSuperlayer()
         previewLayer = nil
     }
 
     private func configureAndStart() {
+        guard !stopped else { return }
         guard let previewHost,
               let camera = AVCaptureDevice.default(for: .video),
               let input = try? AVCaptureDeviceInput(device: camera),
@@ -77,6 +80,7 @@ final class CameraInvitationScanner {
     }
 
     private func showCameraDenied() {
+        guard !stopped else { return }
         onUnavailable("Camera access is off. Paste the invitation below, or allow Camera access in Settings.")
     }
 }
