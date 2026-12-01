@@ -14,7 +14,7 @@ final class RemoteHealthController {
     private let fallback: PairingConnectionEndpoint
     private var resolvedEndpoint: PairingConnectionEndpoint
     private let nowProvider: @Sendable () -> Duration
-    private let sleep: @Sendable (Duration) async throws -> Void
+    private let sleepUntil: @Sendable (Duration) async throws -> Void
     private var explicitStatus: String?
     var statusDidChange: (String) -> Void
     var credentialWasRejected: () -> Void
@@ -32,7 +32,7 @@ final class RemoteHealthController {
             sender: PairingTLSClient(),
             discovery: BonjourPairingDiscovery(),
             now: { origin.duration(to: .now) },
-            sleep: { try await Task.sleep(for: $0) },
+            sleepUntil: { try await ContinuousClock().sleep(until: origin.advanced(by: $0)) },
             statusDidChange: statusDidChange,
             credentialWasRejected: credentialWasRejected,
             identityChanged: identityChanged
@@ -44,7 +44,7 @@ final class RemoteHealthController {
         sender: any PairingRequestSending,
         discovery: any PairingPeerDiscovering,
         now: @escaping @Sendable () -> Duration,
-        sleep: @escaping @Sendable (Duration) async throws -> Void,
+        sleepUntil: @escaping @Sendable (Duration) async throws -> Void,
         statusDidChange: @escaping (String) -> Void,
         credentialWasRejected: @escaping () -> Void,
         identityChanged: @escaping () -> Void
@@ -55,7 +55,7 @@ final class RemoteHealthController {
         resolvedEndpoint = fallback
         recovery = PairingConnectionFlow(discovery: discovery, sender: sender)
         nowProvider = now
-        self.sleep = sleep
+        self.sleepUntil = sleepUntil
         state = RemoteHealthState(macName: pairing.macName)
         self.statusDidChange = statusDidChange
         self.credentialWasRejected = credentialWasRejected
@@ -73,7 +73,7 @@ final class RemoteHealthController {
         pollingTask = Task { [weak self] in
             while let self, !Task.isCancelled, self.generation == currentGeneration {
                 self.requestHealth(generation: currentGeneration)
-                do { try await self.sleep(.seconds(3)) }
+                do { try await self.sleepUntil(self.now + .seconds(3)) }
                 catch { return }
             }
         }
@@ -107,6 +107,7 @@ final class RemoteHealthController {
                     fallback: self.fallback,
                     pinnedFingerprint: pairing.fingerprint
                 )
+                guard self.generation == generation else { return }
                 self.resolvedEndpoint = result.endpoint
                 self.receive(result.response, evidenceAnchor: requestStartedAt, generation: generation)
             } catch PairingTransportError.localNetworkDenied {
@@ -155,7 +156,7 @@ final class RemoteHealthController {
         guard let deadline = state.nextDeadline(after: instant) else { return }
         deadlineTask = Task { [weak self] in
             guard let self else { return }
-            do { try await self.sleep(deadline - self.now) }
+            do { try await self.sleepUntil(deadline) }
             catch { return }
             guard self.generation == generation else { return }
             self.publishAndScheduleDeadline(generation: generation)

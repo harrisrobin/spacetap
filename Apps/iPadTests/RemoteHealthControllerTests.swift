@@ -12,6 +12,7 @@ func blockedReplyExpiresWithoutRequestAccumulation() async {
     let controller = makeController(clock: clock, sender: sender, recorder: recorder)
 
     controller.start()
+    defer { controller.stop() }
     await sender.waitForRequests(1)
     await clock.waitForSleep(at: .seconds(3))
     await clock.waitForSleep(at: .seconds(6))
@@ -36,6 +37,7 @@ func backgroundAndReopenStartsFreshSession() async {
     let controller = makeController(clock: clock, sender: sender, recorder: recorder)
 
     controller.start()
+    defer { controller.stop() }
     await sender.waitForRequests(1)
     await clock.waitForSleep(at: .seconds(6))
     controller.stop()
@@ -62,6 +64,7 @@ func authenticatedReplyRecoversCurrentLifecycleOnly() async {
     let controller = makeController(clock: clock, sender: sender, recorder: recorder)
 
     controller.start()
+    defer { controller.stop() }
     await sender.waitForRequests(1)
     await clock.waitForSleep(at: .seconds(3))
     controller.stop()
@@ -84,6 +87,7 @@ func silentRequestTimeoutIsNotExplicitDisconnect() async {
     let controller = makeController(clock: clock, sender: sender, recorder: recorder)
 
     controller.start()
+    defer { controller.stop() }
     await sender.waitForRequests(1)
     await sender.waitForCancellations(1)
     #expect(recorder.last == "Connecting to MacBook…")
@@ -102,6 +106,7 @@ func liveRepliesKeepLinkFreshWhileWorkspaceExpires() async {
     let controller = makeController(clock: clock, sender: sender, recorder: recorder)
 
     controller.start()
+    defer { controller.stop() }
     await sender.waitForRequests(1)
     await clock.waitForSleep(at: .seconds(3))
     await clock.waitForSleep(at: .seconds(6))
@@ -128,6 +133,7 @@ func permissionAndOrdinaryFailuresStayDistinct() async {
     let controller = makeController(clock: clock, sender: sender, recorder: recorder)
 
     controller.start()
+    defer { controller.stop() }
     await sender.waitForRequests(1)
     await sender.failRequest(1, with: PairingTransportError.connectionFailed)
     await recorder.waitFor("MacBook · Mac not responding")
@@ -140,6 +146,7 @@ func permissionAndOrdinaryFailuresStayDistinct() async {
         clock: permissionClock, sender: permissionSender, recorder: permissionRecorder
     )
     permissionController.start()
+    defer { permissionController.stop() }
     await permissionSender.waitForRequests(1)
     await permissionSender.failRequest(1, with: PairingTransportError.localNetworkDenied)
     await permissionRecorder.waitFor("Local Network access denied · Enable Space Tap in Settings")
@@ -159,7 +166,7 @@ private func makeController(
         sender: sender,
         discovery: EmptyDiscovery(),
         now: { clock.now },
-        sleep: { duration in try await clock.sleep(for: duration) },
+        sleepUntil: { try await clock.sleep(until: $0) },
         statusDidChange: { recorder.record($0) },
         credentialWasRejected: {},
         identityChanged: {}
@@ -219,9 +226,11 @@ private actor ControlledHealthSender: PairingRequestSending {
     ) async throws -> PairingWireResponse {
         requestCount += 1
         let index = requestCount
-        releaseWaiters()
         return try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { continuations[index] = $0 }
+            try await withCheckedThrowingContinuation {
+                continuations[index] = $0
+                releaseWaiters()
+            }
         } onCancel: {
             Task { await self.handleCancellation(index) }
         }
@@ -271,13 +280,19 @@ private nonisolated final class TestRemoteHealthClock: @unchecked Sendable {
 
     var now: Duration { lock.withLock { instant } }
 
-    func sleep(for duration: Duration) async throws {
+    func sleep(until deadline: Duration) async throws {
         let id = UUID()
-        let deadline = lock.withLock { instant + duration }
         try await withTaskCancellationHandler {
-            try Task.checkCancellation()
-            try await withCheckedThrowingContinuation { continuation in
-                let ready = lock.withLock {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                let ready = lock.withLock { () -> [(Duration, CheckedContinuation<Void, Never>)] in
+                    if Task.isCancelled {
+                        continuation.resume(throwing: CancellationError())
+                        return []
+                    }
+                    guard instant < deadline else {
+                        continuation.resume()
+                        return []
+                    }
                     sleepers.append((id, deadline, continuation))
                     let ready = sleeperWaiters.filter { $0.0 == deadline }
                     sleeperWaiters.removeAll { $0.0 == deadline }
