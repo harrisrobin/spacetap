@@ -1,4 +1,6 @@
 import AppKit
+import CoreImage
+import CoreImage.CIFilterBuiltins
 import SpaceTapCore
 
 @main
@@ -82,7 +84,8 @@ private final class CompanionDelegate: NSObject, NSApplicationDelegate, NSMenuDe
         guard let encoded = try? invitation.encoded() else { return }
         let alert = NSAlert()
         alert.messageText = "Pair an iPad"
-        alert.informativeText = "On the iPad, choose Pair with Mac, then Paste Invitation. This invitation expires in 5 minutes."
+        alert.informativeText = "On the iPad, choose Pair with Mac, then scan this code or paste the invitation. Both expire in 5 minutes."
+        alert.accessoryView = invitationQRCode(encoded)
         alert.addButton(withTitle: "Copy Invitation")
         alert.addButton(withTitle: "Create New Invitation")
         alert.addButton(withTitle: "Cancel")
@@ -95,6 +98,21 @@ private final class CompanionDelegate: NSObject, NSApplicationDelegate, NSMenuDe
         default:
             break
         }
+    }
+
+    private func invitationQRCode(_ encoded: String) -> NSView? {
+        let filter = CIFilter.qrCodeGenerator()
+        filter.message = Data(encoded.utf8)
+        filter.correctionLevel = "M"
+        guard let output = filter.outputImage else { return nil }
+        let scaled = output.transformed(by: .init(scaleX: 7, y: 7))
+        let context = CIContext(options: [.useSoftwareRenderer: false])
+        guard let image = context.createCGImage(scaled, from: scaled.extent) else { return nil }
+        let imageView = NSImageView(frame: NSRect(x: 0, y: 0, width: 224, height: 224))
+        imageView.image = NSImage(cgImage: image, size: imageView.frame.size)
+        imageView.imageScaling = .scaleProportionallyUpOrDown
+        imageView.setAccessibilityLabel("Pairing invitation QR code")
+        return imageView
     }
 
     func menuWillOpen(_ menu: NSMenu) {
