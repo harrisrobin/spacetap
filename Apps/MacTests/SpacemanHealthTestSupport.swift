@@ -166,10 +166,10 @@ actor TestHealthClock: SpacemanHealthClock {
 
     func now() -> Duration { elapsed }
 
-    func ticks(every interval: Duration) -> AsyncStream<Void> {
+    func ticks(every interval: Duration, firstAfter delay: Duration) -> AsyncStream<Void> {
         requestedIntervals.append(interval)
         let (stream, continuation) = AsyncStream.makeStream(of: Void.self)
-        tickers.append(.init(interval: interval, nextTick: elapsed + interval, continuation: continuation))
+        tickers.append(.init(interval: interval, nextTick: elapsed + delay, continuation: continuation))
         resumeTickerWaiters()
         return stream
     }

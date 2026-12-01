@@ -9,7 +9,7 @@ nonisolated protocol SpacemanHealthSource: Sendable {
 nonisolated protocol SpacemanHealthClock: Sendable {
     func now() async -> Duration
     func sleep(until deadline: Duration) async throws
-    func ticks(every interval: Duration) async -> AsyncStream<Void>
+    func ticks(every interval: Duration, firstAfter delay: Duration) async -> AsyncStream<Void>
 }
 
 nonisolated struct ContinuousSpacemanHealthClock: SpacemanHealthClock {
@@ -23,17 +23,21 @@ nonisolated struct ContinuousSpacemanHealthClock: SpacemanHealthClock {
         try await ContinuousClock().sleep(until: origin.advanced(by: deadline))
     }
 
-    func ticks(every interval: Duration) async -> AsyncStream<Void> {
+    func ticks(every interval: Duration, firstAfter delay: Duration) async -> AsyncStream<Void> {
         AsyncStream { continuation in
             let task = Task { @concurrent in
+                let clock = ContinuousClock()
+                var deadline = clock.now.advanced(by: delay)
                 while !Task.isCancelled {
                     do {
-                        try await Task.sleep(for: interval)
+                        try await clock.sleep(until: deadline)
                     } catch {
                         break
                     }
                     guard !Task.isCancelled else { break }
                     continuation.yield()
+                    deadline = deadline.advanced(by: interval)
+                    if deadline <= clock.now { deadline = clock.now.advanced(by: interval) }
                 }
                 continuation.finish()
             }
@@ -165,10 +169,13 @@ final class SpacemanHealthPresentation {
         let surface = SpacemanHealthSurface.remote(observerID)
         if !openSurfaces.contains(surface) {
             let shouldStartPolling = openSurfaces.isEmpty
+            let firstRemote = remoteExpiryTasks.isEmpty
             openSurfaces.insert(surface)
-            if shouldStartPolling {
-                probe()
-                startPolling()
+            if shouldStartPolling { probe() }
+            if firstRemote {
+                // Sample between iPad heartbeats so a healthy reply carries enough
+                // workspace evidence to last through the next request.
+                startPolling(firstAfter: pollingInterval / 2)
             }
         }
         remoteExpiryTasks[observerID]?.cancel()
@@ -216,11 +223,12 @@ final class SpacemanHealthPresentation {
         return components.seconds * 1_000 + components.attoseconds / 1_000_000_000_000_000
     }
 
-    private func startPolling() {
+    private func startPolling(firstAfter delay: Duration? = nil) {
+        pollingTask?.cancel()
         let clock = clock
         let interval = pollingInterval
         pollingTask = Task { [weak self] in
-            let ticks = await clock.ticks(every: interval)
+            let ticks = await clock.ticks(every: interval, firstAfter: delay ?? interval)
             for await _ in ticks {
                 guard !Task.isCancelled else { return }
                 self?.probe()

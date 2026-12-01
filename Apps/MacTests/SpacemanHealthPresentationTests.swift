@@ -3,6 +3,29 @@ import SpaceTapCore
 @testable import SpaceTapCompanion
 
 @MainActor
+@Test("a healthy workspace observation covers the interval between iPad heartbeats")
+func healthyRemoteObservationCoversNextHeartbeat() async {
+    let source = TestHealthSource()
+    let clock = TestHealthClock()
+    let health = SpacemanHealthPresentation(source: source, clock: clock)
+    _ = await health.remoteHealthRequested(requestID: 1, observerID: "ipad")
+    await source.waitForWorkspaceProbe(count: 1)
+    await clock.waitForTicker()
+    await source.completeHealthProbe()
+    await waitForHealthStatus("Workspace state current", from: health)
+
+    await clock.advance(by: .milliseconds(1_500))
+    await source.waitForWorkspaceProbe(count: 2)
+    let observation = HealthStatusRecorder(health: health)
+    await source.completeHealthProbe()
+    await observation.waitForNextChange()
+    await clock.advance(to: .seconds(3))
+    let reply = await health.remoteHealthRequested(requestID: 2, observerID: "ipad")
+    #expect(reply.workspace == .observed(remainingMilliseconds: 4_500))
+    health.remoteAccessRevoked(observerID: "ipad")
+}
+
+@MainActor
 @Test("remote demand expires independently and resumes with an immediate probe")
 func remoteDemandLifecycle() async {
     let source = TestHealthSource()
