@@ -30,6 +30,11 @@ public protocol PairingRequestSending: Sendable {
     ) async throws -> PairingWireResponse
 }
 
+public struct PairingResolvedResponse: Sendable {
+    public let response: PairingWireResponse
+    public let endpoint: PairingConnectionEndpoint
+}
+
 public final class BonjourPairingDiscovery: PairingPeerDiscovering, @unchecked Sendable {
     private let queue = DispatchQueue(label: "org.spacetap.pairing-discovery")
 
@@ -96,6 +101,16 @@ public struct PairingConnectionFlow: Sendable {
         fallback: PairingConnectionEndpoint,
         pinnedFingerprint: String
     ) async throws -> PairingWireResponse {
+        try await requestResolved(
+            request, fallback: fallback, pinnedFingerprint: pinnedFingerprint
+        ).response
+    }
+
+    public func requestResolved(
+        _ request: PairingWireRequest,
+        fallback: PairingConnectionEndpoint,
+        pinnedFingerprint: String
+    ) async throws -> PairingResolvedResponse {
         let discovered: [PairingConnectionEndpoint]
         do {
             discovered = try await discovery.endpoints(timeout: discoveryTimeout)
@@ -110,14 +125,15 @@ public struct PairingConnectionFlow: Sendable {
 
         for endpoint in endpoints {
             do {
-                return try await requestWithTimeout(
+                let response = try await requestWithTimeout(
                     request, endpoint: endpoint, pinnedFingerprint: pinnedFingerprint
                 )
+                return .init(response: response, endpoint: endpoint)
             } catch let error as PairingTransportError {
                 switch error {
                 case .connectionFailed, .invalidPeerIdentity:
                     lastRetryableError = error
-                case .invalidMessage, .messageTooLarge, .rejected:
+                case .invalidMessage, .messageTooLarge, .localNetworkDenied, .rejected:
                     throw error
                 }
             }

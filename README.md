@@ -10,6 +10,8 @@ With Spaceman running, choose **Show Workspace Map** from the companion’s menu
 
 The menu and open workspace map also show live Spaceman health. Checks run immediately and every 3 seconds while either surface is open. A workspace observation becomes stale after 6 seconds; an explicit paused or transition state takes precedence until its own 6-second receipt deadline expires. Health updates do not refresh or replace the captured map.
 
+After pairing, an active iPad panel also keeps these read-only checks running and shows the paired Mac's live health. Workspace evidence, mode evidence, and the authenticated link each keep their own 6-second deadline; a 3-second heartbeat does not make old Spaceman evidence fresh.
+
 The project uses Swift 6 language mode with main-actor isolation in both app targets. The deployment floors are iPadOS 18 and macOS 15. The shared package requires Swift 6.2 or newer. For a physical iPad, choose your development team and an available bundle identifier in Signing & Capabilities.
 
 Run these checks from the repository root:

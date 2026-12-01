@@ -3,6 +3,7 @@ import SpaceTapCore
 import Darwin
 
 actor MacPairingService {
+    typealias HealthProvider = @MainActor @Sendable (UInt64, String) async -> RemoteHealthReply
     struct Started: Sendable {
         let invitation: PairingInvitation
         let pairedDevices: [PairingDevice]
@@ -14,14 +15,16 @@ actor MacPairingService {
     private var listener: PairingTLSListener?
     private var port: UInt16?
     private let stablePort: UInt16 = 58_431
+    private let healthProvider: HealthProvider
 
-    init() throws {
+    init(healthProvider: @escaping HealthProvider) throws {
         identity = try MacTLSIdentityStore().loadOrCreate()
         let persistence = KeychainPairingAuthorityPersistence(
             keychain: .init(service: "org.spacetap.companion.pairings", useDataProtectionKeychain: false)
         )
         authority = PairingAuthority(state: try persistence.load(), persistence: persistence)
         macName = Host.current().localizedName ?? "Mac"
+        self.healthProvider = healthProvider
     }
 
     func createInvitation() async throws -> Started {
@@ -40,6 +43,7 @@ actor MacPairingService {
         let authority = authority
         let identity = identity
         let macName = macName
+        let healthProvider = healthProvider
         let listener = try PairingTLSListener(
             identity: identity.identity,
             port: stablePort,
@@ -67,6 +71,15 @@ actor MacPairingService {
                 return await authority.authenticate(deviceID: deviceID, credential: credential)
                     ? .authenticated(macID: identity.macID, macName: macName)
                     : .rejected(.credentialRejected)
+            case let .health(deviceID, credential, requestID):
+                guard deviceID.utf8.count <= 128, credential.value.utf8.count <= 128 else {
+                    return .rejected(.invalidRequest)
+                }
+                guard await authority.authenticate(deviceID: deviceID, credential: credential) else {
+                    return .rejected(.credentialRejected)
+                }
+                let reply = await healthProvider(requestID, deviceID)
+                return .health(macID: identity.macID, macName: macName, reply: reply)
             }
         }
         let startedPort = try await listener.start()

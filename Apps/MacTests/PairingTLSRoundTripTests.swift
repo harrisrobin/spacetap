@@ -60,3 +60,43 @@ private actor PairingRequestCounter {
     private(set) var count = 0
     func record() { count += 1 }
 }
+
+@MainActor
+@Test("authenticated health crosses pinned TLS on an ephemeral test port")
+func healthTLSRoundTrip() async throws {
+    let service = "org.spacetap.tests.health-identity.\(UUID().uuidString)"
+    defer { try? KeychainDataStore(service: service, useDataProtectionKeychain: false).removeAll() }
+    let identity = try MacTLSIdentityStore(service: service, useDataProtectionKeychain: false).loadOrCreate()
+    let sessionID = UUID()
+    let listener = try PairingTLSListener(identity: identity.identity) { request in
+        guard case let .health(deviceID, credential, requestID) = request,
+              deviceID == "ipad-1", credential.value == "test-credential" else {
+            return .rejected(.credentialRejected)
+        }
+        return .health(
+            macID: identity.macID,
+            macName: "Test Mac",
+            reply: .init(
+                requestID: requestID,
+                sessionID: sessionID,
+                workspace: .observed(remainingMilliseconds: 2_500),
+                mode: .report(name: "paused", remainingMilliseconds: 1_500)
+            )
+        )
+    }
+    let port = try await listener.start()
+    defer { listener.cancel() }
+
+    let response = try await PairingTLSClient().request(
+        .health(deviceID: "ipad-1", credential: .init(value: "test-credential"), requestID: 7),
+        host: "127.0.0.1", port: port, pinnedFingerprint: identity.fingerprint
+    )
+    guard case let .health(macID, macName, reply) = response else {
+        Issue.record("Expected an authenticated health reply")
+        return
+    }
+    #expect(macID == identity.macID)
+    #expect(macName == "Test Mac")
+    #expect(reply.requestID == 7)
+    #expect(reply.sessionID == sessionID)
+}

@@ -1,5 +1,41 @@
 import Testing
+import SpaceTapCore
 @testable import SpaceTapCompanion
+
+@MainActor
+@Test("remote demand expires independently and resumes with an immediate probe")
+func remoteDemandLifecycle() async {
+    let source = TestHealthSource()
+    let clock = TestHealthClock()
+    let health = SpacemanHealthPresentation(source: source, clock: clock, pollingInterval: .seconds(100))
+
+    health.surfaceOpened(.menu)
+    await source.waitForWorkspaceProbe(count: 1)
+    await clock.waitForTicker()
+    await source.completeHealthProbe()
+    _ = await health.remoteHealthRequested(requestID: 1, observerID: "ipad-1")
+    _ = await health.remoteHealthRequested(requestID: 2, observerID: "ipad-2")
+    #expect(await source.workspaceProbeCount == 1)
+
+    await clock.advance(by: .seconds(3))
+    _ = await health.remoteHealthRequested(requestID: 3, observerID: "ipad-2")
+    await clock.advance(by: .milliseconds(2_999))
+    _ = await health.remoteHealthRequested(requestID: 4, observerID: "ipad-2")
+    await clock.advance(by: .milliseconds(1))
+    #expect(await source.workspaceProbeCount == 1)
+
+    await clock.advance(by: .milliseconds(5_999))
+    #expect(await source.workspaceProbeCount == 1)
+    await clock.advance(by: .milliseconds(1))
+
+    await clock.tick()
+    await source.waitForWorkspaceProbe(count: 2)
+    await source.completeHealthProbe()
+    health.surfaceClosed(.menu)
+
+    _ = await health.remoteHealthRequested(requestID: 5, observerID: "ipad-1")
+    await source.waitForWorkspaceProbe(count: 3)
+}
 
 @MainActor
 @Test("a workspace reply and automatic mode share one current presentation")

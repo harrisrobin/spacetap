@@ -3,6 +3,25 @@ import Testing
 
 @Suite("Pairing connection discovery")
 struct PairingDiscoveryTests {
+    @Test("recovery returns the authenticated route for subsequent heartbeats")
+    func resolvedRouteIsReturned() async throws {
+        let discovered = PairingConnectionEndpoint.service(name: "Studio Mac")
+        let flow = PairingConnectionFlow(
+            discovery: StubPairingDiscovery(endpoints: [discovered]),
+            sender: RecordingPairingSender(results: [
+                discovered: .success(.authenticated(macID: "mac-1", macName: "Studio Mac")),
+            ])
+        )
+
+        let result = try await flow.requestResolved(
+            .authenticate(deviceID: "ipad-1", credential: .init(value: "credential")),
+            fallback: .hostPort(host: "192.0.2.10", port: 58_431),
+            pinnedFingerprint: "fingerprint"
+        )
+
+        #expect(result.endpoint == discovered)
+    }
+
     @Test("pairing uses the discovered Mac before its invitation address")
     func discoverySuccess() async throws {
         let discovered = PairingConnectionEndpoint.service(name: "Studio Mac")
