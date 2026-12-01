@@ -4,25 +4,47 @@ import SpaceTapCore
 @MainActor
 final class RemoteHealthController {
     private let pairing: SavedPairing
-    private let origin = ContinuousClock.now
     private var state: RemoteHealthState
     private var pollingTask: Task<Void, Never>?
     private var deadlineTask: Task<Void, Never>?
-    private var requests: [UInt64: Task<Void, Never>] = [:]
+    private var requestTask: Task<Void, Never>?
     private var nextRequestID: UInt64 = 1
     private var generation = 0
-    private let sender = PairingTLSClient()
     private let recovery: PairingConnectionFlow
     private let fallback: PairingConnectionEndpoint
     private var resolvedEndpoint: PairingConnectionEndpoint
-    private var recoveryInProgress = false
+    private let nowProvider: @Sendable () -> Duration
+    private let sleep: @Sendable (Duration) async throws -> Void
     private var explicitStatus: String?
     var statusDidChange: (String) -> Void
     var credentialWasRejected: () -> Void
     var identityChanged: () -> Void
 
+    convenience init(
+        pairing: SavedPairing,
+        statusDidChange: @escaping (String) -> Void,
+        credentialWasRejected: @escaping () -> Void,
+        identityChanged: @escaping () -> Void
+    ) {
+        let origin = ContinuousClock.now
+        self.init(
+            pairing: pairing,
+            sender: PairingTLSClient(),
+            discovery: BonjourPairingDiscovery(),
+            now: { origin.duration(to: .now) },
+            sleep: { try await Task.sleep(for: $0) },
+            statusDidChange: statusDidChange,
+            credentialWasRejected: credentialWasRejected,
+            identityChanged: identityChanged
+        )
+    }
+
     init(
         pairing: SavedPairing,
+        sender: any PairingRequestSending,
+        discovery: any PairingPeerDiscovering,
+        now: @escaping @Sendable () -> Duration,
+        sleep: @escaping @Sendable (Duration) async throws -> Void,
         statusDidChange: @escaping (String) -> Void,
         credentialWasRejected: @escaping () -> Void,
         identityChanged: @escaping () -> Void
@@ -31,7 +53,9 @@ final class RemoteHealthController {
         let fallback = PairingConnectionEndpoint.hostPort(host: pairing.host, port: pairing.port)
         self.fallback = fallback
         resolvedEndpoint = fallback
-        recovery = PairingConnectionFlow(discovery: BonjourPairingDiscovery(), sender: sender)
+        recovery = PairingConnectionFlow(discovery: discovery, sender: sender)
+        nowProvider = now
+        self.sleep = sleep
         state = RemoteHealthState(macName: pairing.macName)
         self.statusDidChange = statusDidChange
         self.credentialWasRejected = credentialWasRejected
@@ -49,7 +73,7 @@ final class RemoteHealthController {
         pollingTask = Task { [weak self] in
             while let self, !Task.isCancelled, self.generation == currentGeneration {
                 self.requestHealth(generation: currentGeneration)
-                do { try await Task.sleep(for: .seconds(3)) }
+                do { try await self.sleep(.seconds(3)) }
                 catch { return }
             }
         }
@@ -59,60 +83,54 @@ final class RemoteHealthController {
         generation += 1
         pollingTask?.cancel()
         deadlineTask?.cancel()
-        requests.values.forEach { $0.cancel() }
+        requestTask?.cancel()
         pollingTask = nil
         deadlineTask = nil
-        requests.removeAll()
-        recoveryInProgress = false
+        requestTask = nil
     }
 
     private func requestHealth(generation: Int) {
+        guard requestTask == nil else { return }
         let requestID = nextRequestID
         nextRequestID += 1
         let requestStartedAt = now
-        requests[requestID] = Task { [weak self, pairing] in
-            defer { self?.requests[requestID] = nil }
+        requestTask = Task { [weak self, pairing] in
+            defer { self?.requestFinished(generation: generation) }
             let request = PairingWireRequest.health(
                 deviceID: pairing.deviceID, credential: pairing.credential, requestID: requestID
             )
             do {
                 guard let self, self.generation == generation else { return }
-                let response = try await self.sender.request(
+                let result = try await self.recovery.requestResolved(
                     request,
-                    endpoint: self.resolvedEndpoint,
+                    preferred: self.resolvedEndpoint,
+                    fallback: self.fallback,
                     pinnedFingerprint: pairing.fingerprint
                 )
-                self.receive(response, evidenceAnchor: requestStartedAt, generation: generation)
+                self.resolvedEndpoint = result.endpoint
+                self.receive(result.response, evidenceAnchor: requestStartedAt, generation: generation)
             } catch PairingTransportError.localNetworkDenied {
                 guard let self, self.generation == generation else { return }
                 let status = "Local Network access denied · Enable Space Tap in Settings"
                 self.explicitStatus = status
                 self.statusDidChange(status)
-            } catch PairingTransportError.connectionFailed, PairingTransportError.invalidPeerIdentity {
-                guard let self, self.generation == generation, !self.recoveryInProgress else { return }
-                self.recoveryInProgress = true
-                defer { self.recoveryInProgress = false }
-                do {
-                    let result = try await self.recovery.requestResolved(
-                        request, fallback: self.fallback, pinnedFingerprint: pairing.fingerprint
-                    )
-                    guard self.generation == generation else { return }
-                    self.resolvedEndpoint = result.endpoint
-                    self.receive(result.response, evidenceAnchor: self.now, generation: generation)
-                } catch PairingTransportError.localNetworkDenied {
-                    let status = "Local Network access denied · Enable Space Tap in Settings"
-                    self.explicitStatus = status
-                    self.statusDidChange(status)
-                } catch PairingTransportError.invalidPeerIdentity {
-                    self.stop()
-                    self.identityChanged()
-                } catch {
-                    // Retain the last evidence until its own deadline while route recovery retries.
-                }
+            } catch PairingTransportError.invalidPeerIdentity {
+                guard let self, self.generation == generation else { return }
+                self.stop()
+                self.identityChanged()
+            } catch PairingTransportError.connectionFailed {
+                guard let self, self.generation == generation else { return }
+                self.state.connectionFailed()
+                self.publishAndScheduleDeadline(generation: generation)
             } catch {
                 // Silence ages the last authenticated reply; the next scheduled request retries.
             }
         }
+    }
+
+    private func requestFinished(generation: Int) {
+        guard self.generation == generation else { return }
+        requestTask = nil
     }
 
     private func receive(_ response: PairingWireResponse, evidenceAnchor: Duration, generation: Int) {
@@ -137,12 +155,12 @@ final class RemoteHealthController {
         guard let deadline = state.nextDeadline(after: instant) else { return }
         deadlineTask = Task { [weak self] in
             guard let self else { return }
-            do { try await ContinuousClock().sleep(for: deadline - self.now) }
+            do { try await self.sleep(deadline - self.now) }
             catch { return }
             guard self.generation == generation else { return }
             self.publishAndScheduleDeadline(generation: generation)
         }
     }
 
-    private var now: Duration { origin.duration(to: .now) }
+    private var now: Duration { nowProvider() }
 }

@@ -162,6 +162,49 @@ struct PairingDiscoveryTests {
         )
 
         #expect(await sender.requestedEndpoints == [stalled, fallback])
+        #expect(await sender.maximumConcurrentRequests == 1)
+    }
+
+    @Test("a confirmed endpoint is tried without another discovery delay")
+    func confirmedEndpointSkipsDiscovery() async throws {
+        let confirmed = PairingConnectionEndpoint.service(name: "Studio Mac")
+        let discovery = CountingPairingDiscovery(endpoints: [])
+        let sender = RecordingPairingSender(results: [
+            confirmed: .success(.authenticated(macID: "mac-1", macName: "Studio Mac")),
+        ])
+        let flow = PairingConnectionFlow(discovery: discovery, sender: sender)
+
+        let result = try await flow.requestResolved(
+            .authenticate(deviceID: "ipad-1", credential: .init(value: "credential")),
+            preferred: confirmed,
+            fallback: .hostPort(host: "192.0.2.10", port: 58_431),
+            pinnedFingerprint: "fingerprint"
+        )
+
+        #expect(result.endpoint == confirmed)
+        #expect(await discovery.requestCount == 0)
+        #expect(await sender.requestedEndpoints == [confirmed])
+    }
+
+    @Test("a silent preferred route is a timeout after rediscovery, not an explicit disconnect")
+    func silentPreferredRouteStaysDistinct() async {
+        let preferred = PairingConnectionEndpoint.hostPort(host: "192.0.2.10", port: 58_431)
+        let discovery = CountingPairingDiscovery(endpoints: [])
+        let sender = StallingPairingSender(stalled: preferred, fallback: preferred)
+        let flow = PairingConnectionFlow(
+            discovery: discovery, sender: sender,
+            discoveryTimeout: .milliseconds(10), attemptTimeout: .milliseconds(10)
+        )
+
+        await #expect(throws: PairingTransportError.timedOut) {
+            try await flow.requestResolved(
+                .authenticate(deviceID: "ipad-1", credential: .init(value: "credential")),
+                preferred: preferred, fallback: preferred, pinnedFingerprint: "fingerprint"
+            )
+        }
+        #expect(await discovery.requestCount == 1)
+        #expect(await sender.requestedEndpoints == [preferred])
+        #expect(await sender.maximumConcurrentRequests == 1)
     }
 }
 
@@ -170,6 +213,18 @@ private struct StubPairingDiscovery: PairingPeerDiscovering {
 
     func endpoints(timeout: Duration) async throws -> [PairingConnectionEndpoint] {
         endpoints
+    }
+}
+
+private actor CountingPairingDiscovery: PairingPeerDiscovering {
+    let result: [PairingConnectionEndpoint]
+    private(set) var requestCount = 0
+
+    init(endpoints: [PairingConnectionEndpoint]) { result = endpoints }
+
+    func endpoints(timeout: Duration) async throws -> [PairingConnectionEndpoint] {
+        requestCount += 1
+        return result
     }
 }
 
@@ -201,6 +256,8 @@ private actor StallingPairingSender: PairingRequestSending {
     let stalled: PairingConnectionEndpoint
     let fallback: PairingConnectionEndpoint
     private(set) var requestedEndpoints: [PairingConnectionEndpoint] = []
+    private var activeRequests = 0
+    private(set) var maximumConcurrentRequests = 0
 
     init(stalled: PairingConnectionEndpoint, fallback: PairingConnectionEndpoint) {
         self.stalled = stalled
@@ -213,6 +270,9 @@ private actor StallingPairingSender: PairingRequestSending {
         pinnedFingerprint: String
     ) async throws -> PairingWireResponse {
         requestedEndpoints.append(endpoint)
+        activeRequests += 1
+        maximumConcurrentRequests = max(maximumConcurrentRequests, activeRequests)
+        defer { activeRequests -= 1 }
         if endpoint == stalled {
             try await Task.sleep(for: .seconds(60))
         }

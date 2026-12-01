@@ -33,6 +33,7 @@ public enum PairingTransportError: Error, Equatable, Sendable {
     case invalidMessage
     case messageTooLarge
     case connectionFailed
+    case timedOut
     case localNetworkDenied
     case rejected(PairingWireRejection)
 }
