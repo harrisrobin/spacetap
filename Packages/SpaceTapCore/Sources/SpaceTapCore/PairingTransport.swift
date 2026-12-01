@@ -165,7 +165,7 @@ public final class PairingTLSClient: @unchecked Sendable {
             connection.stateUpdateHandler = { state in
                 switch state {
                 case .ready: gate.resume(returning: ())
-                case let .failed(error):
+                case let .waiting(error), let .failed(error):
                     if case .tls = error { gate.resume(throwing: PairingTransportError.invalidPeerIdentity) }
                     else { gate.resume(throwing: PairingTransportError.connectionFailed) }
                 case .cancelled:
