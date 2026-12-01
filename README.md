@@ -28,9 +28,11 @@ Run these checks from the repository root:
 
 ```sh
 swift test --package-path Packages/SpaceTapCore
-xcodebuild -project SpaceTap.xcodeproj -scheme SpaceTap -destination 'generic/platform=iOS Simulator' build
+xcodebuild -project SpaceTap.xcodeproj -scheme SpaceTap -destination 'platform=iOS Simulator,name=iPad (A16)' test
 xcodebuild -project SpaceTap.xcodeproj -scheme SpaceTapCompanion -destination 'platform=macOS' test
 ```
+
+Use an installed iPad simulator name for the iPad test destination. For the two six-second deadline checks on a real iPad, follow the [physical Wi-Fi acceptance procedure](docs/physical-ipad-health-acceptance.md).
 
 ## Spaceman source
 
