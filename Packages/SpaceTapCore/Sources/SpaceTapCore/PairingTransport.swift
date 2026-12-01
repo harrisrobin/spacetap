@@ -4,7 +4,11 @@ import Network
 import Security
 
 public enum PairingWireRequest: Codable, Sendable {
-    case redeem(device: PairingDevice, invitationSecret: String)
+    case redeem(
+        device: PairingDevice,
+        invitationSecret: String,
+        recoveryCredential: PairingCredential
+    )
     case authenticate(deviceID: String, credential: PairingCredential)
 }
 
@@ -53,12 +57,20 @@ public final class PairingTLSListener: @unchecked Sendable {
     private let queue = DispatchQueue(label: "org.spacetap.pairing-listener")
     private let handler: Handler
 
-    public init(identity: SecIdentity, port: UInt16 = 0, handler: @escaping Handler) throws {
+    public init(
+        identity: SecIdentity,
+        port: UInt16 = 0,
+        advertisedServiceName: String? = nil,
+        handler: @escaping Handler
+    ) throws {
         let tls = NWProtocolTLS.Options()
         guard let protocolIdentity = sec_identity_create(identity) else { throw PairingTransportError.connectionFailed }
         sec_protocol_options_set_local_identity(tls.securityProtocolOptions, protocolIdentity)
         guard let requestedPort = NWEndpoint.Port(rawValue: port) else { throw PairingTransportError.connectionFailed }
         listener = try NWListener(using: NWParameters(tls: tls, tcp: .init()), on: requestedPort)
+        if let advertisedServiceName {
+            listener.service = .init(name: advertisedServiceName, type: PairingBonjour.serviceType)
+        }
         self.handler = handler
     }
 
@@ -134,7 +146,7 @@ public final class PairingTLSListener: @unchecked Sendable {
     }
 }
 
-public final class PairingTLSClient: @unchecked Sendable {
+public final class PairingTLSClient: PairingRequestSending, @unchecked Sendable {
     private let queue = DispatchQueue(label: "org.spacetap.pairing-client")
     public init() {}
 
@@ -144,36 +156,66 @@ public final class PairingTLSClient: @unchecked Sendable {
         port: UInt16,
         pinnedFingerprint: String
     ) async throws -> PairingWireResponse {
-        guard !host.isEmpty, host.utf8.count <= 253,
-              pinnedFingerprint.utf8.count <= 128,
-              let nwPort = NWEndpoint.Port(rawValue: port) else { throw PairingTransportError.invalidMessage }
+        try await self.request(
+            request,
+            endpoint: .hostPort(host: host, port: port),
+            pinnedFingerprint: pinnedFingerprint
+        )
+    }
+
+    public func request(
+        _ request: PairingWireRequest,
+        endpoint: PairingConnectionEndpoint,
+        pinnedFingerprint: String
+    ) async throws -> PairingWireResponse {
+        guard pinnedFingerprint.utf8.count <= 128 else { throw PairingTransportError.invalidMessage }
+        let nwEndpoint: NWEndpoint
+        switch endpoint {
+        case let .hostPort(host, port):
+            guard !host.isEmpty, host.utf8.count <= 253,
+                  let nwPort = NWEndpoint.Port(rawValue: port) else { throw PairingTransportError.invalidMessage }
+            nwEndpoint = .hostPort(host: .init(host), port: nwPort)
+        case let .bonjour(name, type, domain):
+            guard !name.isEmpty, name.utf8.count <= 256,
+                  type == PairingBonjour.serviceType,
+                  domain == "local." else { throw PairingTransportError.invalidMessage }
+            nwEndpoint = .service(name: name, type: type, domain: domain, interface: nil)
+        }
         let tls = NWProtocolTLS.Options()
         sec_protocol_options_set_verify_block(tls.securityProtocolOptions, { _, trust, complete in
             let secTrust = sec_trust_copy_ref(trust).takeRetainedValue()
             complete(PairingPublicKeyFingerprint.value(for: secTrust) == pinnedFingerprint)
         }, queue)
-        let connection = NWConnection(host: NWEndpoint.Host(host), port: nwPort, using: NWParameters(tls: tls, tcp: .init()))
-        defer { connection.cancel() }
-        try await waitUntilReady(connection)
-        try await PairingTLSListener.sendMessage(request, over: connection)
-        return try await PairingTLSListener.receiveMessage(from: connection)
+        let connection = NWConnection(to: nwEndpoint, using: NWParameters(tls: tls, tcp: .init()))
+        return try await withTaskCancellationHandler {
+            defer { connection.cancel() }
+            try await waitUntilReady(connection)
+            try await PairingTLSListener.sendMessage(request, over: connection)
+            return try await PairingTLSListener.receiveMessage(from: connection)
+        } onCancel: {
+            connection.cancel()
+        }
     }
 
     private func waitUntilReady(_ connection: NWConnection) async throws {
-        try await withCheckedThrowingContinuation { continuation in
-            let gate = ContinuationGate<Void>(continuation)
-            connection.stateUpdateHandler = { state in
-                switch state {
-                case .ready: gate.resume(returning: ())
-                case let .waiting(error), let .failed(error):
-                    if case .tls = error { gate.resume(throwing: PairingTransportError.invalidPeerIdentity) }
-                    else { gate.resume(throwing: PairingTransportError.connectionFailed) }
-                case .cancelled:
-                    gate.resume(throwing: PairingTransportError.connectionFailed)
-                default: break
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                let gate = ContinuationGate<Void>(continuation)
+                connection.stateUpdateHandler = { state in
+                    switch state {
+                    case .ready: gate.resume(returning: ())
+                    case let .waiting(error), let .failed(error):
+                        if case .tls = error { gate.resume(throwing: PairingTransportError.invalidPeerIdentity) }
+                        else { gate.resume(throwing: PairingTransportError.connectionFailed) }
+                    case .cancelled:
+                        gate.resume(throwing: PairingTransportError.connectionFailed)
+                    default: break
+                    }
                 }
+                connection.start(queue: queue)
             }
-            connection.start(queue: queue)
+        } onCancel: {
+            connection.cancel()
         }
     }
 }

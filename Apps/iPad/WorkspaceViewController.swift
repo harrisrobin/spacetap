@@ -15,6 +15,11 @@ final class WorkspaceViewController: UIViewController {
     private var scanner: CameraInvitationScanner?
     private let pairingStore = KeychainSavedPairingStore(keychain: .init(service: "org.spacetap.panel.pairing"))
     private let identityStore = KeychainDeviceIdentityStore(keychain: .init(service: "org.spacetap.panel.device"))
+    private let pairingRecovery = IPadPairingRecovery()
+    private let connection = PairingConnectionFlow(
+        discovery: BonjourPairingDiscovery(),
+        sender: PairingTLSClient()
+    )
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -45,7 +50,11 @@ final class WorkspaceViewController: UIViewController {
             stack.leadingAnchor.constraint(greaterThanOrEqualTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 24),
             stack.trailingAnchor.constraint(lessThanOrEqualTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -24),
         ])
-        reconnectSavedPairing()
+        pairingRecovery.resume { [weak self] state in
+            guard let self else { return }
+            if case .noPendingAttempt = state { reconnectSavedPairing() }
+            else { apply(state) }
+        }
     }
 
     override func paste(itemProviders: [NSItemProvider]) {
@@ -86,24 +95,35 @@ final class WorkspaceViewController: UIViewController {
             let invitation = try input.decode()
             statusLabel.text = "Connecting to Mac…"
             let deviceID = try identityStore.loadOrCreate()
-            let response = try await PairingTLSClient().request(
-                .redeem(device: .init(id: deviceID, name: UIDevice.current.name), invitationSecret: invitation.secret),
-                host: invitation.host, port: invitation.port, pinnedFingerprint: invitation.fingerprint
-            )
-            guard case let .paired(macID, macName, credential) = response else {
-                if case let .rejected(reason) = response { throw PairingTransportError.rejected(reason) }
-                throw PairingTransportError.invalidMessage
+            pairingRecovery.begin(
+                invitation: invitation,
+                device: .init(id: deviceID, name: UIDevice.current.name)
+            ) { [weak self] state in
+                self?.apply(state)
             }
-            try pairingStore.save(.init(
-                macID: macID, macName: macName, host: invitation.host, port: invitation.port,
-                fingerprint: invitation.fingerprint, deviceID: deviceID, credential: credential
-            ))
-            statusLabel.text = "Paired with \(macName)"
-            setPairingActionsHidden(true)
         } catch PairingTransportError.invalidPeerIdentity {
             showPairingError("This Mac’s identity does not match the invitation. Pair again with a new invitation.")
         } catch {
             showPairingError("The invitation could not be used. Create a new invitation on the Mac and try again.")
+        }
+    }
+
+    private func apply(_ state: IPadPairingRecovery.State) {
+        switch state {
+        case .recovering:
+            statusLabel.text = "Pairing accepted or interrupted. Reconnecting…"
+            setPairingActionsHidden(true)
+        case let .paired(pairing):
+            statusLabel.text = "Paired with \(pairing.macName)"
+            setPairingActionsHidden(true)
+        case .identityChanged:
+            showPairingError("This Mac’s identity changed. Pair again with a new invitation.")
+        case .rejected:
+            showPairingError("The invitation was rejected. Create a new invitation on the Mac and try again.")
+        case .unavailable:
+            showPairingError("The invitation could not be used. Create a new invitation on the Mac and try again.")
+        case .noPendingAttempt:
+            break
         }
     }
 
@@ -112,9 +132,10 @@ final class WorkspaceViewController: UIViewController {
         statusLabel.text = "Connecting to \(pairing.macName)…"
         Task {
             do {
-                let response = try await PairingTLSClient().request(
+                let response = try await connection.request(
                     .authenticate(deviceID: pairing.deviceID, credential: pairing.credential),
-                    host: pairing.host, port: pairing.port, pinnedFingerprint: pairing.fingerprint
+                    fallback: .hostPort(host: pairing.host, port: pairing.port),
+                    pinnedFingerprint: pairing.fingerprint
                 )
                 guard case .authenticated = response else { throw PairingTransportError.connectionFailed }
                 statusLabel.text = "Paired with \(pairing.macName)"
@@ -122,7 +143,7 @@ final class WorkspaceViewController: UIViewController {
             } catch PairingTransportError.invalidPeerIdentity {
                 showPairingError("This Mac’s identity changed. Pair again with a new invitation.")
             } catch {
-                statusLabel.text = "Pair with Mac"
+                statusLabel.text = "Couldn’t reach \(pairing.macName). Check Wi-Fi and try again."
                 setPairingActionsHidden(false)
             }
         }

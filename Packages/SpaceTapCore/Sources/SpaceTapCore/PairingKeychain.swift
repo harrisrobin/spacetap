@@ -47,6 +47,11 @@ public struct KeychainDataStore: Sendable {
         if status != errSecItemNotFound { try check(status) }
     }
 
+    public func remove(account: String) throws {
+        let status = SecItemDelete(baseQuery(account: account) as CFDictionary)
+        if status != errSecItemNotFound { try check(status) }
+    }
+
     private func baseQuery(account: String) -> [CFString: Any] {
         var query: [CFString: Any] = [
             kSecClass: kSecClassGenericPassword,
@@ -122,6 +127,31 @@ public struct KeychainSavedPairingStore: Sendable {
     public func loadLast() throws -> SavedPairing? {
         guard let data = try keychain.load(account: "current-pairing") else { return nil }
         return try JSONDecoder().decode(SavedPairing.self, from: data)
+    }
+}
+
+public struct KeychainPairingRecoveryPersistence: PairingRecoveryPersisting {
+    private let keychain: KeychainDataStore
+    private let pendingAccount = "pending-redemption"
+    private let pairingAccount = "current-pairing"
+
+    public init(keychain: KeychainDataStore) { self.keychain = keychain }
+
+    public func savePending(_ value: PendingPairingRedemption) throws {
+        try keychain.save(try JSONEncoder().encode(value), account: pendingAccount)
+    }
+
+    public func loadPending() throws -> PendingPairingRedemption? {
+        guard let data = try keychain.load(account: pendingAccount) else { return nil }
+        return try JSONDecoder().decode(PendingPairingRedemption.self, from: data)
+    }
+
+    public func removePending() throws {
+        try keychain.remove(account: pendingAccount)
+    }
+
+    public func savePairing(_ value: SavedPairing) throws {
+        try keychain.save(try JSONEncoder().encode(value), account: pairingAccount)
     }
 }
 

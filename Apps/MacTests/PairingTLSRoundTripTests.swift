@@ -13,9 +13,15 @@ func pairingTLSRoundTripPinsBeforeSecret() async throws {
     let requests = PairingRequestCounter()
     let listener = try PairingTLSListener(identity: identity.identity) { request in
         await requests.record()
-        guard case let .redeem(device, secret) = request else { return .rejected(.invalidRequest) }
+        guard case let .redeem(device, secret, recoveryCredential) = request else {
+            return .rejected(.invalidRequest)
+        }
         do {
-            let credential = try await authority.redeem(invitationSecret: secret, device: device)
+            let credential = try await authority.redeem(
+                invitationSecret: secret,
+                device: device,
+                recoveryCredential: recoveryCredential
+            )
             return .paired(macID: identity.macID, macName: "Test Mac", credential: credential)
         } catch {
             return .rejected(.invalidRequest)
@@ -28,7 +34,8 @@ func pairingTLSRoundTripPinsBeforeSecret() async throws {
     )
     let request = PairingWireRequest.redeem(
         device: .init(id: "ipad-1", name: "Desk iPad"),
-        invitationSecret: invitation.secret
+        invitationSecret: invitation.secret,
+        recoveryCredential: .init(value: "prepared-before-redemption")
     )
 
     let response = try await PairingTLSClient().request(

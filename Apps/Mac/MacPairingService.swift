@@ -40,12 +40,20 @@ actor MacPairingService {
         let authority = authority
         let identity = identity
         let macName = macName
-        let listener = try PairingTLSListener(identity: identity.identity, port: stablePort) { request in
+        let listener = try PairingTLSListener(
+            identity: identity.identity,
+            port: stablePort,
+            advertisedServiceName: macName
+        ) { request in
             switch request {
-            case let .redeem(device, invitationSecret):
+            case let .redeem(device, invitationSecret, recoveryCredential):
                 guard Self.valid(device: device, secret: invitationSecret) else { return .rejected(.invalidRequest) }
                 do {
-                    let credential = try await authority.redeem(invitationSecret: invitationSecret, device: device)
+                    let credential = try await authority.redeem(
+                        invitationSecret: invitationSecret,
+                        device: device,
+                        recoveryCredential: recoveryCredential
+                    )
                     return .paired(macID: identity.macID, macName: macName, credential: credential)
                 } catch let error as PairingError {
                     return .rejected(Self.rejection(for: error))

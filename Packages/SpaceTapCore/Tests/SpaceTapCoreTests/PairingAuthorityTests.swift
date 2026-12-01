@@ -76,6 +76,38 @@ struct PairingAuthorityTests {
         #expect(await authority.pairedDevices().count == 1)
     }
 
+    @Test("the accepted iPad can recover a lost confirmation without reopening the invitation")
+    func acceptedIPadRecoversLostConfirmation() async throws {
+        let authority = PairingAuthority()
+        let invitation = await authority.createInvitation(
+            host: "mac.local", port: 4_321, fingerprint: "fingerprint"
+        )
+        let acceptedDevice = PairingDevice(id: "ipad-1", name: "Desk iPad")
+        let durableProof = PairingCredential(value: "prepared-before-redemption")
+
+        _ = try await authority.redeem(
+            invitation: invitation, device: acceptedDevice, recoveryCredential: durableProof
+        )
+        let recovered = try await authority.redeem(
+            invitation: invitation, device: acceptedDevice, recoveryCredential: durableProof
+        )
+        let recoveredAgain = try await authority.redeem(
+            invitation: invitation, device: acceptedDevice, recoveryCredential: durableProof
+        )
+
+        #expect(recovered == durableProof)
+        #expect(recoveredAgain == durableProof)
+        #expect(await authority.pairedDevices() == [acceptedDevice])
+        #expect(await authority.authenticate(deviceID: acceptedDevice.id, credential: recovered))
+        await #expect(throws: PairingError.invitationSpent) {
+            try await authority.redeem(
+                invitation: invitation,
+                device: .init(id: "ipad-2", name: "Other iPad"),
+                recoveryCredential: .init(value: "different-proof")
+            )
+        }
+    }
+
     @Test("a failed durable write preserves the old pairing and leaves the invitation usable")
     func persistenceFailureIsAtomic() async throws {
         let persistence = AdjustablePersistence()

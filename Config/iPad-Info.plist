@@ -6,6 +6,10 @@
 	<string>Space Tap scans a pairing invitation shown by your Mac.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Space Tap connects to your paired Mac over your local Wi-Fi network.</string>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_spacetap._tcp</string>
+	</array>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>
