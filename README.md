@@ -1,6 +1,6 @@
 # Space Tap
 
-Space Tap is an iPad panel for the Spaceman window manager. The Mac companion can inspect visible and hidden workspaces locally. The iPad currently shows its disconnected state. The [implementation plan](docs/native-ipad-workspace-panel-plan.md) covers pairing, workspace selection, and hardware acceptance.
+Space Tap is an iPad panel for the Spaceman window manager. The Mac companion can inspect visible and hidden workspaces locally. A paired iPad shows read-only Spaceman health over Wi-Fi. The [implementation plan](docs/native-ipad-workspace-panel-plan.md) covers pairing, workspace selection, and hardware acceptance.
 
 ## Run locally
 
@@ -8,9 +8,19 @@ Open `SpaceTap.xcodeproj` in Xcode 27 or later. The project uses Xcode’s JSON 
 
 With Spaceman running, choose **Show Workspace Map** from the companion’s menu bar. The capture time tells you when the map was read. Choose **Refresh** after switching workspaces on the keyboard to see the new active workspace and focused tile.
 
-The menu and open workspace map also show live Spaceman health. Checks run immediately and every 3 seconds while either surface is open. A workspace observation becomes stale after 6 seconds; an explicit paused or transition state takes precedence until its own 6-second receipt deadline expires. Health updates do not refresh or replace the captured map.
+## Pair an iPad over Wi-Fi
 
-After pairing, an active iPad panel also keeps these read-only checks running and shows the paired Mac's live health. Workspace evidence, mode evidence, and the authenticated link each keep their own 6-second deadline; a 3-second heartbeat does not make old Spaceman evidence fresh.
+1. Open both apps on the same local network. In the Mac menu, choose **Pair an iPad**.
+2. On the iPad, choose **Scan Invitation** and scan the QR code. For camera-free pairing, choose **Copy Invitation** on the Mac and use the iPad’s paste control under **Pair with Mac**. Allow local network access when prompted.
+3. Leave the iPad panel visible and close the Mac menu and map. The panel shows the Mac’s name and Spaceman’s health while you keep typing in the same window.
+
+The QR code and copied text carry the same invitation. It expires after 5 minutes or on first successful use. **Create New Invitation** replaces an unused invitation immediately. Use **Revoke Access** for a paired iPad in the Mac menu to disconnect it and require a new invitation.
+
+Space Tap discovers the Mac with Bonjour and falls back to the invitation’s local address. It verifies the Mac’s pinned identity on either route. Allow incoming connections to the companion if the Mac firewall prompts.
+
+Health checks run immediately and every 3 seconds while a panel or Mac menu is visible. **Workspace state stale** means the last successful workspace observation is at least 6 seconds old. **Mac not responding** means the iPad has gone 6 seconds without an authenticated reply. Spaceman’s explicit pause and transition reports have their own 6-second lifetime. Health updates leave the captured Mac workspace map fixed between manual refreshes.
+
+## Build and test
 
 The project uses Swift 6 language mode with main-actor isolation in both app targets. The deployment floors are iPadOS 18 and macOS 15. The shared package requires Swift 6.2 or newer. For a physical iPad, choose your development team and an available bundle identifier in Signing & Capabilities.
 
