@@ -1,0 +1,26 @@
+{
+  "version": 2,
+  "skills": {
+    "swift-concurrency": {
+      "source": "AvdLee/Swift-Concurrency-Agent-Skill",
+      "commit": "3b1580d8398e0b5408b3bf0bada0e941a1cfc642",
+      "sourceType": "github",
+      "skillPath": "skills/swift-concurrency/SKILL.md",
+      "computedHash": "7977e699ad9eae2cccdb8de7520b5fb7701ed01a6bde52d47263bc30dec09482"
+    },
+    "swift-testing-expert": {
+      "source": "AvdLee/Swift-Testing-Agent-Skill",
+      "commit": "798e9b1a2bcac164d4f0c781908199e754f0bab6",
+      "sourceType": "github",
+      "skillPath": "swift-testing-expert/SKILL.md",
+      "computedHash": "d21b78b1a320b96748144693762293ae9557a82ec574ab40f7037c58b5d6b339"
+    },
+    "uikit-expert": {
+      "source": "ivan-magda/uikit-expert-skill",
+      "commit": "f352d695cfa4c5c39d04838525f23cd9928ea50c",
+      "sourceType": "github",
+      "skillPath": "uikit-expert/SKILL.md",
+      "computedHash": "1944f1e2dc27c71b15916a8f20c8301ca1b6b62fab6b0487a8ee8987892be31b"
+    }
+  }
+}
