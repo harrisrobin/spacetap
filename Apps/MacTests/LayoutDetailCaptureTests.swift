@@ -2,7 +2,7 @@ import Foundation
 import Testing
 @testable import SpaceTapCompanion
 
-@Test("an unresolved tile keeps its position without presenting the previous app")
+@Test("an unresolved tile keeps its position without presenting its same-app neighbor's app")
 func unresolvedTileKeepsItsPosition() throws {
     let snapshot = try capture(state: #"""
     {
@@ -12,12 +12,11 @@ func unresolvedTileKeepsItsPosition() throws {
         {"weight":1,"node":{"Leaf":12}}
       ]}}}],
       "slots": [[
-        {"id":11,"weight":1,"binding":{"state":"unresolved","previous":{"app":{"pid":70,"launched_at":100},"window_id":101},"candidates":[],"since":1}},
+        {"id":11,"weight":1,"binding":{"state":"unresolved","previous":{"app":{"pid":80,"launched_at":200},"window_id":101},"candidates":[],"since":1}},
         {"id":12,"weight":1,"binding":{"state":"bound","app":{"pid":80,"launched_at":200},"window_id":202}}
       ]]
     }
     """#, applications: [
-        .init(pid: 70, launchedAt: 100, name: "Previous App", bundleIdentifier: "example.previous"),
         .init(pid: 80, launchedAt: 200, name: "Neighbor", bundleIdentifier: "example.neighbor"),
     ])
 
