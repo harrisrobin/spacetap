@@ -1,0 +1,29 @@
+# Space Tap
+
+Space Tap is an iPad panel for the Spaceman window manager. The Mac companion will read the workspace map and handle taps through Spaceman’s local CLI. The starter apps show their disconnected states. The [implementation plan](docs/native-ipad-workspace-panel-plan.md) includes the layout reference and hardware acceptance criteria.
+
+## Run locally
+
+Open `SpaceTap.xcodeproj` in Xcode. Select **SpaceTap** and an iPad simulator, or **SpaceTapCompanion** and **My Mac**, then press Run. The companion appears in the menu bar. A standard clone includes both apps, the local Swift package, and the Spaceman reference.
+
+The project uses Swift 6 language mode with main-actor isolation in both app targets. The deployment floors are iPadOS 18 and macOS 15. The shared package requires Swift 6.2 or newer. For a physical iPad, choose your development team and an available bundle identifier in Signing & Capabilities.
+
+Run these checks from the repository root:
+
+```sh
+swift test --package-path Packages/SpaceTapCore
+xcodebuild -project SpaceTap.xcodeproj -scheme SpaceTap -destination 'generic/platform=iOS Simulator' build
+xcodebuild -project SpaceTap.xcodeproj -scheme SpaceTapCompanion -destination 'platform=macOS' build
+```
+
+## Spaceman source
+
+[Spaceman v0.3.8](https://github.com/anomalyco/spaceman/releases/tag/v0.3.8) is checked into `repos/spaceman` as a squashed Git subtree. The upstream [MIT license](repos/spaceman/LICENSE) is included. See [AGENTS.md](AGENTS.md) for the Rust source map.
+
+To refresh, start with a clean working tree, set `release` to the intended upstream tag, and run:
+
+```sh
+git subtree pull --prefix=repos/spaceman https://github.com/anomalyco/spaceman.git "$release" --squash
+```
+
+Update the release link above and review changes to the CLI and saved layout format against the Mac adapter.
