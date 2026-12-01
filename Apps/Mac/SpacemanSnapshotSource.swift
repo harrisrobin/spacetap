@@ -1,32 +1,36 @@
 import AppKit
 import Foundation
 
-protocol WorkspaceMapSnapshotSource {
-    func capture() throws -> WorkspaceMapSnapshot
+nonisolated protocol WorkspaceMapSnapshotSource: Sendable {
+    func capture() async throws -> WorkspaceMapSnapshot
 }
 
-struct InstalledSpacemanSnapshotSource: WorkspaceMapSnapshotSource {
-    func capture() throws -> WorkspaceMapSnapshot {
+actor InstalledSpacemanSnapshotSource: WorkspaceMapSnapshotSource {
+    func capture() async throws -> WorkspaceMapSnapshot {
         let executable = try executableURL()
         let list = try run(executable, arguments: ["workspaces", "list", "--json"])
         let config = try run(executable, arguments: ["config", "show", "--json"])
         let state = FileManager.default.homeDirectoryForCurrentUser
             .appending(path: "Library/Application Support/Spaceman/workspace-state.json")
         let stateData = try Data(contentsOf: state)
-        let applications = NSWorkspace.shared.runningApplications.compactMap { application -> SpacemanApplication? in
-            guard application.processIdentifier > 0 else { return nil }
-            return SpacemanApplication(
-                pid: Int(application.processIdentifier),
-                name: application.localizedName ?? application.bundleIdentifier ?? "Application",
-                bundleIdentifier: application.bundleIdentifier
-            )
+        let applications = await MainActor.run {
+            NSWorkspace.shared.runningApplications.compactMap { application -> SpacemanApplication? in
+                guard application.processIdentifier > 0 else { return nil }
+                return SpacemanApplication(
+                    pid: Int(application.processIdentifier),
+                    name: application.localizedName ?? application.bundleIdentifier ?? "Application",
+                    bundleIdentifier: application.bundleIdentifier
+                )
+            }
         }
-        return try WorkspaceMapCapture().capture(.init(
-            workspaceListJSON: list,
-            effectiveConfigJSON: config,
-            workspaceStateJSON: stateData,
-            applications: applications
-        ))
+        return try await MainActor.run {
+            try WorkspaceMapCapture().capture(.init(
+                workspaceListJSON: list,
+                effectiveConfigJSON: config,
+                workspaceStateJSON: stateData,
+                applications: applications
+            ))
+        }
     }
 
     private func executableURL() throws -> URL {
