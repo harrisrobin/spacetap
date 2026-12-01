@@ -1,0 +1,148 @@
+import Foundation
+import SpaceTapCore
+
+@MainActor
+final class RemoteHealthController {
+    private let pairing: SavedPairing
+    private let origin = ContinuousClock.now
+    private var state: RemoteHealthState
+    private var pollingTask: Task<Void, Never>?
+    private var deadlineTask: Task<Void, Never>?
+    private var requests: [UInt64: Task<Void, Never>] = [:]
+    private var nextRequestID: UInt64 = 1
+    private var generation = 0
+    private let sender = PairingTLSClient()
+    private let recovery: PairingConnectionFlow
+    private let fallback: PairingConnectionEndpoint
+    private var resolvedEndpoint: PairingConnectionEndpoint
+    private var recoveryInProgress = false
+    private var explicitStatus: String?
+    var statusDidChange: (String) -> Void
+    var credentialWasRejected: () -> Void
+    var identityChanged: () -> Void
+
+    init(
+        pairing: SavedPairing,
+        statusDidChange: @escaping (String) -> Void,
+        credentialWasRejected: @escaping () -> Void,
+        identityChanged: @escaping () -> Void
+    ) {
+        self.pairing = pairing
+        let fallback = PairingConnectionEndpoint.hostPort(host: pairing.host, port: pairing.port)
+        self.fallback = fallback
+        resolvedEndpoint = fallback
+        recovery = PairingConnectionFlow(discovery: BonjourPairingDiscovery(), sender: sender)
+        state = RemoteHealthState(macName: pairing.macName)
+        self.statusDidChange = statusDidChange
+        self.credentialWasRejected = credentialWasRejected
+        self.identityChanged = identityChanged
+    }
+
+    func start() {
+        stop()
+        generation += 1
+        let currentGeneration = generation
+        state = RemoteHealthState(macName: pairing.macName)
+        explicitStatus = nil
+        state.connectionStarted(at: now)
+        publishAndScheduleDeadline(generation: currentGeneration)
+        pollingTask = Task { [weak self] in
+            while let self, !Task.isCancelled, self.generation == currentGeneration {
+                self.requestHealth(generation: currentGeneration)
+                do { try await Task.sleep(for: .seconds(3)) }
+                catch { return }
+            }
+        }
+    }
+
+    func stop() {
+        generation += 1
+        pollingTask?.cancel()
+        deadlineTask?.cancel()
+        requests.values.forEach { $0.cancel() }
+        pollingTask = nil
+        deadlineTask = nil
+        requests.removeAll()
+        recoveryInProgress = false
+    }
+
+    private func requestHealth(generation: Int) {
+        let requestID = nextRequestID
+        nextRequestID += 1
+        let requestStartedAt = now
+        requests[requestID] = Task { [weak self, pairing] in
+            defer { self?.requests[requestID] = nil }
+            let request = PairingWireRequest.health(
+                deviceID: pairing.deviceID, credential: pairing.credential, requestID: requestID
+            )
+            do {
+                guard let self, self.generation == generation else { return }
+                let response = try await self.sender.request(
+                    request,
+                    endpoint: self.resolvedEndpoint,
+                    pinnedFingerprint: pairing.fingerprint
+                )
+                self.receive(response, evidenceAnchor: requestStartedAt, generation: generation)
+            } catch PairingTransportError.localNetworkDenied {
+                guard let self, self.generation == generation else { return }
+                let status = "Local Network access denied · Enable Space Tap in Settings"
+                self.explicitStatus = status
+                self.statusDidChange(status)
+            } catch PairingTransportError.connectionFailed, PairingTransportError.invalidPeerIdentity {
+                guard let self, self.generation == generation, !self.recoveryInProgress else { return }
+                self.recoveryInProgress = true
+                defer { self.recoveryInProgress = false }
+                do {
+                    let result = try await self.recovery.requestResolved(
+                        request, fallback: self.fallback, pinnedFingerprint: pairing.fingerprint
+                    )
+                    guard self.generation == generation else { return }
+                    self.resolvedEndpoint = result.endpoint
+                    self.receive(result.response, evidenceAnchor: self.now, generation: generation)
+                } catch PairingTransportError.localNetworkDenied {
+                    let status = "Local Network access denied · Enable Space Tap in Settings"
+                    self.explicitStatus = status
+                    self.statusDidChange(status)
+                } catch PairingTransportError.invalidPeerIdentity {
+                    self.stop()
+                    self.identityChanged()
+                } catch {
+                    // Retain the last evidence until its own deadline while route recovery retries.
+                }
+            } catch {
+                // Silence ages the last authenticated reply; the next scheduled request retries.
+            }
+        }
+    }
+
+    private func receive(_ response: PairingWireResponse, evidenceAnchor: Duration, generation: Int) {
+        guard self.generation == generation else { return }
+        switch response {
+        case let .health(macID, _, reply) where macID == pairing.macID:
+            explicitStatus = nil
+            state.received(reply, requestStartedAt: evidenceAnchor, at: now)
+            publishAndScheduleDeadline(generation: generation)
+        case .rejected(.credentialRejected):
+            stop()
+            credentialWasRejected()
+        default:
+            break
+        }
+    }
+
+    private func publishAndScheduleDeadline(generation: Int) {
+        let instant = now
+        statusDidChange(explicitStatus ?? state.label(at: instant))
+        deadlineTask?.cancel()
+        guard let deadline = state.nextDeadline(after: instant) else { return }
+        deadlineTask = Task { [weak self] in
+            guard let self else { return }
+            do { try await ContinuousClock().sleep(for: deadline - self.now) }
+            catch { return }
+            guard self.generation == generation else { return }
+            self.publishAndScheduleDeadline(generation: generation)
+        }
+    }
+
+    private var now: Duration { origin.duration(to: .now) }
+}

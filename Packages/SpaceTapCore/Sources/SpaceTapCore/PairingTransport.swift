@@ -10,11 +10,13 @@ public enum PairingWireRequest: Codable, Sendable {
         recoveryCredential: PairingCredential
     )
     case authenticate(deviceID: String, credential: PairingCredential)
+    case health(deviceID: String, credential: PairingCredential, requestID: UInt64)
 }
 
 public enum PairingWireResponse: Codable, Sendable {
     case paired(macID: String, macName: String, credential: PairingCredential)
     case authenticated(macID: String, macName: String)
+    case health(macID: String, macName: String, reply: RemoteHealthReply)
     case rejected(PairingWireRejection)
 }
 
@@ -31,6 +33,7 @@ public enum PairingTransportError: Error, Equatable, Sendable {
     case invalidMessage
     case messageTooLarge
     case connectionFailed
+    case localNetworkDenied
     case rejected(PairingWireRejection)
 }
 
@@ -206,6 +209,7 @@ public final class PairingTLSClient: PairingRequestSending, @unchecked Sendable 
                     case .ready: gate.resume(returning: ())
                     case let .waiting(error), let .failed(error):
                         if case .tls = error { gate.resume(throwing: PairingTransportError.invalidPeerIdentity) }
+                        else if Self.isLocalNetworkDenied(error) { gate.resume(throwing: PairingTransportError.localNetworkDenied) }
                         else { gate.resume(throwing: PairingTransportError.connectionFailed) }
                     case .cancelled:
                         gate.resume(throwing: PairingTransportError.connectionFailed)
@@ -216,6 +220,14 @@ public final class PairingTLSClient: PairingRequestSending, @unchecked Sendable 
             }
         } onCancel: {
             connection.cancel()
+        }
+    }
+
+    private static func isLocalNetworkDenied(_ error: NWError) -> Bool {
+        switch error {
+        case let .posix(code): code == .EACCES || code == .EPERM
+        case let .dns(code): code == -65_570
+        default: false
         }
     }
 }

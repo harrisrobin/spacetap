@@ -28,8 +28,11 @@ private final class CompanionDelegate: NSObject, NSApplicationDelegate, NSMenuDe
     )
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        do { pairing = try MacPairingService() }
-        catch { pairing = nil }
+        do {
+            pairing = try MacPairingService { [health] requestID, observerID in
+                await health.remoteHealthRequested(requestID: requestID, observerID: observerID)
+            }
+        } catch { pairing = nil }
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         item.button?.image = NSImage(systemSymbolName: "ipad", accessibilityDescription: "Space Tap")
 

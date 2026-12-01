@@ -163,7 +163,7 @@ public actor PairingRedemptionCoordinator {
         case let .rejected(reason):
             try persistence.removePending()
             return .rejected(reason)
-        case .authenticated:
+        case .authenticated, .health:
             try persistence.removePending()
             return .invalidResponse
         }

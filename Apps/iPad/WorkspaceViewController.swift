@@ -11,6 +11,8 @@ final class WorkspaceViewController: UIViewController {
         discovery: BonjourPairingDiscovery(),
         sender: PairingTLSClient()
     )
+    private var remoteHealth: RemoteHealthController?
+    private var panelIsActive = false
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -82,6 +84,7 @@ final class WorkspaceViewController: UIViewController {
         case let .paired(pairing):
             statusLabel.text = "Paired with \(pairing.macName)"
             pasteButton.isHidden = true
+            beginHealth(using: pairing)
         case .identityChanged:
             showPairingError("This Mac’s identity changed. Pair again with a new invitation.")
         case .rejected:
@@ -96,22 +99,31 @@ final class WorkspaceViewController: UIViewController {
     private func reconnectSavedPairing() {
         guard let pairing = try? pairingStore.loadLast() else { return }
         statusLabel.text = "Connecting to \(pairing.macName)…"
-        Task {
-            do {
-                let response = try await connection.request(
-                    .authenticate(deviceID: pairing.deviceID, credential: pairing.credential),
-                    fallback: .hostPort(host: pairing.host, port: pairing.port),
-                    pinnedFingerprint: pairing.fingerprint
-                )
-                guard case .authenticated = response else { throw PairingTransportError.connectionFailed }
-                statusLabel.text = "Paired with \(pairing.macName)"
-                pasteButton.isHidden = true
-            } catch PairingTransportError.invalidPeerIdentity {
-                showPairingError("This Mac’s identity changed. Pair again with a new invitation.")
-            } catch {
-                statusLabel.text = "Couldn’t reach \(pairing.macName). Check Wi-Fi and try again."
-            }
+        pasteButton.isHidden = true
+        beginHealth(using: pairing)
+    }
+
+    func panelBecameActive() {
+        panelIsActive = true
+        remoteHealth?.start()
+    }
+
+    func panelEnteredBackground() {
+        panelIsActive = false
+        remoteHealth?.stop()
+    }
+
+    private func beginHealth(using pairing: SavedPairing?) {
+        guard let pairing else { return }
+        remoteHealth?.stop()
+        remoteHealth = RemoteHealthController(pairing: pairing) { [weak self] label in
+            self?.statusLabel.text = label
+        } credentialWasRejected: { [weak self] in
+            self?.showPairingError("Pair with Mac")
+        } identityChanged: { [weak self] in
+            self?.showPairingError("This Mac’s identity changed. Pair again with a new invitation.")
         }
+        if panelIsActive { remoteHealth?.start() }
     }
 
     private func showPairingError(_ message: String) {
