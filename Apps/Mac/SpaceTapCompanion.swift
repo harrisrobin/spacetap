@@ -23,6 +23,7 @@ private final class CompanionDelegate: NSObject, NSApplicationDelegate, NSMenuDe
     private var pairedDeviceItems: [NSMenuItem] = []
     private var healthItem: NSMenuItem?
     private var pairing: MacPairingService?
+    private var invitationWindow: (alert: NSAlert, encoded: String)?
     private let health = SpacemanHealthPresentation(source: InstalledSpacemanHealthSource())
     private lazy var workspaceMap = WorkspaceMapWindowController(
         source: InstalledSpacemanSnapshotSource(),
@@ -96,18 +97,41 @@ private final class CompanionDelegate: NSObject, NSApplicationDelegate, NSMenuDe
         alert.messageText = "Pair an iPad"
         alert.informativeText = "On the iPad, choose Pair with Mac, then scan this code or paste the invitation. Both expire in 5 minutes."
         alert.accessoryView = invitationQRCode(encoded)
-        alert.addButton(withTitle: "Copy Invitation")
-        alert.addButton(withTitle: "Create New Invitation")
-        alert.addButton(withTitle: "Cancel")
-        switch alert.runModal() {
-        case .alertFirstButtonReturn:
-            NSPasteboard.general.clearContents()
-            NSPasteboard.general.setString(encoded, forType: .string)
-        case .alertSecondButtonReturn:
-            pairIPad()
-        default:
-            break
-        }
+        let copy = alert.addButton(withTitle: "Copy Invitation")
+        let replace = alert.addButton(withTitle: "Create New Invitation")
+        let cancel = alert.addButton(withTitle: "Cancel")
+        alert.layout()
+        copy.target = self
+        copy.action = #selector(copyInvitation)
+        replace.target = self
+        replace.action = #selector(replaceInvitation)
+        cancel.target = self
+        cancel.action = #selector(dismissInvitation)
+        cancel.keyEquivalent = "\u{1b}"
+
+        // Scanning happens while this window is open. Leave the main run loop
+        // available to answer the new iPad's authenticated health requests.
+        dismissInvitation()
+        invitationWindow = (alert, encoded)
+        alert.window.center()
+        alert.window.makeKeyAndOrderFront(nil)
+    }
+
+    @objc private func dismissInvitation() {
+        invitationWindow?.alert.window.orderOut(nil)
+        invitationWindow = nil
+    }
+
+    @objc private func copyInvitation() {
+        guard let encoded = invitationWindow?.encoded else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(encoded, forType: .string)
+        dismissInvitation()
+    }
+
+    @objc private func replaceInvitation() {
+        dismissInvitation()
+        pairIPad()
     }
 
     private func invitationQRCode(_ encoded: String) -> NSView? {
