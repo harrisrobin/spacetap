@@ -34,7 +34,10 @@ func fullscreenPresentation() {
     #expect([first, second].map(WorkspaceMapPresentation.fullscreenTileLabel) == ["Notes · Slot 11", "Notes · Slot 12"])
 }
 
-@Test("kernel process start time is available without LaunchServices")
-func kernelProcessStartTime() {
-    #expect(processStartMilliseconds(ProcessInfo.processInfo.processIdentifier) != nil)
+@Test("kernel process start time is available in milliseconds without LaunchServices")
+func kernelProcessStartTime() throws {
+    let started = try #require(processStartMilliseconds(ProcessInfo.processInfo.processIdentifier))
+    let now = UInt64(Date().timeIntervalSince1970 * 1_000)
+    try #require(started <= now)
+    #expect(now - started < 3_600_000)
 }
