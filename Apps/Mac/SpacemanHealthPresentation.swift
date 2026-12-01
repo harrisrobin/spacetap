@@ -165,9 +165,10 @@ final class SpacemanHealthPresentation {
                 self?.workspaceProbeStarted(at: startedAt)
                 do {
                     try await source.queryWorkspaceState()
+                    let observedAt = await clock.now()
                     guard self?.visibilityGeneration == generation else { return }
                     self?.workspaceProbeFinished(generation: generation)
-                    self?.workspaceProbeSucceeded(at: await clock.now())
+                    self?.workspaceProbeSucceeded(at: observedAt)
                 } catch {
                     guard self?.visibilityGeneration == generation else { return }
                     self?.workspaceProbeFinished(generation: generation)
