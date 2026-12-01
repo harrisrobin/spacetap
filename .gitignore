@@ -1,0 +1,26 @@
+# Xcode and SwiftPM user state
+xcuserdata/
+*.xcuserstate
+.swiftpm/xcode/
+.swiftpm/configuration/registries.json
+.DS_Store
+
+# Local build, test and distribution products
+DerivedData/
+.build/
+build/
+*.xcresult
+*.xcarchive
+*.ipa
+*.dSYM
+*.dSYM.zip
+
+# Private signing and local configuration
+*.p12
+*.p8
+*.mobileprovision
+*.provisionprofile
+.env
+.env.*
+!.env.example
+Local.xcconfig
