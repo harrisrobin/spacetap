@@ -1,6 +1,7 @@
 import Foundation
 import SpaceTapCore
 import Darwin
+import SystemConfiguration
 
 actor MacPairingService {
     typealias HealthProvider = @MainActor @Sendable (UInt64, String) async -> RemoteHealthReply
@@ -13,6 +14,7 @@ actor MacPairingService {
     private let authority: PairingAuthority
     private let macName: String
     private var listener: PairingTLSListener?
+    private var starting: Task<UInt16, Error>?
     private var port: UInt16?
     private let stablePort: UInt16 = 58_431
     private let healthProvider: HealthProvider
@@ -51,6 +53,14 @@ actor MacPairingService {
 
     private func ensureListening() async throws -> UInt16 {
         if let port { return port }
+        if let starting { return try await starting.value }
+        let starting = Task { try await self.startListener() }
+        self.starting = starting
+        defer { self.starting = nil }
+        return try await starting.value
+    }
+
+    private func startListener() async throws -> UInt16 {
         let authority = authority
         let identity = identity
         let macName = macName
@@ -103,21 +113,34 @@ actor MacPairingService {
     }
 
     private static func localIPv4Address() -> String? {
+        let interfaces = SCNetworkInterfaceCopyAll() as? [SCNetworkInterface] ?? []
+        let preferred = interfaces.compactMap { interface -> (name: String, wifi: Bool)? in
+            guard let name = SCNetworkInterfaceGetBSDName(interface) as String?,
+                  let type = SCNetworkInterfaceGetInterfaceType(interface) else { return nil }
+            let wifi = CFEqual(type, kSCNetworkInterfaceTypeIEEE80211)
+            guard wifi || CFEqual(type, kSCNetworkInterfaceTypeEthernet) else { return nil }
+            return (name, wifi)
+        }
         var addresses: UnsafeMutablePointer<ifaddrs>?
         guard getifaddrs(&addresses) == 0 else { return nil }
         defer { freeifaddrs(addresses) }
+        var hosts: [String: String] = [:]
         var cursor = addresses
         while let interface = cursor?.pointee {
             defer { cursor = interface.ifa_next }
-            guard interface.ifa_addr.pointee.sa_family == UInt8(AF_INET),
-                  interface.ifa_flags & UInt32(IFF_LOOPBACK) == 0 else { continue }
-            var address = interface.ifa_addr.pointee
+            let active = UInt32(IFF_UP | IFF_RUNNING)
+            guard let address = interface.ifa_addr, address.pointee.sa_family == UInt8(AF_INET),
+                  interface.ifa_flags & active == active, interface.ifa_flags & UInt32(IFF_LOOPBACK) == 0
+            else { continue }
             var host = [CChar](repeating: 0, count: Int(NI_MAXHOST))
-            guard getnameinfo(&address, socklen_t(interface.ifa_addr.pointee.sa_len), &host, socklen_t(host.count), nil, 0, NI_NUMERICHOST) == 0 else { continue }
+            guard getnameinfo(address, socklen_t(address.pointee.sa_len), &host, socklen_t(host.count),
+                              nil, 0, NI_NUMERICHOST) == 0 else { continue }
             let bytes = host.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }
-            return String(decoding: bytes, as: UTF8.self)
+            hosts[String(cString: interface.ifa_name)] = String(decoding: bytes, as: UTF8.self)
         }
-        return nil
+        // Prefer the Wi-Fi LAN when a dock, VPN or virtual bridge is also active.
+        return preferred.first(where: { $0.wifi && hosts[$0.name] != nil }).flatMap { hosts[$0.name] }
+            ?? preferred.compactMap { hosts[$0.name] }.first
     }
 
     private static func valid(device: PairingDevice, secret: String) -> Bool {
