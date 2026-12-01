@@ -4,6 +4,22 @@ import Testing
 
 @Suite("Pairing invitation authority")
 struct PairingAuthorityTests {
+    @Test("scan and paste decode the same pairing invitation")
+    func invitationInputsShareDecoding() throws {
+        let invitation = PairingInvitation(
+            host: "desk-mac.local",
+            port: 4_321,
+            fingerprint: "fingerprint",
+            secret: "secret",
+            createdAt: Date(timeIntervalSince1970: 1_700_000_000),
+            generation: UUID(uuidString: "00000000-0000-0000-0000-000000000001")!
+        )
+        let encoded = try invitation.encoded()
+
+        #expect(try PairingInvitationInput.scanned(encoded).decode() == invitation)
+        #expect(try PairingInvitationInput.pasted(encoded).decode() == invitation)
+    }
+
     @Test("an invitation works immediately before five minutes and expires at the boundary")
     func invitationExpiryBoundary() async throws {
         let clock = AdjustablePairingClock(now: Date(timeIntervalSince1970: 1_800_000_000))

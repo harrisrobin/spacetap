@@ -1,6 +1,18 @@
 import CryptoKit
 import Foundation
 
+public enum PairingInvitationInput: Sendable, Equatable {
+    case scanned(String)
+    case pasted(String)
+
+    public func decode() throws -> PairingInvitation {
+        switch self {
+        case let .scanned(encoded), let .pasted(encoded):
+            try PairingInvitation.decode(encoded)
+        }
+    }
+}
+
 public struct PairingInvitation: Codable, Equatable, Sendable {
     public let host: String
     public let port: UInt16
