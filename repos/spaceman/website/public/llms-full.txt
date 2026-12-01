@@ -1,0 +1,112 @@
+# Spaceman
+
+> Spaceman is a macOS tiling window manager for Apple silicon built around stable logical windows.
+> Version 0.3.8, bundle ID `anomaly.spaceman`, signed with Anomaly's Developer ID and notarized.
+> Source, issues and releases: <https://github.com/anomalyco/spaceman>.
+
+Spaceman treats a logical tile slot as product identity rather than tying layout state to a single physical `AXWindow`. When a native tabbed window (such as Ghostty) replaces its physical Accessibility window identity on tab switch, Spaceman keeps the logical slot, split tree weight, workspace, and focus intent intact.
+
+## Requirements and Installation
+
+- **Platform:** Apple silicon Mac running macOS 14 or later. No System Integrity Protection (SIP) changes are required.
+- **Before launching:** Disable AeroSpace (`aerospace enable off`), yabai, Amethyst, or any other window manager so two managers do not move the same windows.
+- **Download:** `https://anoma.ly/spaceman/download/macos-arm64` (verify against `https://anoma.ly/spaceman/download/macos-arm64.sha256`), or install the latest build from Terminal:
+
+  ```sh
+  curl -fL https://anoma.ly/spaceman/download/macos-arm64 -o /tmp/Spaceman.zip \
+    && ditto -x -k /tmp/Spaceman.zip /Applications && open /Applications/Spaceman.app
+  ```
+
+- **Not on Homebrew:** `brew install spaceman` (the Homebrew `spaceman` cask) installs a different, unrelated app: Jaysce's Spaceman (bundle ID `dev.jaysce.Spaceman`), which shows Spaces in the menu bar. It installs to the same `/Applications/Spaceman.app` path. This Spaceman (bundle ID `anomaly.spaceman`) is distributed only from `https://anoma.ly/spaceman`. Check an installed copy with `defaults read /Applications/Spaceman.app/Contents/Info CFBundleIdentifier`.
+- **Setup:** Move `Spaceman.app` to `/Applications` and open it. A four-step tour runs: `Welcome`, `Give Spaceman window access`, `Your workspaces`, then `Try it`. Grant Accessibility in **System Settings > Privacy & Security**. `Your workspaces` shows the windows open now as miniature workspaces and suggests where each app would tile; click or drag an icon to move it, or `Skip`. Tiling stays paused while the tour is open, so granting permission never rearranges windows behind it; `Arrange & start` moves them, and `Undo & restore` on `Try it` puts them back. `Try it` teaches the shortcuts on a miniature desktop and holds `Launch at login`.
+
+  The permission list is named **Accessibility** through macOS 26, **Device Control and Data Access** on macOS 27.0 through 27.2, and **System & App Protection Override** on macOS 27.3 and later. On 27.3 and later System Settings refuses dragged app tiles: click the Privacy & Security notification, or use the list's `+` button. Optionally link `/Applications/Spaceman.app/Contents/MacOS/spaceman` to `~/.local/bin/spaceman`.
+
+- **Updates:** Release builds check Anomaly's release service (`https://anoma.ly/release/spaceman/desktop/<channel>.json`), verify the zip's size, SHA-256, bundle ID and Developer ID, and offer `Install & restart` in the menu bar and Spaceman Settings. Installing restores every parked window first, then swaps the bundle and relaunches.
+
+## Keyboard Shortcuts
+
+- `Option+1` … `Option+9`, `Option+0`: switch to workspace `1` … `10` (`1`–`5` default to the main display; `6`–`10` default to the secondary display)
+- `Option+Shift+1` … `Option+Shift+0`: move the focused window to workspace `1` … `10`
+- `Option+A` … `Option+Z`: switch to an opt-in named workspace (`A`–`Z`)
+- `Option+Shift+A` … `Option+Shift+Z`: move the focused window to a named workspace
+- `Option+Tab`: focus the workspace focused before this one, on any display
+- `Option+\``: focus the next window in the workspace (tiles in stable order, then floating windows, wrapping)
+- `Option+Shift+\``: focus the previous window in that same order
+- `Option+H/J/K/L`: focus left / down / up / right across tiles and displays
+- `Option+Shift+H/J/K/L`: move or nest the focused tile left / down / up / right
+- `Option+/`: toggle the workspace's root split axis (horizontal / vertical)
+- `Option+-` / `Option+=`: shrink or grow the focused tile by 50 pixels
+- `Option+Shift+F`: toggle workspace-wide Fullscreen Layout without entering macOS native fullscreen Spaces
+- Three-finger swipe left / right: next / previous occupied workspace on the display under the pointer
+
+While you switch or move a window, a small bar on each display shows its workspaces as numbers with their apps' icons, with a marker on the current one (`[settings] hud_style`).
+
+## Configuration (`~/Library/Application Support/Spaceman/config.toml`)
+
+Spaceman reads ordered first-match rules and workspace display assignments from `~/Library/Application Support/Spaceman/config.toml` (or `$SPACEMAN_CONFIG`), and reloads rule, display and HUD edits when the file changes:
+
+```toml
+version = 1
+
+[[workspaces]]
+workspace = 1
+monitor = "main"
+
+[[workspaces]]
+workspace = "C"
+monitor = "Studio Display"
+
+[[rules]]
+bundle_id = "com.tinyspeck.slackmacgap"
+action = "route"
+workspace = "C"
+
+[[rules]]
+bundle_id = "com.apple.systempreferences"
+action = "float"
+
+[[rules]]
+bundle_id = "com.example.Overlay"
+title = "Quick Open"
+action = "ignore"
+```
+
+Rule actions:
+
+- `route`: send matching windows to `workspace` (`1`–`10` or `"A"`–`"Z"`). Bundle-only routes apply to an app's initial window while keeping secondary windows on the active workspace; title-scoped routes also match secondary windows.
+- `float`: keep matching windows associated with their workspace without tiling or resizing them.
+- `ignore`: never adopt, tile, or park matching windows.
+
+Edits to rules, display assignments and `[settings]` apply when the file changes; a newly referenced named-workspace letter registers its shortcut on the next app start. The Workspace HUD is on by default (`[settings] hud = true`) and draws `hud_style = "icons"` (numbers and app icons) or `"layouts"`.
+
+Validate a config file with `spaceman config-check "$HOME/Library/Application Support/Spaceman/config.toml"`, and list displays with `spaceman displays`.
+
+## CLI and Diagnostics
+
+The bundled `spaceman` CLI communicates with the running agent over an owner-only (`0600`) Unix domain socket in `~/Library/Application Support/Spaceman/control.sock`:
+
+- `spaceman ctl status`: print the agent's mode, whether it is busy, its last error, and the active workspaces (no window counts; `spaceman ctl debug` lists the visible tiles and floating windows)
+- `spaceman ctl switch <workspace>` / `spaceman ctl move <workspace>`: switch workspaces or move the focused window
+- `spaceman ctl focus <left|down|up|right|next|prev>` / `spaceman ctl move-direction <left|down|up|right>`
+- `spaceman ctl layout` / `spaceman ctl fullscreen` / `spaceman ctl balance` / `spaceman ctl resize <shrink|grow>`
+- `spaceman ctl pause` / `spaceman ctl resume` / `spaceman ctl retile` / `spaceman ctl restart` / `spaceman ctl quit`
+- `spaceman ctl move-app <bundle-id> <workspace>`: move every current window of an app
+- `spaceman ctl debug` / `spaceman hud`: print sanitized runtime state; never window titles
+- `spaceman ctl wrong`: mark the journal and snapshot the arrangement at that moment
+- `spaceman doctor [hours]`: summarize the local arrangement and anomaly journal, with or without the agent running
+
+## Recovery and Privacy Guarantees
+
+- **Durable restoration:** Spaceman persists each window's original on-screen frame to `parked-windows.json` before parking it for an inactive workspace, and restores parked windows before pausing, quitting, or installing an update.
+- **Relaunch recall:** Per-bundle window placements are remembered across app restarts and reboots without storing window titles.
+- **Privacy:** Window titles are used only in memory for optional `title` rule matching and never enter persisted state, logs, journals, debug snapshots, or CLI output. Spaceman sends no telemetry.
+- **Recovery:** Preserve `parked-windows.json` until pause or quit restoration is confirmed. Reopen the same installed app after a crash and let it restore before deleting or editing state.
+
+## Compared with other macOS window managers
+
+Each page compares Spaceman with the other manager's own public docs, dated, and says when the other manager may fit better.
+
+- [Spaceman vs Rectangle Pro](https://anoma.ly/spaceman/vs-rectangle-pro): Rectangle Pro is a $9.99 closed-source manual snapper for macOS 13.5+ on Intel and Apple silicon; Spaceman is free and MIT-licensed, tiles automatically into nested split trees and its own per-display workspaces, shows a Workspace HUD, and puts each app's windows back after a reboot.
+- [Spaceman vs Magnet](https://anoma.ly/spaceman/vs-magnet): Magnet is a $4.99 closed-source Mac App Store snapper for macOS 13+ that cannot arrange windows across Spaces; Spaceman is free and MIT-licensed, tiles automatically, pins each workspace to a display, and shows a live Workspace HUD.
+- [Spaceman vs Moom](https://anoma.ly/spaceman/vs-moom): Moom is a $15 closed-source grid and saved-layout mover for macOS 10.13+; Spaceman is free and MIT-licensed, keeps persistent nested tiling trees, shows a live Workspace HUD, and ships `spaceman doctor`, a local journal summary.
