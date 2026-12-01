@@ -190,3 +190,52 @@ func displaySelectors() throws {
     #expect(displays[1].workspaces.map(\.label) == ["2"])
     #expect(displays[2].workspaces.map(\.label) == ["3", "4"])
 }
+
+@Test("duplicate display IDs fail without trapping")
+func duplicateDisplayIDsAreRejected() {
+    let input = SpacemanCaptureInput(
+        workspaceListJSON: Data(#"{"workspaces":[{"workspace":1,"monitor":"main"}]}"#.utf8),
+        effectiveConfigJSON: Data(#"{"settings":{"workspace_order":[1]}}"#.utf8),
+        displayListJSON: Data(#"[{"id":"same","name":"One","frame":{"x":0,"y":0,"width":100,"height":100},"is_main":true},{"id":"same","name":"Two","frame":{"x":100,"y":0,"width":100,"height":100},"is_main":false}]"#.utf8),
+        liveDebugJSON: Data(#"{"focused":null,"displays":[],"tiles":[]}"#.utf8), workspaceStateJSON: nil, applications: [])
+    #expect(throws: WorkspaceMapCaptureError.invalidInput("duplicate display ID")) { try WorkspaceMapCapture().capture(input) }
+}
+
+@Test("a live workspace absent from routes is still included")
+func liveOnlyWorkspaceIsIncluded() throws {
+    let input = SpacemanCaptureInput(
+        workspaceListJSON: Data(#"{"workspaces":[{"workspace":1,"monitor":"main"}]}"#.utf8),
+        effectiveConfigJSON: Data(#"{"settings":{"workspace_order":[1]}}"#.utf8),
+        displayListJSON: Data(#"[{"id":"main","name":"Main","frame":{"x":0,"y":0,"width":100,"height":100},"is_main":true}]"#.utf8),
+        liveDebugJSON: Data(#"{"focused":null,"displays":[{"id":"main","workspace":"D","fullscreen_layout":false,"layout":[]}],"tiles":[]}"#.utf8), workspaceStateJSON: nil, applications: [])
+    let workspaces = try WorkspaceMapCapture().capture(input).displays[0].workspaces
+    #expect(workspaces.map(\.label) == ["1", "D"])
+    #expect(workspaces.map(\.isOnScreen) == [false, true])
+}
+
+@Test("launch timestamps within Spaceman tolerance identify the application")
+func launchTimestampTolerance() throws {
+    let input = SpacemanCaptureInput(
+        workspaceListJSON: Data(#"{"workspaces":[{"workspace":1,"monitor":"main"}]}"#.utf8),
+        effectiveConfigJSON: Data(#"{"settings":{"workspace_order":[1]}}"#.utf8),
+        workspaceStateJSON: Data(#"{"slots":[[{"id":1,"weight":1,"binding":{"state":"bound","app":{"pid":10,"launched_at":1000},"window_id":9}}]]}"#.utf8),
+        applications: [.init(pid: 10, launchedAt: 1_200, name: "Editor", bundleIdentifier: "editor")])
+    #expect(try WorkspaceMapCapture().capture(input).displays[0].workspaces[0].tiles[0].appName == "Editor")
+}
+
+@Test("duplicate saved physical windows do not compromise live tile data")
+func duplicateSavedPhysicalWindowsAreIgnoredForLiveSlots() throws {
+    let input = SpacemanCaptureInput(
+        workspaceListJSON: Data(#"{"workspaces":[{"workspace":1,"monitor":"main"}]}"#.utf8),
+        effectiveConfigJSON: Data(#"{"settings":{"workspace_order":[1]}}"#.utf8),
+        displayListJSON: Data(#"[{"id":"main","name":"Main","frame":{"x":0,"y":0,"width":100,"height":100},"is_main":true}]"#.utf8),
+        liveDebugJSON: Data(#"{"focused":{"app":{"pid":10,"launched_at":1000},"window_id":9},"displays":[{"id":"main","workspace":1,"fullscreen_layout":false,"layout":[{"x":0,"y":0,"width":1500,"height":1100}]}],"tiles":[{"workspace":1,"window":{"app":{"pid":10,"launched_at":1000},"window_id":9},"frame":{"x":0,"y":0,"width":100,"height":100}}]}"#.utf8),
+        workspaceStateJSON: Data(#"{"layouts":[{"root":{"Leaf":1}}],"slots":[[{"id":1,"weight":1,"binding":{"state":"bound","app":{"pid":10,"launched_at":1000},"window_id":9}},{"id":2,"weight":1,"binding":{"state":"bound","app":{"pid":10,"launched_at":1000},"window_id":9}}]]}"#.utf8),
+        applications: [.init(pid: 10, launchedAt: 1_000, name: "Editor", bundleIdentifier: "editor")])
+
+    let tile = try WorkspaceMapCapture().capture(input).displays[0].workspaces[0].tiles[0]
+    #expect(tile.slotID == nil)
+    #expect(tile.appName == "Editor")
+    #expect(tile.windowID == 9)
+    #expect(tile.isFocused)
+}

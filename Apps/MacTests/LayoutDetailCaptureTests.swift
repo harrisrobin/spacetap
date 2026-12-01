@@ -137,6 +137,37 @@ func legacyAxisAndStrictIntegers() throws {
     #expect(!invalid.displays[0].workspaces[0].tileDetailsAvailable)
 }
 
+@Test("duplicate layout leaves make only that workspace unavailable")
+func duplicateLayoutLeavesAreRejected() throws {
+    let snapshot = try capture(state: #"""
+    {"layouts":[{"root":{"Split":{"axis":"horizontal","children":[{"weight":1,"node":{"Leaf":1}},{"weight":1,"node":{"Leaf":1}}]}}}],"slots":[[{"id":1,"weight":1,"binding":{"state":"bound","app":{"pid":70,"launched_at":100},"window_id":101}}]]}
+    """#)
+    #expect(!snapshot.displays[0].workspaces[0].tileDetailsAvailable)
+}
+
+@Test("a present but incomplete layouts array does not use legacy decoding")
+func incompleteLayoutsAreRejected() throws {
+    let snapshot = try capture(
+        workspaces: #"[{"workspace":1,"monitor":"Studio"},{"workspace":2,"monitor":"Studio"}]"#,
+        order: #"[1,2]"#,
+        state: #"{"layouts":[{"root":{"Leaf":1}}],"slots":[[{"id":1,"weight":1,"binding":{"state":"bound","app":{"pid":70,"launched_at":100},"window_id":101}}],[{"id":2,"weight":1,"binding":{"state":"bound","app":{"pid":80,"launched_at":200},"window_id":202}}]]}"#
+    )
+    #expect(snapshot.displays[0].workspaces[0].tileDetailsAvailable)
+    #expect(!snapshot.displays[0].workspaces[1].tileDetailsAvailable)
+}
+
+@Test("a null layouts field does not use legacy decoding")
+func nullLayoutsAreRejected() throws {
+    let snapshot = try capture(state: #"{"layouts":null,"slots":[[{"id":1,"weight":1,"binding":{"state":"bound","app":{"pid":70,"launched_at":100},"window_id":101}}]]}"#)
+    #expect(!snapshot.displays[0].workspaces[0].tileDetailsAvailable)
+}
+
+@Test("hidden fullscreen layout state is preserved")
+func hiddenFullscreenLayoutIsPreserved() throws {
+    let snapshot = try capture(state: #"{"fullscreen_layout":[true],"layouts":[{"root":{"Leaf":1}}],"slots":[[{"id":1,"weight":1,"binding":{"state":"bound","app":{"pid":70,"launched_at":100},"window_id":101}}]]}"#)
+    #expect(snapshot.displays[0].workspaces[0].isFullscreenLayout)
+}
+
 private func capture(
     workspaces: String = #"[{"workspace":1,"monitor":"Studio"}]"#,
     order: String = #"[1]"#,

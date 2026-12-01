@@ -49,6 +49,12 @@ final class WorkspaceMapRefresh {
             state = .snapshot(snapshot, refreshFailed: false)
         } catch {
             guard captureGeneration == generation else { return }
+            let sessionIsAvailable = await session.isAvailable()
+            guard captureGeneration == generation else { return }
+            guard sessionIsAvailable else {
+                state = .masked
+                return
+            }
             if case let .snapshot(snapshot, _) = state {
                 state = .snapshot(snapshot, refreshFailed: true)
             } else {

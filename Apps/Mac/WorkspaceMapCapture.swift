@@ -1,7 +1,7 @@
 import CoreFoundation
 import Foundation
 
-public struct SpacemanApplication: Sendable {
+public nonisolated struct SpacemanApplication: Sendable {
     public let pid: Int
     public let launchedAt: UInt64?
     public let name: String
@@ -15,7 +15,7 @@ public struct SpacemanApplication: Sendable {
     }
 }
 
-public struct SpacemanCaptureInput: Sendable {
+public nonisolated struct SpacemanCaptureInput: Sendable {
     public let workspaceListJSON: Data
     public let effectiveConfigJSON: Data
     public let displayListJSON: Data?
@@ -40,17 +40,17 @@ public struct SpacemanCaptureInput: Sendable {
     }
 }
 
-public struct WorkspaceMapSnapshot: Equatable, Sendable {
+public nonisolated struct WorkspaceMapSnapshot: Equatable, Sendable {
     public let capturedAt: Date
     public let displays: [WorkspaceMapDisplay]
 }
 
-public struct WorkspaceMapDisplay: Equatable, Sendable {
+public nonisolated struct WorkspaceMapDisplay: Equatable, Sendable {
     public let name: String
     public let workspaces: [WorkspaceMapWorkspace]
 }
 
-public struct WorkspaceMapWorkspace: Equatable, Sendable {
+public nonisolated struct WorkspaceMapWorkspace: Equatable, Sendable {
     public let label: String
     public let tileDetailsAvailable: Bool
     public let tiles: [WorkspaceMapTile]
@@ -58,7 +58,7 @@ public struct WorkspaceMapWorkspace: Equatable, Sendable {
     public let isFullscreenLayout: Bool
 }
 
-public struct WorkspaceMapTile: Equatable, Sendable {
+public nonisolated struct WorkspaceMapTile: Equatable, Sendable {
     public let slotID: UInt64?
     public let windowID: UInt32?
     public let appName: String
@@ -67,7 +67,7 @@ public struct WorkspaceMapTile: Equatable, Sendable {
     public let isFocused: Bool
 }
 
-public struct WorkspaceMapFrame: Equatable, Sendable {
+public nonisolated struct WorkspaceMapFrame: Equatable, Sendable {
     public let x: Double
     public let y: Double
     public let width: Double
@@ -81,11 +81,11 @@ public struct WorkspaceMapFrame: Equatable, Sendable {
     }
 }
 
-public enum WorkspaceMapCaptureError: Error, Equatable {
+public nonisolated enum WorkspaceMapCaptureError: Error, Equatable {
     case invalidInput(String)
 }
 
-public struct WorkspaceMapCapture: Sendable {
+public nonisolated struct WorkspaceMapCapture: Sendable {
     public init() {}
 
     public func capture(_ input: SpacemanCaptureInput, at date: Date = Date()) throws -> WorkspaceMapSnapshot {
@@ -105,11 +105,11 @@ public struct WorkspaceMapCapture: Sendable {
         let requestedOrder = ((config["settings"] as? [String: Any])?["workspace_order"] as? [Any] ?? [])
             .compactMap(WorkspaceID.init)
         let entries = listed.compactMap(Route.init)
-        let orderedIDs = requestedOrder + entries.map(\.workspace).filter { !requestedOrder.contains($0) }
-        let applications = input.applications.reduce(into: [AppIncarnation: SpacemanApplication]()) { result, application in
-            guard let launchedAt = application.launchedAt else { return }
-            result[AppIncarnation(pid: application.pid, launchedAt: launchedAt)] = application
-        }
+        let routeIDs = entries.map(\.workspace)
+        let liveIDs = live.visibleWorkspaceIDs
+        let orderedIDs = requestedOrder
+            + routeIDs.filter { !requestedOrder.contains($0) }
+            + liveIDs.filter { !requestedOrder.contains($0) && !routeIDs.contains($0) }
 
         func resolvedDisplay(for id: WorkspaceID) -> LiveWorkspaceProjection.Display? {
             if let visible = live.displayShowing(id) { return visible }
@@ -127,17 +127,16 @@ public struct WorkspaceMapCapture: Sendable {
 
         let displays = displayOrder.map { display in
             let workspaces = orderedIDs.compactMap { id -> WorkspaceMapWorkspace? in
-                guard entries.contains(where: { $0.workspace == id }),
-                      resolvedDisplay(for: id)?.identity == display.identity
+                guard resolvedDisplay(for: id)?.identity == display.identity
                 else { return nil }
                 let index = id.index
-                let saved = workspaceDetail(index: index, state: state, applications: applications)
+                let saved = workspaceDetail(index: index, state: state, applications: input.applications)
                 if let visible = live.visibleWorkspace(id, on: display) {
                     return WorkspaceMapWorkspace(
                         label: id.label,
                         tileDetailsAvailable: true,
                         tiles: visible.tiles(
-                            applications: applications,
+                            applications: input.applications,
                             savedSlotIDs: savedSlotIDs(index: index, state: state)
                         ),
                         isOnScreen: true,
@@ -149,7 +148,7 @@ public struct WorkspaceMapCapture: Sendable {
                     tileDetailsAvailable: saved != nil,
                     tiles: saved ?? [],
                     isOnScreen: false,
-                    isFullscreenLayout: false
+                    isFullscreenLayout: savedFullscreenLayout(index: index, state: state)
                 )
             }
             return WorkspaceMapDisplay(name: display.name, workspaces: workspaces)
@@ -160,7 +159,7 @@ public struct WorkspaceMapCapture: Sendable {
     private func workspaceDetail(
         index: Int,
         state: [String: Any]?,
-        applications: [AppIncarnation: SpacemanApplication]
+        applications: [SpacemanApplication]
     ) -> [WorkspaceMapTile]? {
         guard let state,
               let allSlots = state["slots"] as? [Any],
@@ -170,7 +169,9 @@ public struct WorkspaceMapCapture: Sendable {
 
         let frames: [UInt64: WorkspaceMapFrame]
         do {
-            if let layouts = state["layouts"] as? [Any], index < layouts.count {
+            if state.keys.contains("layouts") {
+                guard let layouts = state["layouts"] as? [Any] else { return nil }
+                guard index < layouts.count else { return nil }
                 frames = try layoutFrames(layouts[index])
             } else {
                 let axes = state["axes"] as? [Any]
@@ -180,8 +181,11 @@ public struct WorkspaceMapCapture: Sendable {
             let slots = try savedSlots.map(savedSlot)
             guard Set(slots.map(\.slotID)) == Set(frames.keys), slots.count == frames.count else { return nil }
             return slots.compactMap { slot in
-                guard let frame = frames[slot.slotID] else { return nil }
-                let descriptor = slot.incarnation.flatMap { applications[$0] }
+                guard let splitFrame = frames[slot.slotID] else { return nil }
+                let descriptor = slot.incarnation.flatMap { application(matching: $0, in: applications) }
+                let frame = savedFullscreenLayout(index: index, state: state)
+                    ? WorkspaceMapFrame(x: 0, y: 0, width: 1, height: 1)
+                    : splitFrame
                 return WorkspaceMapTile(
                     slotID: slot.slotID,
                     windowID: descriptor == nil ? nil : slot.windowID,
@@ -229,14 +233,17 @@ public struct WorkspaceMapCapture: Sendable {
               index < allSlots.count,
               let slots = allSlots[index] as? [[String: Any]]
         else { return [:] }
-        return Dictionary(uniqueKeysWithValues: slots.compactMap { slot in
+        var result: [PhysicalWindowIdentity: UInt64] = [:]
+        for slot in slots {
             guard let slotID = uint(slot["id"]),
                   let binding = slot["binding"] as? [String: Any],
                   binding["state"] as? String == "bound",
                   let identity = PhysicalWindowIdentity(binding)
-            else { return nil }
-            return (identity, slotID)
-        })
+            else { continue }
+            guard result[identity] == nil else { return [:] }
+            result[identity] = slotID
+        }
+        return result
     }
 
     private func validPhysicalWindow(_ raw: [String: Any]) -> Bool {
@@ -269,6 +276,9 @@ public struct WorkspaceMapCapture: Sendable {
             throw WorkspaceMapCaptureError.invalidInput("invalid layout node")
         }
         if let leaf = uint(node["Leaf"]) {
+            guard result[leaf] == nil else {
+                throw WorkspaceMapCaptureError.invalidInput("duplicate layout leaf")
+            }
             result[leaf] = frame
             return
         }
@@ -325,9 +335,24 @@ public struct WorkspaceMapCapture: Sendable {
         }
         return result
     }
+
+    private func savedFullscreenLayout(index: Int, state: [String: Any]?) -> Bool {
+        guard let values = state?["fullscreen_layout"] as? [Any], index < values.count else { return false }
+        return values[index] as? Bool ?? false
+    }
+
+    private func application(
+        matching incarnation: AppIncarnation,
+        in applications: [SpacemanApplication]
+    ) -> SpacemanApplication? {
+        applications.first { application in
+            guard application.pid == incarnation.pid, let launchedAt = application.launchedAt else { return false }
+            return sameLaunch(launchedAt, incarnation.launchedAt)
+        }
+    }
 }
 
-private struct Route {
+private nonisolated struct Route {
     let workspace: WorkspaceID
     let display: String
 
@@ -339,7 +364,7 @@ private struct Route {
     }
 }
 
-struct WorkspaceID: Equatable, Hashable {
+nonisolated struct WorkspaceID: Equatable, Hashable {
     let label: String
     let index: Int
 
@@ -359,18 +384,18 @@ struct WorkspaceID: Equatable, Hashable {
     }
 }
 
-struct AppIncarnation: Equatable, Hashable {
+nonisolated struct AppIncarnation: Equatable, Hashable {
     let pid: Int
     let launchedAt: UInt64
 }
 
-private struct SavedTile {
+private nonisolated struct SavedTile {
     let slotID: UInt64
     let incarnation: AppIncarnation?
     let windowID: UInt32?
 }
 
-func uint(_ raw: Any?) -> UInt64? {
+nonisolated func uint(_ raw: Any?) -> UInt64? {
     guard let value = raw as? NSNumber,
           CFGetTypeID(value) != CFBooleanGetTypeID()
     else { return nil }
@@ -379,16 +404,22 @@ func uint(_ raw: Any?) -> UInt64? {
     return value.uint64Value
 }
 
-func integer(_ raw: Any?) -> Int? {
+nonisolated func integer(_ raw: Any?) -> Int? {
     guard let value = uint(raw), value <= UInt64(Int.max) else { return nil }
     return Int(value)
 }
 
-private extension Decimal {
+nonisolated private extension Decimal {
     func rounded() -> Decimal {
         var value = self
         var result = Decimal()
         NSDecimalRound(&result, &value, 0, .plain)
         return result
     }
+}
+
+nonisolated func sameLaunch(_ observed: UInt64, _ recorded: UInt64) -> Bool {
+    observed == recorded
+        || (observed != 0 && recorded != 0
+            && (observed >= recorded ? observed - recorded : recorded - observed) <= 250)
 }

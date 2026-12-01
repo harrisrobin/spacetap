@@ -117,10 +117,7 @@ final class WorkspaceMapWindowController: NSWindowController {
 
     private func render(_ snapshot: WorkspaceMapSnapshot, refreshFailed: Bool) {
         clearMap()
-        let time = snapshot.capturedAt.formatted(date: .omitted, time: .standard)
-        capturedLabel.stringValue = refreshFailed
-            ? "Refresh failed · showing capture from \(time)"
-            : "Captured \(time)"
+        capturedLabel.stringValue = WorkspaceMapPresentation.header(snapshot, refreshFailed: refreshFailed)
         for display in snapshot.displays {
             let title = NSTextField(labelWithString: display.name)
             title.font = .preferredFont(forTextStyle: .headline)
@@ -133,8 +130,8 @@ final class WorkspaceMapWindowController: NSWindowController {
 
     private func renderUnavailable() {
         clearMap()
-        capturedLabel.stringValue = "Workspace map unavailable"
-        let retry = NSButton(title: "Retry", target: self, action: #selector(refresh))
+        capturedLabel.stringValue = WorkspaceMapPresentation.unavailableTitle
+        let retry = NSButton(title: WorkspaceMapPresentation.retryTitle, target: self, action: #selector(refresh))
         content.addArrangedSubview(retry)
     }
 
@@ -172,12 +169,16 @@ private final class WorkspaceCard: NSView {
         label.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
             widthAnchor.constraint(equalToConstant: 640),
-            heightAnchor.constraint(equalToConstant: 190),
+            heightAnchor.constraint(equalToConstant: workspace.isFullscreenLayout
+                ? max(190, 54 + Double(workspace.tiles.count) * 28)
+                : 190),
             label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
             label.topAnchor.constraint(equalTo: topAnchor, constant: 10),
         ])
-        for tile in workspace.tiles {
-            let view = NSTextField(wrappingLabelWithString: tile.appName)
+        for (index, tile) in workspace.tiles.enumerated() {
+            let view = NSTextField(wrappingLabelWithString: workspace.isFullscreenLayout
+                ? WorkspaceMapPresentation.fullscreenTileLabel(tile)
+                : tile.appName)
             view.alignment = .center
             view.drawsBackground = true
             view.backgroundColor = .controlBackgroundColor
@@ -194,17 +195,24 @@ private final class WorkspaceCard: NSView {
             view.setAccessibilityLabel("Workspace \(workspace.label), \(tile.appName), \(horizontal) \(vertical)\(slot)\(focus)")
             addSubview(view)
             view.translatesAutoresizingMaskIntoConstraints = false
-            NSLayoutConstraint.activate([
-                view.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12 + tile.frame.x * 616),
-                view.topAnchor.constraint(equalTo: topAnchor, constant: 42 + tile.frame.y * 136),
-                view.widthAnchor.constraint(equalToConstant: max(1, tile.frame.width * 616 - 4)),
-                view.heightAnchor.constraint(equalToConstant: max(1, tile.frame.height * 136 - 4)),
-            ])
+            if workspace.isFullscreenLayout {
+                NSLayoutConstraint.activate([
+                    view.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
+                    view.topAnchor.constraint(equalTo: topAnchor, constant: 42 + Double(index) * 28),
+                    view.widthAnchor.constraint(equalToConstant: 616),
+                    view.heightAnchor.constraint(equalToConstant: 24),
+                ])
+            } else {
+                NSLayoutConstraint.activate([
+                    view.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12 + tile.frame.x * 616),
+                    view.topAnchor.constraint(equalTo: topAnchor, constant: 42 + tile.frame.y * 136),
+                    view.widthAnchor.constraint(equalToConstant: max(1, tile.frame.width * 616 - 4)),
+                    view.heightAnchor.constraint(equalToConstant: max(1, tile.frame.height * 136 - 4)),
+                ])
+            }
         }
         if workspace.tiles.isEmpty {
-            let detail = NSTextField(labelWithString: workspace.tileDetailsAvailable
-                ? "No tiled windows"
-                : "Tile details unavailable")
+            let detail = NSTextField(labelWithString: WorkspaceMapPresentation.emptyDetail(workspace))
             detail.textColor = .secondaryLabelColor
             addSubview(detail)
             detail.translatesAutoresizingMaskIntoConstraints = false
@@ -217,4 +225,22 @@ private final class WorkspaceCard: NSView {
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { nil }
+}
+
+nonisolated enum WorkspaceMapPresentation {
+    static let unavailableTitle = "Workspace map unavailable"
+    static let retryTitle = "Retry"
+
+    static func header(_ snapshot: WorkspaceMapSnapshot, refreshFailed: Bool) -> String {
+        let time = snapshot.capturedAt.formatted(date: .omitted, time: .standard)
+        return refreshFailed ? "Refresh failed · showing capture from \(time)" : "Captured \(time)"
+    }
+
+    static func emptyDetail(_ workspace: WorkspaceMapWorkspace) -> String {
+        workspace.tileDetailsAvailable ? "No tiled windows" : "Tile details unavailable"
+    }
+
+    static func fullscreenTileLabel(_ tile: WorkspaceMapTile) -> String {
+        tile.slotID.map { "\(tile.appName) · Slot \($0)" } ?? tile.appName
+    }
 }

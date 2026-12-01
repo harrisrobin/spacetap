@@ -113,6 +113,19 @@ func staleFailureCannotReplaceMaskedSession() async {
     #expect(refresh.state == .masked)
 }
 
+@MainActor
+@Test("a failed refresh rechecks the session before preserving cached content")
+func failedRefreshMasksUnavailableSession() async {
+    let snapshot = fixtureSnapshot(at: 100)
+    let refresh = WorkspaceMapRefresh(
+        source: CaptureSequence([.success(snapshot), .failure(FixtureError.failed)]),
+        session: SessionSequence([true, true, true, false])
+    )
+    await refresh.capture()
+    await refresh.capture()
+    #expect(refresh.state == .masked)
+}
+
 private func fixtureSnapshot(at time: TimeInterval) -> WorkspaceMapSnapshot {
     WorkspaceMapSnapshot(capturedAt: Date(timeIntervalSince1970: time), displays: [])
 }

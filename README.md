@@ -1,10 +1,12 @@
 # Space Tap
 
-Space Tap is an iPad panel for the Spaceman window manager. The Mac companion will read the workspace map and handle taps through Spaceman’s local CLI. The starter apps show their disconnected states. The [implementation plan](docs/native-ipad-workspace-panel-plan.md) includes the layout reference and hardware acceptance criteria.
+Space Tap is an iPad panel for the Spaceman window manager. The Mac companion can inspect visible and hidden workspaces locally. The iPad currently shows its disconnected state. The [implementation plan](docs/native-ipad-workspace-panel-plan.md) covers pairing, workspace selection, and hardware acceptance.
 
 ## Run locally
 
 Open `SpaceTap.xcodeproj` in Xcode 27 or later. The project uses Xcode’s JSON configuration format. Select **SpaceTap** and an iPad simulator, or **SpaceTapCompanion** and **My Mac**, then press Run. The companion appears in the menu bar. A standard clone includes both apps, the local Swift package, and the Spaceman reference.
+
+With Spaceman running, choose **Show Workspace Map** from the companion’s menu bar. The capture time tells you when the map was read. Choose **Refresh** after switching workspaces on the keyboard to see the new active workspace and focused tile.
 
 The project uses Swift 6 language mode with main-actor isolation in both app targets. The deployment floors are iPadOS 18 and macOS 15. The shared package requires Swift 6.2 or newer. For a physical iPad, choose your development team and an available bundle identifier in Signing & Capabilities.
 
@@ -13,7 +15,7 @@ Run these checks from the repository root:
 ```sh
 swift test --package-path Packages/SpaceTapCore
 xcodebuild -project SpaceTap.xcodeproj -scheme SpaceTap -destination 'generic/platform=iOS Simulator' build
-xcodebuild -project SpaceTap.xcodeproj -scheme SpaceTapCompanion -destination 'platform=macOS' build
+xcodebuild -project SpaceTap.xcodeproj -scheme SpaceTapCompanion -destination 'platform=macOS' test
 ```
 
 ## Spaceman source
