@@ -1,0 +1,152 @@
+import Foundation
+import SpaceTapCore
+import Testing
+@testable import SpaceTapCompanion
+
+@MainActor
+@Test("pairing redeems over real pinned TLS and a wrong pin sends no invitation secret")
+func pairingTLSRoundTripPinsBeforeSecret() async throws {
+    let service = "org.spacetap.tests.identity.\(UUID().uuidString)"
+    defer { try? KeychainDataStore(service: service, useDataProtectionKeychain: false).removeAll() }
+    let identity = try MacTLSIdentityStore(service: service, useDataProtectionKeychain: false).loadOrCreate()
+    let authority = PairingAuthority()
+    let requests = PairingRequestCounter()
+    let listener = try PairingTLSListener(identity: identity.identity) { request in
+        await requests.record()
+        guard case let .redeem(device, secret, recoveryCredential) = request else {
+            return .rejected(.invalidRequest)
+        }
+        do {
+            let credential = try await authority.redeem(
+                invitationSecret: secret,
+                device: device,
+                recoveryCredential: recoveryCredential
+            )
+            return .paired(macID: identity.macID, macName: "Test Mac", credential: credential)
+        } catch {
+            return .rejected(.invalidRequest)
+        }
+    }
+    let port = try await listener.start()
+    defer { listener.cancel() }
+    let invitation = await authority.createInvitation(
+        host: "127.0.0.1", port: port, fingerprint: identity.fingerprint
+    )
+    let request = PairingWireRequest.redeem(
+        device: .init(id: "ipad-1", name: "Desk iPad"),
+        invitationSecret: invitation.secret,
+        recoveryCredential: .init(value: "prepared-before-redemption")
+    )
+
+    let response = try await PairingTLSClient().request(
+        request, host: invitation.host, port: invitation.port, pinnedFingerprint: invitation.fingerprint
+    )
+    guard case let .paired(_, _, credential) = response else {
+        Issue.record("Expected the pairing to succeed")
+        return
+    }
+    #expect(await authority.authenticate(deviceID: "ipad-1", credential: credential))
+
+    await #expect(throws: PairingTransportError.invalidPeerIdentity) {
+        try await PairingTLSClient().request(
+            request, host: invitation.host, port: invitation.port,
+            pinnedFingerprint: "seckey-v1-sha256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+        )
+    }
+    #expect(await requests.count == 1)
+}
+
+private actor PairingRequestCounter {
+    private(set) var count = 0
+    func record() { count += 1 }
+}
+
+@MainActor
+@Test("authenticated health crosses pinned TLS on an ephemeral test port")
+func healthTLSRoundTrip() async throws {
+    let service = "org.spacetap.tests.health-identity.\(UUID().uuidString)"
+    defer { try? KeychainDataStore(service: service, useDataProtectionKeychain: false).removeAll() }
+    let identity = try MacTLSIdentityStore(service: service, useDataProtectionKeychain: false).loadOrCreate()
+    let sessionID = UUID()
+    let listener = try PairingTLSListener(identity: identity.identity) { request in
+        guard case let .health(deviceID, credential, requestID) = request,
+              deviceID == "ipad-1", credential.value == "test-credential" else {
+            return .rejected(.credentialRejected)
+        }
+        return .health(
+            macID: identity.macID,
+            macName: "Test Mac",
+            reply: .init(
+                requestID: requestID,
+                sessionID: sessionID,
+                workspace: .observed(remainingMilliseconds: 2_500),
+                mode: .report(name: "paused", remainingMilliseconds: 1_500)
+            )
+        )
+    }
+    let port = try await listener.start()
+    defer { listener.cancel() }
+
+    let response = try await PairingTLSClient().request(
+        .health(deviceID: "ipad-1", credential: .init(value: "test-credential"), requestID: 7),
+        host: "127.0.0.1", port: port, pinnedFingerprint: identity.fingerprint
+    )
+    guard case let .health(macID, macName, reply) = response else {
+        Issue.record("Expected an authenticated health reply")
+        return
+    }
+    #expect(macID == identity.macID)
+    #expect(macName == "Test Mac")
+    #expect(reply.requestID == 7)
+    #expect(reply.sessionID == sessionID)
+}
+
+@MainActor
+@Test("revoking an iPad cuts off an authenticated reply already in flight")
+func revocationCancelsInFlightReply() async throws {
+    let service = "org.spacetap.tests.revoke-identity.\(UUID().uuidString)"
+    defer { try? KeychainDataStore(service: service, useDataProtectionKeychain: false).removeAll() }
+    let identity = try MacTLSIdentityStore(service: service, useDataProtectionKeychain: false).loadOrCreate()
+    let gate = BlockingHealthReply()
+    let listener = try PairingTLSListener(identity: identity.identity) { request in
+        guard case .health = request else { return .rejected(.invalidRequest) }
+        return await gate.waitForRelease()
+    }
+    let port = try await listener.start()
+    defer { listener.cancel() }
+    let request = Task {
+        try await PairingTLSClient().request(
+            .health(deviceID: "ipad-1", credential: .init(value: "credential"), requestID: 1),
+            host: "127.0.0.1", port: port, pinnedFingerprint: identity.fingerprint
+        )
+    }
+    await gate.waitUntilStarted()
+
+    listener.cancelConnections(for: "ipad-1")
+    await gate.release()
+
+    await #expect(throws: PairingTransportError.connectionFailed) { try await request.value }
+}
+
+private actor BlockingHealthReply {
+    private var started = false
+    private var startWaiters: [CheckedContinuation<Void, Never>] = []
+    private var releaseContinuation: CheckedContinuation<PairingWireResponse, Never>?
+
+    func waitForRelease() async -> PairingWireResponse {
+        started = true
+        startWaiters.forEach { $0.resume() }
+        startWaiters.removeAll()
+        return await withCheckedContinuation { releaseContinuation = $0 }
+    }
+
+    func waitUntilStarted() async {
+        if started { return }
+        await withCheckedContinuation { startWaiters.append($0) }
+    }
+
+    func release() {
+        releaseContinuation?.resume(returning: .rejected(.credentialRejected))
+        releaseContinuation = nil
+    }
+}

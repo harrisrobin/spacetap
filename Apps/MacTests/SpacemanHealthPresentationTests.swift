@@ -1,5 +1,84 @@
 import Testing
+import SpaceTapCore
 @testable import SpaceTapCompanion
+
+@MainActor
+@Test("a healthy workspace observation covers the interval between iPad heartbeats")
+func healthyRemoteObservationCoversNextHeartbeat() async {
+    let source = TestHealthSource()
+    let clock = TestHealthClock()
+    let health = SpacemanHealthPresentation(source: source, clock: clock)
+    _ = await health.remoteHealthRequested(requestID: 1, observerID: "ipad")
+    await source.waitForWorkspaceProbe(count: 1)
+    await clock.waitForTicker()
+    await source.completeHealthProbe()
+    await waitForHealthStatus("Workspace state current", from: health)
+
+    await clock.advance(by: .milliseconds(1_500))
+    await source.waitForWorkspaceProbe(count: 2)
+    let observation = HealthStatusRecorder(health: health)
+    await source.completeHealthProbe()
+    await observation.waitForNextChange()
+    await clock.advance(to: .seconds(3))
+    let reply = await health.remoteHealthRequested(requestID: 2, observerID: "ipad")
+    #expect(reply.workspace == .observed(remainingMilliseconds: 4_500))
+    // Drift the heartbeat just ahead of the next scheduled check.
+    await clock.advance(to: .milliseconds(4_250))
+    let overlapping = Task { await health.remoteHealthRequested(requestID: 3, observerID: "ipad") }
+    await clock.waitForSleeper(deadline: .milliseconds(5_250))
+    await clock.advance(to: .milliseconds(4_500))
+    await source.waitForWorkspaceProbe(count: 3)
+    await source.completeHealthProbe()
+    #expect(await overlapping.value.workspace == .observed(remainingMilliseconds: 6_250))
+
+    // A held workspace query still gets a bounded Mac response, carrying the
+    // same evidence and the same expiry relative to the request.
+    await clock.advance(to: .milliseconds(7_250))
+    let blocked = Task { await health.remoteHealthRequested(requestID: 4, observerID: "ipad") }
+    await clock.waitForSleeper(deadline: .milliseconds(8_250))
+    await clock.advance(to: .milliseconds(8_250))
+    #expect(await blocked.value.workspace == .observed(remainingMilliseconds: 3_250))
+    health.remoteAccessRevoked(observerID: "ipad")
+}
+
+@MainActor
+@Test("remote demand expires independently and resumes with an immediate probe")
+func remoteDemandLifecycle() async {
+    let source = TestHealthSource()
+    let clock = TestHealthClock()
+    let health = SpacemanHealthPresentation(source: source, clock: clock, pollingInterval: .seconds(100))
+
+    health.surfaceOpened(.menu)
+    await source.waitForWorkspaceProbe(count: 1)
+    await clock.waitForTicker()
+    let firstCompletion = HealthStatusRecorder(health: health)
+    await source.completeHealthProbe()
+    await firstCompletion.waitForNextChange()
+    _ = await health.remoteHealthRequested(requestID: 1, observerID: "ipad-1")
+    _ = await health.remoteHealthRequested(requestID: 2, observerID: "ipad-2")
+    #expect(await source.workspaceProbeCount == 1)
+
+    await clock.advance(by: .seconds(3))
+    _ = await health.remoteHealthRequested(requestID: 3, observerID: "ipad-2")
+    await clock.advance(by: .milliseconds(2_999))
+    _ = await health.remoteHealthRequested(requestID: 4, observerID: "ipad-2")
+    await clock.advance(by: .milliseconds(1))
+    #expect(await source.workspaceProbeCount == 1)
+
+    await clock.advance(by: .milliseconds(5_999))
+    #expect(await source.workspaceProbeCount == 1)
+    await clock.advance(by: .milliseconds(1))
+
+    await clock.tick()
+    await source.waitForWorkspaceProbe(count: 2)
+    let secondCompletion = HealthStatusRecorder(health: health)
+    await source.completeHealthProbe()
+    await secondCompletion.waitForNextChange()
+    health.surfaceClosed(.menu)
+
+    _ = await health.remoteHealthRequested(requestID: 5, observerID: "ipad-1")
+    await source.waitForWorkspaceProbe(count: 3)
+}
 
 @MainActor
 @Test("a workspace reply and automatic mode share one current presentation")

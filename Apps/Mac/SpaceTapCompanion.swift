@@ -1,9 +1,17 @@
 import AppKit
+import CoreImage
+import CoreImage.CIFilterBuiltins
+import SpaceTapCore
 
 @main
 enum SpaceTapCompanion {
     static func main() {
         let app = NSApplication.shared
+        // Hosted tests create isolated listeners and Keychain records of their own.
+        if ProcessInfo.processInfo.environment["SPACETAP_UNIT_TEST_HOST"] == "1" {
+            app.run()
+            return
+        }
         let delegate = CompanionDelegate()
         app.delegate = delegate
         withExtendedLifetime(delegate) { app.run() }
@@ -12,7 +20,10 @@ enum SpaceTapCompanion {
 
 private final class CompanionDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var statusItem: NSStatusItem?
+    private var pairedDeviceItems: [NSMenuItem] = []
     private var healthItem: NSMenuItem?
+    private var pairing: MacPairingService?
+    private var invitationWindow: (alert: NSAlert, encoded: String)?
     private let health = SpacemanHealthPresentation(source: InstalledSpacemanHealthSource())
     private lazy var workspaceMap = WorkspaceMapWindowController(
         source: InstalledSpacemanSnapshotSource(),
@@ -20,11 +31,20 @@ private final class CompanionDelegate: NSObject, NSApplicationDelegate, NSMenuDe
     )
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        do {
+            pairing = try MacPairingService { [health] requestID, observerID in
+                await health.remoteHealthRequested(requestID: requestID, observerID: observerID)
+            } accessRevoked: { [health] observerID in
+                health.remoteAccessRevoked(observerID: observerID)
+            }
+        } catch { pairing = nil }
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         item.button?.image = NSImage(systemSymbolName: "ipad", accessibilityDescription: "Space Tap")
 
         let menu = NSMenu()
-        menu.addItem(withTitle: "No iPad connected", action: nil, keyEquivalent: "")
+        let pair = menu.addItem(withTitle: "Pair an iPad", action: #selector(pairIPad), keyEquivalent: "")
+        pair.target = self
+        menu.addItem(.separator())
         let healthItem = menu.addItem(withTitle: health.status.label, action: nil, keyEquivalent: "")
         self.healthItem = healthItem
         menu.addItem(.separator())
@@ -36,6 +56,9 @@ private final class CompanionDelegate: NSObject, NSApplicationDelegate, NSMenuDe
         menu.delegate = self
         item.menu = menu
         statusItem = item
+        if let pairing {
+            Task { try? await pairing.start() }
+        }
         health.statusDidChange = { [weak self] status in
             self?.healthItem?.title = status.label
             self?.workspaceMap.healthDidChange(status)
@@ -46,11 +69,126 @@ private final class CompanionDelegate: NSObject, NSApplicationDelegate, NSMenuDe
         workspaceMap.show()
     }
 
+    @objc private func pairIPad() {
+        guard let pairing else {
+            let alert = NSAlert()
+            alert.messageText = "Pairing is unavailable"
+            alert.informativeText = "Space Tap could not access its Keychain identity. Unlock your login Keychain and relaunch the companion."
+            alert.runModal()
+            return
+        }
+        Task {
+            do {
+                let started = try await pairing.createInvitation()
+                showInvitation(started.invitation)
+                await refreshPairedDevices(in: statusItem?.menu)
+            } catch {
+                let alert = NSAlert()
+                alert.messageText = "Couldn’t create a pairing invitation"
+                alert.informativeText = "Check that this Mac is connected to Wi-Fi and try again."
+                alert.runModal()
+            }
+        }
+    }
+
+    private func showInvitation(_ invitation: PairingInvitation) {
+        guard let encoded = try? invitation.encoded() else { return }
+        let alert = NSAlert()
+        alert.messageText = "Pair an iPad"
+        alert.informativeText = "On the iPad, choose Pair with Mac, then scan this code or paste the invitation. Both expire in 5 minutes."
+        alert.accessoryView = invitationQRCode(encoded)
+        let copy = alert.addButton(withTitle: "Copy Invitation")
+        let replace = alert.addButton(withTitle: "Create New Invitation")
+        let cancel = alert.addButton(withTitle: "Cancel")
+        alert.layout()
+        copy.target = self
+        copy.action = #selector(copyInvitation)
+        replace.target = self
+        replace.action = #selector(replaceInvitation)
+        cancel.target = self
+        cancel.action = #selector(dismissInvitation)
+        cancel.keyEquivalent = "\u{1b}"
+
+        // Scanning happens while this window is open. Leave the main run loop
+        // available to answer the new iPad's authenticated health requests.
+        dismissInvitation()
+        invitationWindow = (alert, encoded)
+        alert.window.center()
+        alert.window.makeKeyAndOrderFront(nil)
+    }
+
+    @objc private func dismissInvitation() {
+        invitationWindow?.alert.window.orderOut(nil)
+        invitationWindow = nil
+    }
+
+    @objc private func copyInvitation() {
+        guard let encoded = invitationWindow?.encoded else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(encoded, forType: .string)
+        dismissInvitation()
+    }
+
+    @objc private func replaceInvitation() {
+        dismissInvitation()
+        pairIPad()
+    }
+
+    private func invitationQRCode(_ encoded: String) -> NSView? {
+        let filter = CIFilter.qrCodeGenerator()
+        filter.message = Data(encoded.utf8)
+        filter.correctionLevel = "M"
+        guard let output = filter.outputImage else { return nil }
+        let scaled = output.transformed(by: .init(scaleX: 7, y: 7))
+        let context = CIContext(options: [.useSoftwareRenderer: false])
+        guard let image = context.createCGImage(scaled, from: scaled.extent) else { return nil }
+        let imageView = NSImageView(frame: NSRect(x: 0, y: 0, width: 224, height: 224))
+        imageView.image = NSImage(cgImage: image, size: imageView.frame.size)
+        imageView.imageScaling = .scaleProportionallyUpOrDown
+        imageView.setAccessibilityLabel("Pairing invitation QR code")
+        return imageView
+    }
+
     func menuWillOpen(_ menu: NSMenu) {
         health.surfaceOpened(.menu)
+        Task { await refreshPairedDevices(in: menu) }
     }
 
     func menuDidClose(_ menu: NSMenu) {
         health.surfaceClosed(.menu)
+    }
+
+
+    private func refreshPairedDevices(in menu: NSMenu?) async {
+        guard let menu, let pairing else { return }
+        let devices = await pairing.pairedDevices()
+        pairedDeviceItems.forEach(menu.removeItem)
+        let insertionIndex = min(2, menu.items.count)
+        let items = devices.isEmpty
+            ? [NSMenuItem(title: "No paired iPads", action: nil, keyEquivalent: "")]
+            : devices.map { device in
+                let sameName = devices.filter { $0.name == device.name }.count > 1
+                let title = sameName ? "\(device.name) · \(device.id.prefix(8))" : device.name
+                let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+                let submenu = NSMenu()
+                let revoke = submenu.addItem(
+                    withTitle: "Revoke Access", action: #selector(revokePairedIPad(_:)), keyEquivalent: ""
+                )
+                revoke.target = self
+                revoke.representedObject = device.id
+                item.submenu = submenu
+                return item
+            }
+        for (offset, item) in items.enumerated() { menu.insertItem(item, at: insertionIndex + offset) }
+        pairedDeviceItems = items
+    }
+
+    @objc private func revokePairedIPad(_ sender: NSMenuItem) {
+        guard let deviceID = sender.representedObject as? String, let pairing else { return }
+        let menu = statusItem?.menu
+        Task {
+            try? await pairing.revoke(deviceID: deviceID)
+            await refreshPairedDevices(in: menu)
+        }
     }
 }

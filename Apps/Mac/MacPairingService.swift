@@ -1,0 +1,160 @@
+import Foundation
+import SpaceTapCore
+import Darwin
+import SystemConfiguration
+
+actor MacPairingService {
+    typealias HealthProvider = @MainActor @Sendable (UInt64, String) async -> RemoteHealthReply
+    struct Started: Sendable {
+        let invitation: PairingInvitation
+        let pairedDevices: [PairingDevice]
+    }
+
+    private let identity: MacTLSIdentity
+    private let authority: PairingAuthority
+    private let macName: String
+    private var listener: PairingTLSListener?
+    private var starting: Task<UInt16, Error>?
+    private var port: UInt16?
+    private let stablePort: UInt16 = 58_431
+    private let healthProvider: HealthProvider
+    private let accessRevoked: @MainActor @Sendable (String) -> Void
+
+    init(
+        healthProvider: @escaping HealthProvider,
+        accessRevoked: @escaping @MainActor @Sendable (String) -> Void
+    ) throws {
+        identity = try MacTLSIdentityStore().loadOrCreate()
+        let persistence = KeychainPairingAuthorityPersistence(
+            keychain: .init(service: "org.spacetap.companion.pairings", useDataProtectionKeychain: false)
+        )
+        authority = PairingAuthority(state: try persistence.load(), persistence: persistence)
+        macName = Host.current().localizedName ?? "Mac"
+        self.healthProvider = healthProvider
+        self.accessRevoked = accessRevoked
+    }
+
+    func createInvitation() async throws -> Started {
+        let port = try await ensureListening()
+        guard let host = Self.localIPv4Address() else { throw PairingTransportError.connectionFailed }
+        let invitation = await authority.createInvitation(host: host, port: port, fingerprint: identity.fingerprint)
+        return .init(invitation: invitation, pairedDevices: await authority.pairedDevices())
+    }
+
+    func pairedDevices() async -> [PairingDevice] { await authority.pairedDevices() }
+
+    func revoke(deviceID: String) async throws {
+        try await authority.revoke(deviceID: deviceID)
+        listener?.cancelConnections(for: deviceID)
+        await accessRevoked(deviceID)
+    }
+
+    func start() async throws { _ = try await ensureListening() }
+
+    private func ensureListening() async throws -> UInt16 {
+        if let port { return port }
+        if let starting { return try await starting.value }
+        let starting = Task { try await self.startListener() }
+        self.starting = starting
+        defer { self.starting = nil }
+        return try await starting.value
+    }
+
+    private func startListener() async throws -> UInt16 {
+        let authority = authority
+        let identity = identity
+        let macName = macName
+        let healthProvider = healthProvider
+        let listener = try PairingTLSListener(
+            identity: identity.identity,
+            port: stablePort,
+            advertisedServiceName: macName
+        ) { request in
+            switch request {
+            case let .redeem(device, invitationSecret, recoveryCredential):
+                guard Self.valid(device: device, secret: invitationSecret) else { return .rejected(.invalidRequest) }
+                do {
+                    let credential = try await authority.redeem(
+                        invitationSecret: invitationSecret,
+                        device: device,
+                        recoveryCredential: recoveryCredential
+                    )
+                    return .paired(macID: identity.macID, macName: macName, credential: credential)
+                } catch let error as PairingError {
+                    return .rejected(Self.rejection(for: error))
+                } catch {
+                    return .rejected(.invalidRequest)
+                }
+            case let .authenticate(deviceID, credential):
+                guard deviceID.utf8.count <= 128, credential.value.utf8.count <= 128 else {
+                    return .rejected(.invalidRequest)
+                }
+                return await authority.authenticate(deviceID: deviceID, credential: credential)
+                    ? .authenticated(macID: identity.macID, macName: macName)
+                    : .rejected(.credentialRejected)
+            case let .health(deviceID, credential, requestID):
+                guard deviceID.utf8.count <= 128, credential.value.utf8.count <= 128 else {
+                    return .rejected(.invalidRequest)
+                }
+                guard await authority.authenticate(deviceID: deviceID, credential: credential) else {
+                    return .rejected(.credentialRejected)
+                }
+                let reply = await healthProvider(requestID, deviceID)
+                guard await authority.authenticate(deviceID: deviceID, credential: credential) else {
+                    return .rejected(.credentialRejected)
+                }
+                return .health(macID: identity.macID, macName: macName, reply: reply)
+            }
+        }
+        let startedPort = try await listener.start()
+        self.listener = listener
+        port = startedPort
+        return startedPort
+    }
+
+    private static func localIPv4Address() -> String? {
+        let interfaces = SCNetworkInterfaceCopyAll() as? [SCNetworkInterface] ?? []
+        let preferred = interfaces.compactMap { interface -> (name: String, wifi: Bool)? in
+            guard let name = SCNetworkInterfaceGetBSDName(interface) as String?,
+                  let type = SCNetworkInterfaceGetInterfaceType(interface) else { return nil }
+            let wifi = CFEqual(type, kSCNetworkInterfaceTypeIEEE80211)
+            guard wifi || CFEqual(type, kSCNetworkInterfaceTypeEthernet) else { return nil }
+            return (name, wifi)
+        }
+        var addresses: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&addresses) == 0 else { return nil }
+        defer { freeifaddrs(addresses) }
+        var hosts: [String: String] = [:]
+        var cursor = addresses
+        while let interface = cursor?.pointee {
+            defer { cursor = interface.ifa_next }
+            let active = UInt32(IFF_UP | IFF_RUNNING)
+            guard let address = interface.ifa_addr, address.pointee.sa_family == UInt8(AF_INET),
+                  interface.ifa_flags & active == active, interface.ifa_flags & UInt32(IFF_LOOPBACK) == 0
+            else { continue }
+            var host = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+            guard getnameinfo(address, socklen_t(address.pointee.sa_len), &host, socklen_t(host.count),
+                              nil, 0, NI_NUMERICHOST) == 0 else { continue }
+            let bytes = host.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }
+            hosts[String(cString: interface.ifa_name)] = String(decoding: bytes, as: UTF8.self)
+        }
+        // Prefer the Wi-Fi LAN when a dock, VPN or virtual bridge is also active.
+        return preferred.first(where: { $0.wifi && hosts[$0.name] != nil }).flatMap { hosts[$0.name] }
+            ?? preferred.compactMap { hosts[$0.name] }.first
+    }
+
+    private static func valid(device: PairingDevice, secret: String) -> Bool {
+        !device.id.isEmpty && device.id.utf8.count <= 128 &&
+            !device.name.isEmpty && device.name.utf8.count <= 256 &&
+            !secret.isEmpty && secret.utf8.count <= 128
+    }
+
+    private static func rejection(for error: PairingError) -> PairingWireRejection {
+        switch error {
+        case .invalidInvitation: .invalidRequest
+        case .invitationExpired: .invitationExpired
+        case .invitationReplaced: .invitationReplaced
+        case .invitationSpent: .invitationSpent
+        }
+    }
+}

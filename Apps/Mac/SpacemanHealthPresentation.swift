@@ -1,4 +1,5 @@
 import Foundation
+import SpaceTapCore
 
 nonisolated protocol SpacemanHealthSource: Sendable {
     func queryWorkspaceState() async throws
@@ -8,7 +9,7 @@ nonisolated protocol SpacemanHealthSource: Sendable {
 nonisolated protocol SpacemanHealthClock: Sendable {
     func now() async -> Duration
     func sleep(until deadline: Duration) async throws
-    func ticks(every interval: Duration) async -> AsyncStream<Void>
+    func ticks(every interval: Duration, firstAfter delay: Duration) async -> AsyncStream<Void>
 }
 
 nonisolated struct ContinuousSpacemanHealthClock: SpacemanHealthClock {
@@ -22,17 +23,21 @@ nonisolated struct ContinuousSpacemanHealthClock: SpacemanHealthClock {
         try await ContinuousClock().sleep(until: origin.advanced(by: deadline))
     }
 
-    func ticks(every interval: Duration) async -> AsyncStream<Void> {
+    func ticks(every interval: Duration, firstAfter delay: Duration) async -> AsyncStream<Void> {
         AsyncStream { continuation in
             let task = Task { @concurrent in
+                let clock = ContinuousClock()
+                var deadline = clock.now.advanced(by: delay)
                 while !Task.isCancelled {
                     do {
-                        try await Task.sleep(for: interval)
+                        try await clock.sleep(until: deadline)
                     } catch {
                         break
                     }
                     guard !Task.isCancelled else { break }
                     continuation.yield()
+                    deadline = deadline.advanced(by: interval)
+                    if deadline <= clock.now { deadline = clock.now.advanced(by: interval) }
                 }
                 continuation.finish()
             }
@@ -49,6 +54,7 @@ nonisolated struct SpacemanTilingModeReport: Equatable, Sendable {
 enum SpacemanHealthSurface: Hashable, Sendable {
     case menu
     case workspaceMap
+    case remote(String)
 }
 
 nonisolated enum SpacemanHealthStatus: Equatable, Sendable {
@@ -89,6 +95,7 @@ final class SpacemanHealthPresentation {
     private var workspaceEvidenceExpired = false
     private var explicitMode: String?
     private var automaticTilingObserved = false
+    private var modeReceivedAt: Duration?
     private var modeReportGeneration = 0
     private var openSurfaces: Set<SpacemanHealthSurface> = []
     private var pollingTask: Task<Void, Never>?
@@ -98,6 +105,9 @@ final class SpacemanHealthPresentation {
     private var workspaceDeadlineTask: Task<Void, Never>?
     private var workspaceDeadlineGeneration = 0
     private var modeExpiryTask: Task<Void, Never>?
+    private var remoteExpiryTasks: [String: Task<Void, Never>] = [:]
+    private var workspaceReplyWaiters: [UUID: AsyncStream<Void>.Continuation] = [:]
+    private let sessionID = UUID()
 
     private(set) var status: SpacemanHealthStatus = .checking {
         didSet { statusDidChange?(status) }
@@ -122,6 +132,7 @@ final class SpacemanHealthPresentation {
         pollingTask?.cancel()
         workspaceDeadlineTask?.cancel()
         modeExpiryTask?.cancel()
+        remoteExpiryTasks.values.forEach { $0.cancel() }
     }
 
     func surfaceOpened(_ surface: SpacemanHealthSurface) {
@@ -144,11 +155,106 @@ final class SpacemanHealthPresentation {
         }
     }
 
-    private func startPolling() {
+    func remoteHealthRequested(requestID: UInt64, observerID: String) async -> RemoteHealthReply {
+        let now = await clock.now()
+        renewRemoteDemand(observerID, at: now)
+        if let observedAt = workspaceObservedAt {
+            let age = now - observedAt
+            if age >= pollingInterval - .milliseconds(500), age < workspaceFreshness {
+                await waitForUpcomingObservation(until: now + .seconds(1))
+            }
+        }
+        // The iPad anchors these durations at request send. Keep that reference
+        // even when a scheduled observation completes during this exchange.
+        return remoteReply(requestID: requestID, at: now)
+    }
+
+    private func waitForUpcomingObservation(until deadline: Duration) async {
+        // Independent polling clocks can drift into phase. Include the next scheduled
+        // result when it is imminent, but keep answering if Spaceman is blocked.
+        let id = UUID()
+        let (events, completion) = AsyncStream<Void>.makeStream()
+        workspaceReplyWaiters[id] = completion
+        let timeout = Task { [clock] in
+            try? await clock.sleep(until: deadline)
+            completion.finish()
+        }
+        defer {
+            timeout.cancel()
+            workspaceReplyWaiters[id] = nil
+        }
+        for await _ in events {}
+    }
+
+    func remoteAccessRevoked(observerID: String) {
+        remoteExpiryTasks.removeValue(forKey: observerID)?.cancel()
+        surfaceClosed(.remote(observerID))
+    }
+
+    private func renewRemoteDemand(_ observerID: String, at now: Duration) {
+        let surface = SpacemanHealthSurface.remote(observerID)
+        if !openSurfaces.contains(surface) {
+            let shouldStartPolling = openSurfaces.isEmpty
+            let firstRemote = remoteExpiryTasks.isEmpty
+            openSurfaces.insert(surface)
+            if shouldStartPolling { probe() }
+            if firstRemote {
+                // Sample between iPad heartbeats so a healthy reply carries enough
+                // workspace evidence to last through the next request.
+                startPolling(firstAfter: pollingInterval / 2)
+            }
+        }
+        remoteExpiryTasks[observerID]?.cancel()
+        remoteExpiryTasks[observerID] = Task { [weak self, clock] in
+            do { try await clock.sleep(until: now + .seconds(6)) }
+            catch { return }
+            guard !Task.isCancelled else { return }
+            self?.remoteDemandExpired(observerID)
+        }
+    }
+
+    private func remoteDemandExpired(_ observerID: String) {
+        remoteExpiryTasks[observerID] = nil
+        surfaceClosed(.remote(observerID))
+    }
+
+    private func remoteReply(requestID: UInt64, at now: Duration) -> RemoteHealthReply {
+        let workspace: RemoteHealthReply.WorkspaceEvidence
+        if let observedAt = workspaceObservedAt {
+            workspace = .observed(remainingMilliseconds: milliseconds(until: observedAt + workspaceFreshness, from: now))
+        } else if initialWorkspaceProbeFailed || workspaceEvidenceExpired {
+            workspace = .unavailable
+        } else {
+            workspace = .checking
+        }
+
+        let mode: RemoteHealthReply.ModeEvidence
+        if let modeReceivedAt {
+            let remaining = milliseconds(until: modeReceivedAt + modeFreshnessBudget, from: now)
+            if let explicitMode, remaining > 0 {
+                mode = .report(name: explicitMode, remainingMilliseconds: remaining)
+            } else if automaticTilingObserved, remaining > 0 {
+                mode = .automatic(remainingMilliseconds: remaining)
+            } else {
+                mode = .unknown
+            }
+        } else {
+            mode = .unknown
+        }
+        return .init(requestID: requestID, sessionID: sessionID, workspace: workspace, mode: mode)
+    }
+
+    private func milliseconds(until deadline: Duration, from now: Duration) -> Int64 {
+        let components = max(.zero, deadline - now).components
+        return components.seconds * 1_000 + components.attoseconds / 1_000_000_000_000_000
+    }
+
+    private func startPolling(firstAfter delay: Duration? = nil) {
+        pollingTask?.cancel()
         let clock = clock
         let interval = pollingInterval
         pollingTask = Task { [weak self] in
-            let ticks = await clock.ticks(every: interval)
+            let ticks = await clock.ticks(every: interval, firstAfter: delay ?? interval)
             for await _ in ticks {
                 guard !Task.isCancelled else { return }
                 self?.probe()
@@ -194,6 +300,7 @@ final class SpacemanHealthPresentation {
     private func workspaceProbeFinished(generation: Int) {
         guard visibilityGeneration == generation else { return }
         workspaceProbeTask = nil
+        for waiter in workspaceReplyWaiters.values { waiter.finish() }
     }
 
     private func modeProbeFinished(generation: Int) {
@@ -254,6 +361,7 @@ final class SpacemanHealthPresentation {
             nil
         }
         automaticTilingObserved = report.name == "automatic"
+        modeReceivedAt = receivedAt
         publishStatus()
 
         modeExpiryTask?.cancel()
@@ -272,6 +380,7 @@ final class SpacemanHealthPresentation {
     private func expireModeReport() {
         explicitMode = nil
         automaticTilingObserved = false
+        modeReceivedAt = nil
         publishStatus()
     }
 

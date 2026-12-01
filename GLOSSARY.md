@@ -15,3 +15,7 @@ A tile whose position is known but whose current window Spaceman cannot identify
 **Workspace state stale**
 
 The companion’s last successful observation of Spaceman’s workspace state is too old to rely on. Spaceman can still answer a question about its tiling mode while workspace state is stale.
+
+**Pairing invitation**
+
+A short-lived invitation from a particular Mac that one iPad can redeem once to establish a pairing. The iPad can then reconnect to that Mac without a new invitation.

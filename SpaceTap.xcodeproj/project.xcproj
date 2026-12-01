@@ -18,6 +18,7 @@
   ],
   "files": [
     { "kind": "folder", "path": "Apps/iPad", "target-membership": [ "SpaceTap" ] },
+    { "kind": "folder", "path": "Apps/iPadTests", "target-membership": [ "SpaceTapTests" ] },
     { "kind": "folder", "path": "Apps/Mac", "target-membership": [ "SpaceTapCompanion" ] },
     { "kind": "folder", "path": "Apps/MacTests", "target-membership": [ "SpaceTapCompanionTests" ] },
     {
@@ -31,6 +32,7 @@
       "name": "Products",
       "children": [
         { "path": "<PRODUCTS>/SpaceTap.app", "id": "DBBCDFDA930CC278BCF6CE19", "index": false },
+        { "path": "<PRODUCTS>/SpaceTapTests.xctest", "id": "A83F34DE0791A25E29F4DB10", "type": "wrapper.cfbundle", "index": false },
         { "path": "<PRODUCTS>/SpaceTapCompanion.app", "id": "C034CE7C01F20B25FF6DF252", "type": "wrapper.application", "index": false },
         { "path": "<PRODUCTS>/SpaceTapCompanionTests.xctest", "id": "381EC31398D148C58D2740B1", "type": "wrapper.cfbundle", "index": false },
       ],
@@ -70,6 +72,30 @@
         "TARGETED_DEVICE_FAMILY": "2",
       },
     }, {
+      "name": "SpaceTapTests",
+      "id": "43CE7B9C9D72511D3B7A8021",
+      "product": "Products/SpaceTapTests.xctest",
+      "product-type": "bundle.unit-test",
+      "build-phases": [
+        "compile-sources",
+        "resources",
+        "frameworks",
+      ],
+      "dependencies": [ "SpaceTap" ],
+      "package-product-members": [
+        {
+          "product-name": "SpaceTapCore",
+          "build-phase": { "build-phase": "frameworks" },
+        },
+      ],
+      "build-settings": {
+        "BUNDLE_LOADER": "$(TEST_HOST)",
+        "GENERATE_INFOPLIST_FILE": "YES",
+        "PRODUCT_BUNDLE_IDENTIFIER": "org.spacetap.panel-tests",
+        "SDKROOT": "iphoneos",
+        "TEST_HOST": "$(BUILT_PRODUCTS_DIR)/SpaceTap.app/SpaceTap",
+      },
+    }, {
       "name": "SpaceTapCompanion",
       "id": "7B693AE038532A2368C330C3",
       "product": "Products/SpaceTapCompanion.app",
@@ -89,8 +115,8 @@
         "ASSETCATALOG_COMPILER_APPICON_NAME": "AppIcon",
         "COMBINE_HIDPI_IMAGES": "YES",
         "ENABLE_HARDENED_RUNTIME": "YES",
-        "INFOPLIST_KEY_CFBundleDisplayName": "Space Tap Companion",
-        "INFOPLIST_KEY_LSUIElement": "YES",
+        "GENERATE_INFOPLIST_FILE": "NO",
+        "INFOPLIST_FILE": "Config/Mac-Info.plist",
         "LD_RUNPATH_SEARCH_PATHS": [
           "$(inherited)",
           "@executable_path/../Frameworks",

@@ -21,6 +21,20 @@
                ReferencedContainer = "container:SpaceTap.xcodeproj">
             </BuildableReference>
          </BuildActionEntry>
+         <BuildActionEntry
+            buildForTesting = "YES"
+            buildForRunning = "NO"
+            buildForProfiling = "NO"
+            buildForArchiving = "NO"
+            buildForAnalyzing = "YES">
+            <BuildableReference
+               BuildableIdentifier = "primary"
+               BlueprintIdentifier = "43CE7B9C9D72511D3B7A8021"
+               BuildableName = "SpaceTapTests.xctest"
+               BlueprintName = "SpaceTapTests"
+               ReferencedContainer = "container:SpaceTap.xcodeproj">
+            </BuildableReference>
+         </BuildActionEntry>
       </BuildActionEntries>
    </BuildAction>
    <TestAction
@@ -39,6 +53,15 @@
          </BuildableReference>
       </MacroExpansion>
       <Testables>
+         <TestableReference skipped = "NO">
+            <BuildableReference
+               BuildableIdentifier = "primary"
+               BlueprintIdentifier = "43CE7B9C9D72511D3B7A8021"
+               BuildableName = "SpaceTapTests.xctest"
+               BlueprintName = "SpaceTapTests"
+               ReferencedContainer = "container:SpaceTap.xcodeproj">
+            </BuildableReference>
+         </TestableReference>
          <TestableReference skipped = "NO">
             <BuildableReference
                BuildableIdentifier = "primary"
