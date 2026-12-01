@@ -119,11 +119,21 @@ final class WorkspaceViewController: UIViewController {
         remoteHealth = RemoteHealthController(pairing: pairing) { [weak self] label in
             self?.statusLabel.text = label
         } credentialWasRejected: { [weak self] in
-            self?.showPairingError("Pair with Mac")
+            self?.pairingWasRevoked()
         } identityChanged: { [weak self] in
             self?.showPairingError("This Mac’s identity changed. Pair again with a new invitation.")
         }
         if panelIsActive { remoteHealth?.start() }
+    }
+
+    private func pairingWasRevoked() {
+        let persistence = KeychainPairingRecoveryPersistence(
+            keychain: .init(service: "org.spacetap.panel.pairing")
+        )
+        try? persistence.removePending()
+        try? persistence.removePairing()
+        remoteHealth = nil
+        showPairingError("Pair with Mac")
     }
 
     private func showPairingError(_ message: String) {

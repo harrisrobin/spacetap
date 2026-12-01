@@ -31,6 +31,8 @@ private final class CompanionDelegate: NSObject, NSApplicationDelegate, NSMenuDe
         do {
             pairing = try MacPairingService { [health] requestID, observerID in
                 await health.remoteHealthRequested(requestID: requestID, observerID: observerID)
+            } accessRevoked: { [health] observerID in
+                health.remoteAccessRevoked(observerID: observerID)
             }
         } catch { pairing = nil }
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
@@ -122,8 +124,27 @@ private final class CompanionDelegate: NSObject, NSApplicationDelegate, NSMenuDe
         let insertionIndex = min(2, menu.items.count)
         let items = devices.isEmpty
             ? [NSMenuItem(title: "No paired iPads", action: nil, keyEquivalent: "")]
-            : devices.map { NSMenuItem(title: $0.name, action: nil, keyEquivalent: "") }
+            : devices.map { device in
+                let item = NSMenuItem(title: device.name, action: nil, keyEquivalent: "")
+                let submenu = NSMenu()
+                let revoke = submenu.addItem(
+                    withTitle: "Revoke Access", action: #selector(revokePairedIPad(_:)), keyEquivalent: ""
+                )
+                revoke.target = self
+                revoke.representedObject = device.id
+                item.submenu = submenu
+                return item
+            }
         for (offset, item) in items.enumerated() { menu.insertItem(item, at: insertionIndex + offset) }
         pairedDeviceItems = items
+    }
+
+    @objc private func revokePairedIPad(_ sender: NSMenuItem) {
+        guard let deviceID = sender.representedObject as? String, let pairing else { return }
+        let menu = statusItem?.menu
+        Task {
+            try? await pairing.revoke(deviceID: deviceID)
+            await refreshPairedDevices(in: menu)
+        }
     }
 }

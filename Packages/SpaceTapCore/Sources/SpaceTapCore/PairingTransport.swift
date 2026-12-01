@@ -59,6 +59,7 @@ public final class PairingTLSListener: @unchecked Sendable {
     private let listener: NWListener
     private let queue = DispatchQueue(label: "org.spacetap.pairing-listener")
     private let handler: Handler
+    private let activeConnections = ActivePairingConnections()
 
     public init(
         identity: SecIdentity,
@@ -94,8 +95,14 @@ public final class PairingTLSListener: @unchecked Sendable {
             listener.newConnectionHandler = { [handler] connection in
                 connection.start(queue: self.queue)
                 Task {
+                    var deviceID: String?
                     do {
                         let request: PairingWireRequest = try await Self.receiveMessage(from: connection)
+                        deviceID = request.authenticatedDeviceID
+                        if let deviceID { self.activeConnections.insert(connection, for: deviceID) }
+                        defer {
+                            if let deviceID { self.activeConnections.remove(connection, for: deviceID) }
+                        }
                         let response = await handler(request)
                         try await Self.sendMessage(response, over: connection)
                     } catch {
@@ -109,6 +116,10 @@ public final class PairingTLSListener: @unchecked Sendable {
     }
 
     public func cancel() { listener.cancel() }
+
+    public func cancelConnections(for deviceID: String) {
+        activeConnections.cancel(for: deviceID)
+    }
 
     fileprivate static func sendMessage<T: Encodable>(_ value: T, over connection: NWConnection) async throws {
         let payload = try JSONEncoder().encode(value)
@@ -146,6 +157,38 @@ public final class PairingTLSListener: @unchecked Sendable {
             result.append(chunk)
         }
         return result
+    }
+}
+
+private extension PairingWireRequest {
+    var authenticatedDeviceID: String? {
+        switch self {
+        case .redeem: nil
+        case let .authenticate(deviceID, _), let .health(deviceID, _, _): deviceID
+        }
+    }
+}
+
+private final class ActivePairingConnections: @unchecked Sendable {
+    private let lock = NSLock()
+    private var connections: [String: [ObjectIdentifier: NWConnection]] = [:]
+
+    func insert(_ connection: NWConnection, for deviceID: String) {
+        lock.withLock { connections[deviceID, default: [:]][ObjectIdentifier(connection)] = connection }
+    }
+
+    func remove(_ connection: NWConnection, for deviceID: String) {
+        lock.withLock {
+            connections[deviceID]?[ObjectIdentifier(connection)] = nil
+            if connections[deviceID]?.isEmpty == true { connections[deviceID] = nil }
+        }
+    }
+
+    func cancel(for deviceID: String) {
+        let removed = lock.withLock {
+            connections.removeValue(forKey: deviceID).map { Array($0.values) } ?? []
+        }
+        removed.forEach { $0.cancel() }
     }
 }
 

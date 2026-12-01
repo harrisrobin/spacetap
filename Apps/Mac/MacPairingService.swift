@@ -16,8 +16,12 @@ actor MacPairingService {
     private var port: UInt16?
     private let stablePort: UInt16 = 58_431
     private let healthProvider: HealthProvider
+    private let accessRevoked: @MainActor @Sendable (String) -> Void
 
-    init(healthProvider: @escaping HealthProvider) throws {
+    init(
+        healthProvider: @escaping HealthProvider,
+        accessRevoked: @escaping @MainActor @Sendable (String) -> Void
+    ) throws {
         identity = try MacTLSIdentityStore().loadOrCreate()
         let persistence = KeychainPairingAuthorityPersistence(
             keychain: .init(service: "org.spacetap.companion.pairings", useDataProtectionKeychain: false)
@@ -25,6 +29,7 @@ actor MacPairingService {
         authority = PairingAuthority(state: try persistence.load(), persistence: persistence)
         macName = Host.current().localizedName ?? "Mac"
         self.healthProvider = healthProvider
+        self.accessRevoked = accessRevoked
     }
 
     func createInvitation() async throws -> Started {
@@ -35,6 +40,12 @@ actor MacPairingService {
     }
 
     func pairedDevices() async -> [PairingDevice] { await authority.pairedDevices() }
+
+    func revoke(deviceID: String) async throws {
+        try await authority.revoke(deviceID: deviceID)
+        listener?.cancelConnections(for: deviceID)
+        await accessRevoked(deviceID)
+    }
 
     func start() async throws { _ = try await ensureListening() }
 
@@ -79,6 +90,9 @@ actor MacPairingService {
                     return .rejected(.credentialRejected)
                 }
                 let reply = await healthProvider(requestID, deviceID)
+                guard await authority.authenticate(deviceID: deviceID, credential: credential) else {
+                    return .rejected(.credentialRejected)
+                }
                 return .health(macID: identity.macID, macName: macName, reply: reply)
             }
         }

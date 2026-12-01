@@ -100,3 +100,53 @@ func healthTLSRoundTrip() async throws {
     #expect(reply.requestID == 7)
     #expect(reply.sessionID == sessionID)
 }
+
+@MainActor
+@Test("revoking an iPad cuts off an authenticated reply already in flight")
+func revocationCancelsInFlightReply() async throws {
+    let service = "org.spacetap.tests.revoke-identity.\(UUID().uuidString)"
+    defer { try? KeychainDataStore(service: service, useDataProtectionKeychain: false).removeAll() }
+    let identity = try MacTLSIdentityStore(service: service, useDataProtectionKeychain: false).loadOrCreate()
+    let gate = BlockingHealthReply()
+    let listener = try PairingTLSListener(identity: identity.identity) { request in
+        guard case .health = request else { return .rejected(.invalidRequest) }
+        return await gate.waitForRelease()
+    }
+    let port = try await listener.start()
+    defer { listener.cancel() }
+    let request = Task {
+        try await PairingTLSClient().request(
+            .health(deviceID: "ipad-1", credential: .init(value: "credential"), requestID: 1),
+            host: "127.0.0.1", port: port, pinnedFingerprint: identity.fingerprint
+        )
+    }
+    await gate.waitUntilStarted()
+
+    listener.cancelConnections(for: "ipad-1")
+    await gate.release()
+
+    await #expect(throws: PairingTransportError.connectionFailed) { try await request.value }
+}
+
+private actor BlockingHealthReply {
+    private var started = false
+    private var startWaiters: [CheckedContinuation<Void, Never>] = []
+    private var releaseContinuation: CheckedContinuation<PairingWireResponse, Never>?
+
+    func waitForRelease() async -> PairingWireResponse {
+        started = true
+        startWaiters.forEach { $0.resume() }
+        startWaiters.removeAll()
+        return await withCheckedContinuation { releaseContinuation = $0 }
+    }
+
+    func waitUntilStarted() async {
+        if started { return }
+        await withCheckedContinuation { startWaiters.append($0) }
+    }
+
+    func release() {
+        releaseContinuation?.resume(returning: .rejected(.credentialRejected))
+        releaseContinuation = nil
+    }
+}

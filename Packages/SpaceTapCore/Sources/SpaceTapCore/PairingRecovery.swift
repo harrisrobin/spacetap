@@ -54,7 +54,7 @@ public actor SavedPairingConnectionCoordinator {
             case .rejected(.credentialRejected):
                 try clearRevokedPairing()
                 return .pairAgain
-            case .rejected, .paired:
+            case .rejected, .paired, .health:
                 return .retry
             }
         } catch PairingTransportError.invalidPeerIdentity {

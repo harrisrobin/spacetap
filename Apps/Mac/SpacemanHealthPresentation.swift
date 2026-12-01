@@ -156,6 +156,11 @@ final class SpacemanHealthPresentation {
         return remoteReply(requestID: requestID, at: now)
     }
 
+    func remoteAccessRevoked(observerID: String) {
+        remoteExpiryTasks.removeValue(forKey: observerID)?.cancel()
+        surfaceClosed(.remote(observerID))
+    }
+
     private func renewRemoteDemand(_ observerID: String, at now: Duration) {
         let surface = SpacemanHealthSurface.remote(observerID)
         if !openSurfaces.contains(surface) {
