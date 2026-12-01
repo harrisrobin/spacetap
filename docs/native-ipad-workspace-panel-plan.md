@@ -75,6 +75,26 @@ If the first capture fails, show **Workspace map unavailable** with **Retry**. I
 
 On the Mac, open the map, switch workspaces using the keyboard, then click **Refresh**. Verify that the on-screen marker moves to the newly visible workspace and that keyboard focus stays with the same window.
 
+## Spaceman health in the Mac menu
+
+The next slice exposes Spaceman health in the Mac menu. Stall the workspace state query and verify that the companion still answers a local health check and reports when the last successful observation went stale. Pause Spaceman separately and verify that the menu identifies the pause. The following slice takes the health check across a paired iPad connection over Wi-Fi.
+
+Measure workspace freshness from the last successful workspace query. With the provisional 6-second budget, show **Workspace state stale** once that observation is 6 seconds old, even if Spaceman has just reported that tiling is on. A fresh, explicit pause report takes precedence immediately and shows **Spaceman paused**.
+
+Check health immediately when the Mac menu or workspace map opens. Repeat every 3 seconds while either is open and stop polling when both are closed. Health checks update the health status. The displayed map and its capture time stay fixed between explicit captures.
+
+Show the same live Spaceman health in the menu and in the open workspace map. Give the map header separate lines for the capture time and live health, for example **Captured 10:42:08** and **Spaceman paused**. When health recovers, update only the health line.
+
+On a fresh launch, show **Checking Spaceman…** during the first check. If the workspace query fails before any successful observation, show **Workspace state unavailable** immediately. If the query hangs, show the same message 6 seconds after the first check began, even if a retry is in flight. A fresh, explicit pause report still takes precedence.
+
+Each explicit pause report renews **Spaceman paused** for 6 seconds from receipt. If Spaceman goes silent, the pause report expires at that deadline. Once the workspace observation has also aged out, show **Workspace state stale** if a workspace check previously succeeded, or **Workspace state unavailable** if none has succeeded.
+
+With a fresh workspace observation, show **Workspace state current · tiling mode unknown** if the companion lacks a fresh tiling mode report. When Spaceman also confirms automatic tiling, show **Workspace state current**. Reserve **Ready** for the paired iPad connection.
+
+When Spaceman reports **restoring**, **restarting**, **updating**, **quitting**, or **terminating**, show the transition by name immediately, for example **Spaceman restarting**, even while the workspace observation is fresh. A newer mode report supersedes it immediately. With no newer report, the transition expires 6 seconds after receipt and the menu falls back to the available workspace evidence.
+
+**Mac acceptance test.** With the map open and automatic tiling confirmed, complete one successful workspace check. Hold the next workspace query open, then open the Mac menu while the query is still blocked. Both surfaces must remain responsive and show **Workspace state stale** 6 seconds after the last successful workspace check. Allow a fresh check to succeed and verify that both surfaces recover. Throughout the test, the captured map, its timestamp, the frontmost app, and the keyboard-focused window stay the same. The paired iPad slice verifies the same behavior over Wi-Fi.
+
 ## Build order and proof
 
 1. **Mac adapter and diagnostics.** Reconstruct the reference map, including a hidden nested workspace, two windows of one app and an empty workspace. Unplug a monitor and confirm the revised map. Pause Spaceman, then stall only its state query. The Mac menu must distinguish pause from stale state while its listener remains responsive. Simulate an unreadable hidden layout and verify workspace headers still work.
