@@ -1,9 +1,18 @@
+import AVFoundation
 import SpaceTapCore
 import UIKit
+import UniformTypeIdentifiers
 
 final class WorkspaceViewController: UIViewController {
     private let statusLabel = UILabel()
-    private let pasteButton = UIButton(type: .system)
+    private let scanButton = UIButton(type: .system)
+    private let pasteControl: UIPasteControl = {
+        var configuration = UIPasteControl.Configuration()
+        configuration.displayMode = .labelOnly
+        configuration.cornerStyle = .capsule
+        return UIPasteControl(configuration: configuration)
+    }()
+    private var scanner: CameraInvitationScanner?
     private let pairingStore = KeychainSavedPairingStore(keychain: .init(service: "org.spacetap.panel.pairing"))
     private let identityStore = KeychainDeviceIdentityStore(keychain: .init(service: "org.spacetap.panel.device"))
     private let pairingRecovery = IPadPairingRecovery()
@@ -22,15 +31,17 @@ final class WorkspaceViewController: UIViewController {
         statusLabel.font = .preferredFont(forTextStyle: .title2)
         statusLabel.textAlignment = .center
         statusLabel.numberOfLines = 0
-        pasteButton.setTitle("Paste Invitation", for: .normal)
-        pasteButton.titleLabel?.font = .preferredFont(forTextStyle: .headline)
-        pasteButton.addTarget(self, action: #selector(pasteInvitation), for: .touchUpInside)
+        scanButton.setTitle("Scan Invitation", for: .normal)
+        scanButton.titleLabel?.font = .preferredFont(forTextStyle: .headline)
+        scanButton.addTarget(self, action: #selector(scanInvitation), for: .touchUpInside)
+        pasteConfiguration = UIPasteConfiguration(acceptableTypeIdentifiers: [UTType.plainText.identifier])
+        pasteControl.target = self
 
         let heading = UILabel()
         heading.text = "Pair with Mac"
         heading.font = .preferredFont(forTextStyle: .largeTitle)
         heading.textAlignment = .center
-        let stack = UIStackView(arrangedSubviews: [heading, statusLabel, pasteButton])
+        let stack = UIStackView(arrangedSubviews: [heading, statusLabel, scanButton, pasteControl])
         stack.axis = .vertical
         stack.spacing = 20
         stack.translatesAutoresizingMaskIntoConstraints = false
@@ -48,19 +59,42 @@ final class WorkspaceViewController: UIViewController {
         }
     }
 
-    @objc private func pasteInvitation() {
-        guard let encoded = UIPasteboard.general.string else {
-            showPairingError("No invitation is on the clipboard.")
+    override func paste(itemProviders: [NSItemProvider]) {
+        guard let provider = itemProviders.first(where: { $0.canLoadObject(ofClass: NSString.self) }) else {
+            showPairingError("The clipboard does not contain a pairing invitation.")
             return
         }
-        Task { await redeem(encoded) }
+        provider.loadObject(ofClass: NSString.self) { [weak self] value, _ in
+            guard let encoded = value as? String else { return }
+            Task { @MainActor in self?.receive(.pasted(encoded)) }
+        }
     }
 
-    private func redeem(_ encoded: String) async {
-        pasteButton.isEnabled = false
-        defer { pasteButton.isEnabled = true }
+    @objc private func scanInvitation() {
+        scanner?.stop()
+        let scanner = CameraInvitationScanner(
+            previewHost: view,
+            onInvitation: { [weak self] encoded in self?.receive(.scanned(encoded)) },
+            onUnavailable: { [weak self] message in self?.showPairingError(message) }
+        )
+        self.scanner = scanner
+        scanner.start()
+    }
+
+    private func receive(_ input: PairingInvitationInput) {
+        scanner?.stop()
+        Task { await redeem(input) }
+    }
+
+    private func redeem(_ input: PairingInvitationInput) async {
+        scanButton.isEnabled = false
+        pasteControl.isEnabled = false
+        defer {
+            scanButton.isEnabled = true
+            pasteControl.isEnabled = true
+        }
         do {
-            let invitation = try PairingInvitation.decode(encoded)
+            let invitation = try input.decode()
             statusLabel.text = "Connecting to Mac…"
             let deviceID = try identityStore.loadOrCreate()
             pairingRecovery.begin(
@@ -80,10 +114,10 @@ final class WorkspaceViewController: UIViewController {
         switch state {
         case .recovering:
             statusLabel.text = "Pairing accepted or interrupted. Reconnecting…"
-            pasteButton.isHidden = true
+            setPairingActionsHidden(true)
         case let .paired(pairing):
             statusLabel.text = "Paired with \(pairing.macName)"
-            pasteButton.isHidden = true
+            setPairingActionsHidden(true)
             beginHealth(using: pairing)
         case .identityChanged:
             showPairingError("This Mac’s identity changed. Pair again with a new invitation.")
@@ -99,7 +133,7 @@ final class WorkspaceViewController: UIViewController {
     private func reconnectSavedPairing() {
         guard let pairing = try? pairingStore.loadLast() else { return }
         statusLabel.text = "Connecting to \(pairing.macName)…"
-        pasteButton.isHidden = true
+        setPairingActionsHidden(true)
         beginHealth(using: pairing)
     }
 
@@ -138,6 +172,11 @@ final class WorkspaceViewController: UIViewController {
 
     private func showPairingError(_ message: String) {
         statusLabel.text = message
-        pasteButton.isHidden = false
+        setPairingActionsHidden(false)
+    }
+
+    private func setPairingActionsHidden(_ hidden: Bool) {
+        scanButton.isHidden = hidden
+        pasteControl.isHidden = hidden
     }
 }
