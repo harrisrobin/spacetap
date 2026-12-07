@@ -351,12 +351,14 @@ actor TestMapReader: LiveMapReading {
         #expect(reached, "Timed out waiting for map read \(count)")
     }
 
-    func finishRead(with map: WorkspaceMap, iconSources: [String: URL] = [:]) {
+    func finishRead(with map: WorkspaceMap, iconSources: [String: URL] = [:], evidence: LiveMapEvidence? = nil) {
         guard !continuations.isEmpty else {
             Issue.record("No map read is waiting")
             return
         }
-        continuations.removeFirst().resume(returning: LiveMapRead(map: map, iconSources: iconSources))
+        continuations.removeFirst().resume(returning: LiveMapRead(
+            map: map, iconSources: iconSources, evidence: evidence ?? map.testEvidence()
+        ))
     }
 
     func failRead() {

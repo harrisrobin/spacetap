@@ -12,10 +12,15 @@ public struct WorkspaceMap: Codable, Equatable, Sendable {
 }
 
 public struct WorkspaceMapDisplay: Codable, Equatable, Sendable {
+    /// An opaque identity the Mac assigns, stable across reads within one
+    /// companion session. Two displays can share a name, never an identity.
+    public let id: String
     public let name: String
     public let workspaces: [WorkspaceMapWorkspace]
 
-    public init(name: String, workspaces: [WorkspaceMapWorkspace]) {
+    /// Without an `id`, the display is identified by its name.
+    public init(id: String? = nil, name: String, workspaces: [WorkspaceMapWorkspace]) {
+        self.id = id ?? name
         self.name = name
         self.workspaces = workspaces
     }
@@ -29,19 +34,24 @@ public struct WorkspaceMapWorkspace: Codable, Equatable, Sendable {
     public let tiles: [WorkspaceMapTile]
     public let isOnScreen: Bool
     public let isFullscreenLayout: Bool
+    /// False for a **view only** row: Spaceman offers no command that names
+    /// this workspace, so the Mac accepts no tap on it.
+    public let acceptsTaps: Bool
 
     public init(
         label: String,
         tileDetailsAvailable: Bool,
         tiles: [WorkspaceMapTile],
         isOnScreen: Bool,
-        isFullscreenLayout: Bool
+        isFullscreenLayout: Bool,
+        acceptsTaps: Bool = true
     ) {
         self.label = label
         self.tileDetailsAvailable = tileDetailsAvailable
         self.tiles = tiles
         self.isOnScreen = isOnScreen
         self.isFullscreenLayout = isFullscreenLayout
+        self.acceptsTaps = acceptsTaps
     }
 }
 

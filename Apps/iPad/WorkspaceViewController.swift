@@ -21,6 +21,7 @@ final class WorkspaceViewController: UIViewController {
     private var panelIsActive = false
     private var awaitingLocalNetworkPermission = false
     let liveMap = LiveMapView()
+    let previousWorkspace = PreviousWorkspaceButton()
     private let icons = AppIconCache()
     private var centeredLayout: [NSLayoutConstraint] = []
     private var mapLayout: [NSLayoutConstraint] = []
@@ -43,7 +44,10 @@ final class WorkspaceViewController: UIViewController {
         pairingHeading.font = .preferredFont(forTextStyle: .largeTitle)
         pairingHeading.textAlignment = .center
         statusLabel.adjustsFontForContentSizeCategory = true
-        let stack = UIStackView(arrangedSubviews: [pairingHeading, statusLabel, scanButton, pasteControl])
+        previousWorkspace.isHidden = true
+        previousWorkspace.isEnabled = false
+        previousWorkspace.onPress = { [weak self] in self?.remoteHealth?.tap(.previousWorkspace) }
+        let stack = UIStackView(arrangedSubviews: [pairingHeading, statusLabel, previousWorkspace, scanButton, pasteControl])
         stack.axis = .vertical
         stack.spacing = 20
         stack.translatesAutoresizingMaskIntoConstraints = false
@@ -51,6 +55,7 @@ final class WorkspaceViewController: UIViewController {
         liveMap.translatesAutoresizingMaskIntoConstraints = false
         liveMap.isHidden = true
         liveMap.icon = { [icons] key in icons.image(for: key) }
+        liveMap.onTap = { [weak self] target in self?.remoteHealth?.tap(target) }
         view.addSubview(liveMap)
         let safeArea = view.safeAreaLayoutGuide
         NSLayoutConstraint.activate([
@@ -186,6 +191,7 @@ final class WorkspaceViewController: UIViewController {
         }
         remoteHealth?.mapDidChange = { [weak self] map in self?.showMap(map) }
         remoteHealth?.iconsDidArrive = { [weak self] keys in self?.liveMap.iconsArrived(keys) }
+        remoteHealth?.tapsDidChange = { [weak self] taps in self?.showTaps(taps) }
         if panelIsActive { remoteHealth?.start() }
     }
 
@@ -197,10 +203,18 @@ final class WorkspaceViewController: UIViewController {
         liveMap.show(rows)
         liveMap.isDimmed = if case .dimmed = presentation { true } else { false }
         let visible = rows != nil
+        previousWorkspace.isHidden = !visible
         guard liveMap.isHidden == visible else { return }
+        // A map means a pairing: the header keeps its room for the status and Previous Workspace.
+        if visible { setPairingActionsHidden(true) }
         liveMap.isHidden = !visible
         NSLayoutConstraint.deactivate(visible ? centeredLayout : mapLayout)
         NSLayoutConstraint.activate(visible ? mapLayout : centeredLayout)
+    }
+
+    func showTaps(_ taps: TapAvailability) {
+        liveMap.showTaps(taps)
+        previousWorkspace.show(taps)
     }
 
     private func pairingWasRevoked() {

@@ -258,3 +258,61 @@ func iconSizedReplyRoundTrip() async throws {
     #expect(image.pixelsWide == AppIconSize.pixels)
     #expect(image.pixelsHigh == AppIconSize.pixels)
 }
+
+@MainActor
+@Test("a tap and its reply cross pinned TLS through the Mac's own request handling")
+func tapTLSRoundTrip() async throws {
+    let service = "org.spacetap.tests.tap-identity.\(UUID().uuidString)"
+    defer { try? KeychainDataStore(service: service, useDataProtectionKeychain: false).removeAll() }
+    let identity = try MacTLSIdentityStore(service: service, useDataProtectionKeychain: false).loadOrCreate()
+    let authority = PairingAuthority()
+    let invitation = await authority.createInvitation(host: "127.0.0.1", port: 1, fingerprint: identity.fingerprint)
+    let credential = try await authority.redeem(
+        invitationSecret: invitation.secret, device: .init(id: "ipad-1", name: "Desk iPad"),
+        recoveryCredential: .init(value: "recovery")
+    )
+    let sessionID = UUID()
+    let update = LiveMapUpdate(version: .init(sessionID: sessionID, revision: 2), map: testMap(onScreen: "2"))
+    let received = TapRecorder()
+    let listener = try PairingTLSListener(identity: identity.identity) { request in
+        await MacPairingService.respond(
+            to: request, authority: authority, macID: identity.macID, macName: "Test Mac",
+            health: { requestID, _, _ in .init(requestID: requestID, sessionID: sessionID, workspace: .checking, mode: .unknown) },
+            icon: { _ in nil },
+            tap: { tap, deviceID in
+                await received.record(tap, deviceID)
+                return (.confirmed, .init(
+                    requestID: tap.requestID, sessionID: sessionID,
+                    workspace: .observed(remainingMilliseconds: 6_000), mode: .automatic(remainingMilliseconds: 6_000),
+                    map: .verified(version: update.version, remainingMilliseconds: 6_000), mapUpdate: update
+                ))
+            }
+        )
+    }
+    let port = try await listener.start()
+    defer { listener.cancel() }
+
+    let tap = TapRequest(
+        requestID: 9, heldMap: .init(sessionID: sessionID, revision: 1),
+        target: .workspace(display: "Studio", label: "2")
+    )
+    let response = try await PairingTLSClient().request(
+        .tap(deviceID: "ipad-1", credential: credential, tap: tap),
+        host: "127.0.0.1", port: port, pinnedFingerprint: identity.fingerprint
+    )
+    guard case let .tap(macID, _, outcome, reply) = response else {
+        Issue.record("Expected a tap reply")
+        return
+    }
+    #expect(macID == identity.macID)
+    #expect(outcome == .confirmed)
+    #expect(reply.requestID == 9)
+    #expect(reply.mapUpdate == update)
+    #expect(await received.taps.map(\.0) == [tap])
+    #expect(await received.taps.map(\.1) == ["ipad-1"])
+}
+
+private actor TapRecorder {
+    private(set) var taps: [(TapRequest, String)] = []
+    func record(_ tap: TapRequest, _ deviceID: String) { taps.append((tap, deviceID)) }
+}

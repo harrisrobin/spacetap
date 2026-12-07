@@ -1,0 +1,56 @@
+import Foundation
+
+/// What a **tap** asks the Mac to show. The iPad names targets only by what
+/// the map it holds says; the Mac turns them into Spaceman commands.
+public enum TapTarget: Codable, Hashable, Sendable {
+    /// A workspace row's heading: switch to that workspace with its remembered focus.
+    case workspace(display: String, label: String)
+    /// One tile: show its workspace and focus that exact window. The slot only
+    /// tells tiles apart; the Mac finds the window behind it.
+    case tile(display: String, label: String, slotID: UInt64)
+    /// The workspace that had focus before, by Spaceman's own history.
+    case previousWorkspace
+}
+
+/// How a tap ended, as the Mac saw it.
+public enum TapOutcome: String, Codable, Sendable {
+    /// The Mac saw the result in Spaceman's own state.
+    case confirmed
+    /// The command reached Spaceman but the Mac did not see the result in time.
+    case switchUnconfirmed
+    /// Spaceman refused the command or reported an error for it.
+    case switchFailed
+    /// The target was no longer what the iPad showed. Nothing reached Spaceman.
+    case targetChanged
+    /// Nothing reached Spaceman because the Mac is locked or its own view is
+    /// not good enough for **Ready**. The reply's evidence says which.
+    case notReady
+}
+
+/// One tap as the iPad sends it. `tapID` names the tap for good: the Mac runs
+/// each one at most once, however often it arrives.
+public struct TapRequest: Codable, Equatable, Sendable {
+    public let tapID: UUID
+    /// The health sequence number the reply answers, like a health request's.
+    public let requestID: UInt64
+    /// The live map version the iPad showed when the tap was made.
+    public let heldMap: SnapshotVersion?
+    public let target: TapTarget
+
+    public init(tapID: UUID = UUID(), requestID: UInt64, heldMap: SnapshotVersion?, target: TapTarget) {
+        self.tapID = tapID
+        self.requestID = requestID
+        self.heldMap = heldMap
+        self.target = target
+    }
+
+    /// Short enough identities that a tap always fits the request limit.
+    public var isWellFormed: Bool {
+        switch target {
+        case let .workspace(display, label), let .tile(display, label, _):
+            !display.isEmpty && display.utf8.count <= 128 && !label.isEmpty && label.utf8.count <= 8
+        case .previousWorkspace:
+            true
+        }
+    }
+}

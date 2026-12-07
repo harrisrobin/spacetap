@@ -75,7 +75,7 @@ func iconsReplaceInitials() async throws {
 
     view.show(rows)
     view.layoutIfNeeded()
-    #expect(try #require(view.cell(forRow: "1")).tileViews.map(\.showsIcon) == [false, false, false, false])
+    #expect(try #require(view.cell(forWorkspace: "1")).tileViews.map(\.showsIcon) == [false, false, false, false])
 
     controller.start()
     await sender.waitForRequests(1)
@@ -87,7 +87,7 @@ func iconsReplaceInitials() async throws {
     view.layoutIfNeeded()
     // Both Notes windows show its icon; Mail keeps its initial; the unavailable
     // window keeps its neutral placeholder.
-    let row = try #require(view.cell(forRow: "1"))
+    let row = try #require(view.cell(forWorkspace: "1"))
     #expect(row.tileViews.map(\.showsIcon) == [true, true, false, false])
     #expect(row.tileViews.map(\.tile.initial) == ["N", "N", "M", nil])
 

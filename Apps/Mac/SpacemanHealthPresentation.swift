@@ -85,17 +85,17 @@ nonisolated enum SpacemanHealthStatus: Equatable, Sendable {
 @MainActor
 final class SpacemanHealthPresentation {
     private let source: any SpacemanHealthSource
-    private let clock: any SpacemanHealthClock
+    let clock: any SpacemanHealthClock
     private let pollingInterval: Duration
-    private let workspaceFreshness: Duration
-    private let modeFreshnessBudget: Duration
+    let workspaceFreshness: Duration
+    let modeFreshnessBudget: Duration
     private var firstWorkspaceProbeStartedAt: Duration?
-    private var workspaceObservedAt: Duration?
+    var workspaceObservedAt: Duration?
     private var initialWorkspaceProbeFailed = false
     private var workspaceEvidenceExpired = false
-    private var explicitMode: String?
-    private var automaticTilingObserved = false
-    private var modeReceivedAt: Duration?
+    var explicitMode: String?
+    var automaticTilingObserved = false
+    var modeReceivedAt: Duration?
     private var modeReportGeneration = 0
     private var openSurfaces: Set<SpacemanHealthSurface> = []
     private var pollingTask: Task<Void, Never>?
@@ -107,22 +107,37 @@ final class SpacemanHealthPresentation {
     private var modeExpiryTask: Task<Void, Never>?
     private var remoteExpiryTasks: [String: Task<Void, Never>] = [:]
     private var workspaceReplyWaiters: [UUID: AsyncStream<Void>.Continuation] = [:]
-    private let sessionID = UUID()
+    let sessionID = UUID()
     private let mapReader: (any LiveMapReading)?
     private var mapReadTask: Task<Void, Never>?
     private var mapRevision: UInt64 = 0
-    private var currentMap: LiveMapUpdate?
+    var currentMap: LiveMapUpdate?
     private var currentIconSources: [String: URL] = [:]
     private let iconRenderer: any AppIconRendering
-    private let mapFreshness: Duration
-    private var mapReadAt: Duration?
+    let mapFreshness: Duration
+    var mapReadAt: Duration?
     private var mapWatchStartedAt: Duration?
     private var mapWatchHasResult = false
-    private let session: any WorkspaceMapSessionSource
-    private var macLocked = false
-    private var mapLockGeneration = 0
+    let session: any WorkspaceMapSessionSource
+    var macLocked = false
+    var mapLockGeneration = 0
     /// Lets tests wait for a read to land before asking for the next reply.
     private(set) var finishedMapReads = 0
+    /// The windows behind the current map's tiles. They never leave the Mac.
+    var currentEvidence = LiveMapEvidence()
+    /// Reads are numbered as they start, so a slow read never replaces what a
+    /// later one already recorded.
+    private var mapReadsStarted = 0
+    private var latestRecordedRead = 0
+    let tapCommands: (any SpacemanTapCommanding)?
+    let tapObserver: (any TapObserving)?
+    /// Each device's taps by ID, for the life of this companion session.
+    var taps: [String: [UUID: TapRecord]] = [:]
+    /// Taps run one at a time, in arrival order.
+    var tapQueue: Task<Void, Never>?
+    /// The windows behind each map version's tiles, kept 10 seconds after a
+    /// newer version replaces it.
+    var rememberedWindows: [UInt64: RememberedWindows] = [:]
 
     private(set) var status: SpacemanHealthStatus = .checking {
         didSet { statusDidChange?(status) }
@@ -139,8 +154,12 @@ final class SpacemanHealthPresentation {
         mapReader: (any LiveMapReading)? = nil,
         // No default: the real lock state must never leak into a test by accident.
         session: any WorkspaceMapSessionSource,
-        iconRenderer: any AppIconRendering = WorkspaceAppIconRenderer()
+        iconRenderer: any AppIconRendering = WorkspaceAppIconRenderer(),
+        tapCommands: (any SpacemanTapCommanding)? = nil,
+        tapObserver: (any TapObserving)? = nil
     ) {
+        self.tapCommands = tapCommands
+        self.tapObserver = tapObserver
         self.iconRenderer = iconRenderer
         self.mapFreshness = mapFreshness
         self.session = session
@@ -233,7 +252,7 @@ final class SpacemanHealthPresentation {
         if !hasRemoteWatcher { mapWatchStartedAt = nil }
     }
 
-    private func renewRemoteDemand(_ observerID: String, at now: Duration) {
+    func renewRemoteDemand(_ observerID: String, at now: Duration) {
         let surface = SpacemanHealthSurface.remote(observerID)
         if !openSurfaces.contains(surface) {
             let shouldStartPolling = openSurfaces.isEmpty
@@ -269,7 +288,7 @@ final class SpacemanHealthPresentation {
         remoteWatcherLeft(observerID)
     }
 
-    private func remoteReply(requestID: UInt64, heldMap: SnapshotVersion?, at now: Duration) -> RemoteHealthReply {
+    func remoteReply(requestID: UInt64, heldMap: SnapshotVersion?, at now: Duration) -> RemoteHealthReply {
         let workspace: RemoteHealthReply.WorkspaceEvidence
         if let observedAt = workspaceObservedAt {
             workspace = .observed(remainingMilliseconds: milliseconds(until: observedAt + workspaceFreshness, from: now))
@@ -321,11 +340,13 @@ final class SpacemanHealthPresentation {
 
     /// A locked Mac forgets its live map, so nothing read before the lock can
     /// be sent after it. Revisions keep counting up within the session.
-    private func sessionLocked() {
+    func sessionLocked() {
         guard !macLocked else { return }
         macLocked = true
         mapLockGeneration += 1
         currentMap = nil
+        currentEvidence = LiveMapEvidence()
+        rememberedWindows = [:]
         currentIconSources = [:]
         mapReadAt = nil
     }
@@ -343,7 +364,7 @@ final class SpacemanHealthPresentation {
     }
 
     /// Unlocking starts the watch over with an immediate fresh read.
-    private func sessionUnlocked(at now: Duration) {
+    func sessionUnlocked(at now: Duration) {
         macLocked = false
         guard hasRemoteWatcher else { return }
         mapWatchStartedAt = now
@@ -358,11 +379,12 @@ final class SpacemanHealthPresentation {
     private func startMapRead(sharing liveState: SpacemanLiveState?) -> Bool {
         guard let mapReader, mapReadTask == nil, hasRemoteWatcher, !macLocked else { return false }
         let lockGeneration = mapLockGeneration
+        let ticket = nextMapReadTicket()
         mapReadTask = Task { [weak self, clock, session] in
             // No map read runs while the Mac is locked.
             guard await session.isAvailable() else {
                 let skippedAt = await clock.now()
-                self?.mapReadFinished(nil, at: skippedAt, lockGeneration: lockGeneration, locked: true)
+                self?.mapReadFinished(nil, at: skippedAt, ticket: ticket, lockGeneration: lockGeneration, locked: true)
                 return
             }
             let result: LiveMapRead?
@@ -370,7 +392,7 @@ final class SpacemanHealthPresentation {
             catch { result = nil }
             let finishedAt = await clock.now()
             let locked = !(await session.isAvailable())
-            self?.mapReadFinished(result, at: finishedAt, lockGeneration: lockGeneration, locked: locked)
+            self?.mapReadFinished(result, at: finishedAt, ticket: ticket, lockGeneration: lockGeneration, locked: locked)
         }
         return true
     }
@@ -382,6 +404,7 @@ final class SpacemanHealthPresentation {
     private func mapReadFinished(
         _ result: LiveMapRead?,
         at finishedAt: Duration,
+        ticket: Int,
         lockGeneration: Int,
         locked: Bool
     ) {
@@ -390,22 +413,37 @@ final class SpacemanHealthPresentation {
         if locked { sessionLocked() }
         // A read that overlapped a lock is discarded, whatever it found.
         if !locked, lockGeneration == mapLockGeneration {
-            recordMapRead(result, at: finishedAt)
+            recordMapRead(result, at: finishedAt, ticket: ticket)
         }
     }
 
-    private func recordMapRead(_ result: LiveMapRead?, at finishedAt: Duration) {
+    func nextMapReadTicket() -> Int {
+        mapReadsStarted += 1
+        return mapReadsStarted
+    }
+
+    func recordMapRead(_ result: LiveMapRead?, at finishedAt: Duration, ticket: Int) {
         mapWatchHasResult = true
-        if let result {
-            mapReadAt = finishedAt
-            currentIconSources = result.iconSources
-            if result.map != currentMap?.map {
-                mapRevision += 1
-                currentMap = LiveMapUpdate(
-                    version: SnapshotVersion(sessionID: sessionID, revision: mapRevision),
-                    map: result.map
-                )
+        guard let result, ticket > latestRecordedRead else { return }
+        latestRecordedRead = ticket
+        mapReadAt = finishedAt
+        currentIconSources = result.iconSources
+        // A new window behind an unchanged tile is a new version too, so a
+        // tap names exactly the windows the iPad was shown.
+        if result.map != currentMap?.map || result.evidence.windows != currentEvidence.windows {
+            if let replaced = currentMap?.version.revision {
+                rememberedWindows[replaced]?.replacedAt = finishedAt
             }
+            mapRevision += 1
+            currentMap = LiveMapUpdate(
+                version: SnapshotVersion(sessionID: sessionID, revision: mapRevision),
+                map: result.map
+            )
+            rememberedWindows[mapRevision] = RememberedWindows(windows: result.evidence.windows)
+        }
+        currentEvidence = result.evidence
+        rememberedWindows = rememberedWindows.filter { _, remembered in
+            remembered.replacedAt.map { finishedAt < $0 + .seconds(10) } ?? true
         }
     }
 

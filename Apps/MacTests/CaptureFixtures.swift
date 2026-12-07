@@ -201,3 +201,116 @@ enum CaptureFixtures {
         )
     }
 }
+
+/// Spaceman 0.3.9 inputs with per-display workspaces: every display has its
+/// own workspaces 1 to 10, printed with the same numbers.
+enum PerDisplayFixtures {
+    static let displays = #"[{"id":"main-id","name":"Studio","frame":{"x":0,"y":0,"width":1200,"height":800},"is_main":true},{"id":"side-id","name":"Side","frame":{"x":-800,"y":0,"width":800,"height":600},"is_main":false}]"#
+    static let mainOnly = #"[{"id":"main-id","name":"Studio","frame":{"x":0,"y":0,"width":1200,"height":800},"is_main":true}]"#
+    static let routes = #"{"workspaces":[{"workspace":1,"monitor":"main"},{"workspace":2,"monitor":"main"},{"workspace":3,"monitor":"main"},{"workspace":4,"monitor":"main"},{"workspace":5,"monitor":"main"},{"workspace":6,"monitor":"main"},{"workspace":7,"monitor":"secondary"},{"workspace":8,"monitor":"secondary"},{"workspace":9,"monitor":"secondary"},{"workspace":10,"monitor":"secondary"},{"workspace":"D","monitor":"Side"}]}"#
+
+    static func config(perDisplay: Bool?) -> String {
+        let setting = perDisplay.map { #","per_display_workspaces":\#($0)"# } ?? ""
+        return #"{"settings":{"workspace_order":[]\#(setting)}}"#
+    }
+
+    /// Both displays show their Workspace 1. Focus is on the side display's window.
+    static let bothShowOne = #"""
+    {
+      "focused":{"app":{"pid":700,"launched_at":70},"window_id":77},
+      "displays":[
+        {"id":"main-id","name":"Studio","frame":{"x":0,"y":0,"width":1200,"height":800},"workspace":1,"fullscreen_layout":false,"layout":[{"x":0,"y":0,"width":1500,"height":1100}]},
+        {"id":"side-id","name":"Side","frame":{"x":-800,"y":0,"width":800,"height":600},"workspace":1,"fullscreen_layout":false,"layout":[{"x":0,"y":0,"width":1500,"height":1100}]}
+      ],
+      "tiles":[
+        {"workspace":1,"window":{"app":{"pid":100,"launched_at":10},"window_id":11},"frame":{"x":0,"y":0,"width":1200,"height":800}},
+        {"workspace":1,"window":{"app":{"pid":700,"launched_at":70},"window_id":77},"frame":{"x":-800,"y":0,"width":800,"height":600}}
+      ]
+    }
+    """#
+
+    /// Only the main display is connected, showing its Workspace 3.
+    static let mainShowsThree = #"""
+    {
+      "focused":null,
+      "displays":[
+        {"id":"main-id","name":"Studio","frame":{"x":0,"y":0,"width":1200,"height":800},"workspace":3,"fullscreen_layout":false,"layout":[{"x":0,"y":0,"width":1500,"height":1100}]}
+      ],
+      "tiles":[
+        {"workspace":3,"window":{"app":{"pid":300,"launched_at":30},"window_id":33},"frame":{"x":0,"y":0,"width":1200,"height":800}}
+      ]
+    }
+    """#
+
+    /// The same desk with the setting off: the main display shows 1, the side shows 7.
+    static let mainOneSideSeven = #"""
+    {
+      "focused":{"app":{"pid":700,"launched_at":70},"window_id":77},
+      "displays":[
+        {"id":"main-id","name":"Studio","frame":{"x":0,"y":0,"width":1200,"height":800},"workspace":1,"fullscreen_layout":false,"layout":[{"x":0,"y":0,"width":1500,"height":1100}]},
+        {"id":"side-id","name":"Side","frame":{"x":-800,"y":0,"width":800,"height":600},"workspace":7,"fullscreen_layout":false,"layout":[{"x":0,"y":0,"width":1500,"height":1100}]}
+      ],
+      "tiles":[
+        {"workspace":1,"window":{"app":{"pid":100,"launched_at":10},"window_id":11},"frame":{"x":0,"y":0,"width":1200,"height":800}},
+        {"workspace":7,"window":{"app":{"pid":700,"launched_at":70},"window_id":77},"frame":{"x":-800,"y":0,"width":800,"height":600}}
+      ]
+    }
+    """#
+
+    /// The main display's workspaces 1 to 10 and named workspaces at the top,
+    /// and, unless left out, the side display's own saved set in `display_pools`.
+    static func state(withSidePool: Bool = true) -> String {
+        let pool = #"""
+        ,"display_pools":[{
+          "selector":{"Preferred":"side-id"},
+          "active":1,
+          "previous":2,
+          "last_focused":[71,73],
+          "layouts":[{"root":{"Leaf":71}},{"root":{"Split":{"axis":"horizontal","children":[{"weight":1,"node":{"Leaf":72}},{"weight":1,"node":{"Leaf":73}}]}}}],
+          "slots":[
+            [{"id":71,"weight":1,"binding":{"state":"bound","app":{"pid":700,"launched_at":70},"window_id":77}}],
+            [{"id":72,"weight":1,"binding":{"state":"bound","app":{"pid":600,"launched_at":60},"window_id":66}},
+             {"id":73,"weight":1,"binding":{"state":"bound","app":{"pid":600,"launched_at":60},"window_id":67}}]
+          ]
+        }]
+        """#
+        return #"""
+        {
+          "active":[["Main",1]],
+          "layouts":[
+            {"root":{"Leaf":11}},
+            {"root":{"Split":{"axis":"horizontal","children":[]}}},
+            {"root":{"Leaf":33}}
+          ],
+          "slots":[
+            [{"id":11,"weight":1,"binding":{"state":"bound","app":{"pid":100,"launched_at":10},"window_id":11}}],
+            [],
+            [{"id":33,"weight":1,"binding":{"state":"bound","app":{"pid":300,"launched_at":30},"window_id":33}}]
+          ]\#(withSidePool ? pool : "")
+        }
+        """#
+    }
+
+    static let applications: [SpacemanApplication] = [
+        .init(pid: 100, launchedAt: 10, name: "Mail", bundleIdentifier: "mail"),
+        .init(pid: 300, launchedAt: 30, name: "Terminal", bundleIdentifier: "terminal"),
+        .init(pid: 600, launchedAt: 60, name: "Safari", bundleIdentifier: "safari"),
+        .init(pid: 700, launchedAt: 70, name: "Linear", bundleIdentifier: "linear"),
+    ]
+
+    static func input(
+        perDisplay: Bool?,
+        displays: String = displays,
+        live: String = bothShowOne,
+        state: String = state()
+    ) -> SpacemanCaptureInput {
+        SpacemanCaptureInput(
+            workspaceListJSON: Data(routes.utf8),
+            effectiveConfigJSON: Data(config(perDisplay: perDisplay).utf8),
+            displayListJSON: Data(displays.utf8),
+            liveDebugJSON: Data(live.utf8),
+            workspaceStateJSON: Data(state.utf8),
+            applications: applications
+        )
+    }
+}
