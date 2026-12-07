@@ -16,10 +16,13 @@ The window follows OpenCode Desktop's layout: a deep-background sidebar and a ra
 content panel. It opens at 920 × 660, resizes down to 860 × 580, and its cards stop growing at 720
 and centre in a wider panel.
 
-Five surfaces draw objects, not settings rows, and keep their own measurements: the Workspace HUD
-(`agent/src/hud/`), the Window overlay's cards (`agent/src/window_overlay/`), the Desk Switcher
-(`agent/src/switcher/`), the setup tour (`agent/src/onboarding/`) and the Layout pane's desk
-miniature (`agent/src/panes/layout/preview.rs`).
+Custom-drawn overlay and preview surfaces draw objects, not settings rows, and keep their own
+measurements: the Workspace HUD (`agent/src/hud/`), the Window overlay's cards
+(`agent/src/window_overlay/`), the Drag drop-slot outline (`agent/src/drag_overlay.rs`), the
+Focus border and display dim (`agent/src/focus_overlay.rs`), shared overlay primitives
+(`agent/src/overlay.rs`), the Desk Switcher (`agent/src/switcher/`), the setup tour
+(`agent/src/onboarding/`), the Playground shell (`agent/src/playground.rs`), and the Layout
+pane's desk miniature (`agent/src/panes/layout/preview.rs`).
 
 ## Rules
 
@@ -175,9 +178,9 @@ Shortcut rows show the chord the base modifier produces, never a hard-coded ⌥.
 - The `design_tokens` test ([`agent/src/design_tokens.rs`](../agent/src/design_tokens.rs), run by
   `scripts/check` with the other tests) counts, per file under `agent/src`: spacing literals off
   the scale, `.radius(<literal >= 3>)`, `TextStyle::new(` and `.k.ty.` outside `controls`,
-  `.min_h(<literal>)` outside `controls`, `.py(<literal>)` in a file of rows, and the kit's
-  `Dialog`, `Keybind` and `ShortcutRecorder`. It skips tests and the five drawn surfaces above
-  (and `playground.rs`).
+  `.min_h(<literal>)` and `.size(<literal>, <literal>)` outside `controls`, `.py(<literal>)`
+  in a file of rows, and the kit's `Dialog`, `Keybind` and `ShortcutRecorder`. It skips tests
+  and the custom-drawn overlay and preview surfaces listed above.
 - A file may exceed zero only up to its ceiling in
   [`scripts/design-token-exceptions.txt`](../scripts/design-token-exceptions.txt), which is empty
   today. Ceilings only go down: `SPACEMAN_UPDATE_TOKEN_CEILINGS=1 cargo test -p spaceman-agent

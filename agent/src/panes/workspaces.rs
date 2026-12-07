@@ -34,11 +34,11 @@ const CHEVRON: f32 = 12.0;
 const MENU_W: f32 = 220.0;
 const APP_NAME_MAX_W: f32 = 132.0;
 
-/// Built-in default display for `workspace` when `config.toml` sets no explicit `monitor`.
-const fn default_monitor(workspace: WorkspaceId) -> &'static str {
-    match workspace.number() {
-        Some(n) if n >= 6 => SECONDARY,
-        _ => MAIN,
+/// Built-in default display for `workspace` from `spaceman::Workspaces::default_assignment`.
+fn default_monitor(workspace: WorkspaceId) -> &'static str {
+    match spaceman::Workspaces::default_assignment(workspace) {
+        spaceman::DisplaySelector::Secondary => SECONDARY,
+        spaceman::DisplaySelector::Main | spaceman::DisplaySelector::Preferred(_) => MAIN,
     }
 }
 
@@ -158,9 +158,9 @@ pub fn pane(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> El {
     let shortcuts = ui.doc.shortcuts();
     let per_display = ui.doc.per_display_workspaces();
     let mode_copy = if per_display {
-        "Each connected display has its own workspaces 1–10"
+        "Each connected display gets its own 1–10"
     } else {
-        "Share workspaces 1–10 across displays (1–5 on Main, 6–10 on Secondary)"
+        "One shared set of workspaces 1–10 across displays"
     };
     let mode_toggle = controls::toggle_row(
         p,

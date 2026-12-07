@@ -98,6 +98,13 @@ pub fn window_server_frame(id: &PhysicalWindowId) -> Option<Rect> {
 pub(super) const EXPOSE_DOCK_LAYER: i64 = 18;
 /// `WindowManager` draws its Mission Control and App Exposé shield here on macOS 27+.
 pub(super) const EXPOSE_SHIELD_LAYER: i64 = 19;
+/// macOS window level for Spaceman's non-activating, click-through visual overlays
+/// (focus border, inactive-display dim, drag drop-zone outline): `NSFloatingWindowLevel (3) + 1`.
+/// Sits above normal (0) and floating (3) app windows while staying below modal panels (8),
+/// Dock (20), Spotlight (23), Menu Bar (24), Workspace HUD / Window Overlay (25), and Desk
+/// Switcher (26), and is skipped by `hover_target` so Focus follows mouse passes through.
+pub const CLICK_THROUGH_OVERLAY_LEVEL: i64 = 4;
+
 /// `kCGDockWindowLevel`: the Dock window sits at layer 20.
 const DOCK_LAYER: i64 = 20;
 /// `kCGPopUpMenuWindowLevel`: open menus, from the menu bar or a context menu.
@@ -245,11 +252,16 @@ pub fn mission_control_active(screens: &[Rect]) -> bool {
     active
 }
 
-/// Transparent overlays (`alpha <= 0`) and macOS 26/27's full-display Dock
-/// backdrop at layer 20 do not intercept pointer focus (#729). Narrow Dock
-/// strips, menus, popovers, Spotlight and Spaceman's own windows still block.
-fn skip_hover_overlay(window: &StackedWindow<'_>) -> bool {
+/// Transparent overlays (`alpha <= 0`), Spaceman's own click-through visual
+/// overlays at [CLICK_THROUGH_OVERLAY_LEVEL], and macOS 26/27's full-display
+/// Dock backdrop at layer 20 do not intercept pointer focus (#729, #886). Narrow
+/// Dock strips, menus, popovers, Spotlight and Spaceman's interactive windows
+/// (HUD, Settings, Window Overlay, Desk Switcher) still block.
+fn skip_hover_overlay(window: &StackedWindow<'_>, own_pid: i32) -> bool {
     if !is_visible_alpha(window.alpha) {
+        return true;
+    }
+    if window.pid == own_pid && window.layer == CLICK_THROUGH_OVERLAY_LEVEL {
         return true;
     }
     window.layer == DOCK_LAYER
@@ -281,9 +293,9 @@ fn hover_target_unchecked(
     {
         return None;
     }
-    let front = stack
-        .iter()
-        .find(|window| window.frame.contains(point.0, point.1) && !skip_hover_overlay(window))?;
+    let front = stack.iter().find(|window| {
+        window.frame.contains(point.0, point.1) && !skip_hover_overlay(window, own_pid)
+    })?;
     (front.layer == 0 && front.pid != own_pid).then_some(front.id)
 }
 
@@ -417,6 +429,61 @@ pub fn onscreen_window_order() -> Option<Vec<CGWindowID>> {
     )
 }
 
+/// Window layers eligible for off-screen modal dialog rescue (#894):
+/// - `0` (`kCGNormalWindowLevel`): normal dialogs and sheets
+/// - `3` (`NSFloatingWindowLevel`): JetBrains Runtime owned `JDialog`s (IntelliJ Confirm Exit)
+/// - `8` (`NSModalPanelWindowLevel`): AppKit `runModalForWindow:` / `NSAlert` panels
+fn is_modal_rescue_layer(layer: i64) -> bool {
+    matches!(layer, 0 | 3 | 8)
+}
+
+/// Visible-alpha windows on modal-rescue layers (0, 3, 8) across the full window server list.
+pub(super) fn modal_window_server_windows() -> Option<Vec<WindowServerWindow>> {
+    let list = CGWindowListCopyWindowInfo(
+        CGWindowListOption::OptionAll | CGWindowListOption::ExcludeDesktopElements,
+        0,
+    )?;
+    let mut windows = Vec::new();
+    for entry in cf_array_items::<CFDictionary>(&list) {
+        let Some((pid, id, layer)) = window_server_entry(entry) else {
+            continue;
+        };
+        if !is_modal_rescue_layer(layer) || !is_visible_alpha(window_server_alpha(entry)) {
+            continue;
+        }
+        let Some(frame) = window_server_bounds(entry) else {
+            continue;
+        };
+        windows.push(WindowServerWindow {
+            pid,
+            id,
+            layer,
+            frame,
+        });
+    }
+    Some(windows)
+}
+
+/// Frame and layer of `id` if it is a visible-alpha window on a modal-rescue layer (0, 3, 8).
+pub(super) fn modal_window_server_entry(id: &PhysicalWindowId) -> Option<(Rect, i64)> {
+    let list = CGWindowListCopyWindowInfo(
+        CGWindowListOption::OptionAll | CGWindowListOption::ExcludeDesktopElements,
+        0,
+    )?;
+    for entry in cf_array_items::<CFDictionary>(&list) {
+        if let Some((pid, wid, layer)) = window_server_entry(entry)
+            && pid == id.app.pid
+            && wid == id.window_id
+        {
+            if !is_modal_rescue_layer(layer) || !is_visible_alpha(window_server_alpha(entry)) {
+                return None;
+            }
+            return window_server_bounds(entry).map(|frame| (frame, layer));
+        }
+    }
+    None
+}
+
 /// Window-server frames for every ordinary window currently on screen. A
 /// window listed here exists and is visible even when an app's Accessibility
 /// snapshot momentarily omits it.
@@ -524,8 +591,14 @@ pub(super) fn physical_window_id(
             // SAFETY: Looks up the private HIServices symbol in the current process image.
             let symbol =
                 unsafe { libc::dlsym(libc::RTLD_DEFAULT, c"_AXUIElementGetWindow".as_ptr()) };
+            if symbol.is_null() {
+                crate::agent_log::write_line(
+                    "spaceman: private symbol _AXUIElementGetWindow is unavailable; Accessibility window ID matching is disabled\n",
+                );
+                return None;
+            }
             // SAFETY: `_AXUIElementGetWindow` has C signature `(AXUIElementRef, CGWindowID*) -> AXError`.
-            (!symbol.is_null()).then(|| unsafe { std::mem::transmute(symbol) })
+            Some(unsafe { std::mem::transmute::<*mut libc::c_void, WindowIdFunction>(symbol) })
         })
         .as_ref()?;
     let mut window_id = 0;

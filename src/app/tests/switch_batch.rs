@@ -215,7 +215,7 @@ fn a_switch_cancelled_mid_park_restores_the_moved_and_forgets_the_unmoved() {
         panic!("the switch went through");
     };
 
-    assert!(error.contains("cancelled"), "{error}");
+    assert_eq!(error, WorkerError::Cancelled);
     for (window, frame) in outgoing.iter().zip(before) {
         assert!(!runtime.parked.contains_key(window), "{window:?}");
         assert_eq!(runtime.backend.frames[window], frame, "{window:?}");

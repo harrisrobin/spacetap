@@ -38,7 +38,7 @@ fn number_style() -> TextStyle {
     }
 }
 
-/// Each app once, in tile order, then the floating ones.
+/// Each app once, in stable layout order (tiles, then floating).
 #[must_use]
 pub fn apps(entry: &UiHudWorkspace) -> Vec<&str> {
     let mut apps: Vec<&str> = Vec::new();
@@ -51,7 +51,31 @@ pub fn apps(entry: &UiHudWorkspace) -> Vec<&str> {
             apps.push(bundle);
         }
     }
+    // If Fullscreen Layout has more than MAX_APPS distinct apps and the front window's
+    // app was truncated past the cap, replace the final slot so the active pill still
+    // shows a bright front icon rather than dimming all 12 visible icons.
+    if entry.fullscreen
+        && let Some(front_bundle) = entry.front().and_then(|tile| tile.bundle.as_deref())
+        && !apps.contains(&front_bundle)
+        && let Some(last) = apps.last_mut()
+    {
+        *last = front_bundle;
+    }
     apps
+}
+
+/// Whether `bundle` sits behind the front window in an active Fullscreen Layout pill.
+/// Inactive pills are already dimmed as a whole, and floating windows sit above the stack,
+/// so only non-front tiled-only apps in the active Fullscreen pill dim.
+#[must_use]
+pub(super) fn is_behind_fullscreen(entry: &UiHudWorkspace, current: bool, bundle: &str) -> bool {
+    if !current || !entry.fullscreen || entry.tiles.len() <= 1 {
+        return false;
+    }
+    let Some(front_bundle) = entry.front().and_then(|tile| tile.bundle.as_deref()) else {
+        return false;
+    };
+    bundle != front_bundle && !entry.floating.iter().any(|floating| floating == bundle)
 }
 
 fn number_width(label: &str) -> f32 {
@@ -107,7 +131,7 @@ pub fn track_with_mode(
         }
         cells.push(
             group(
-                entry.workspace,
+                entry,
                 &label,
                 number,
                 width,
@@ -151,7 +175,7 @@ pub fn track_with_mode(
 
 #[allow(clippy::too_many_arguments)]
 fn group(
-    workspace: WorkspaceId,
+    entry: &UiHudWorkspace,
     label: &str,
     number: f32,
     width: f32,
@@ -160,6 +184,7 @@ fn group(
     current: bool,
     interactive: bool,
 ) -> El {
+    let workspace = entry.workspace;
     let digit_w = if apps.is_empty() { width } else { number };
     let digits = row().key("number").w(digit_w).h(16.0).center().child(
         text(label.to_owned())
@@ -196,10 +221,12 @@ fn group(
                 .pl(NUMBER_GAP)
                 .gap(ICON_GAP)
                 .center_y()
-                .children(
-                    apps.iter()
-                        .map(|bundle| app_icon(icons, workspace, bundle, ICON, interactive)),
-                ),
+                .children(apps.iter().map(|bundle| {
+                    let dimmed = is_behind_fullscreen(entry, current, bundle);
+                    app_icon(icons, workspace, bundle, ICON, interactive)
+                        .opacity(if dimmed { DIM } else { 1.0 })
+                        .opacity_motion(GROUP)
+                })),
         );
     }
     group

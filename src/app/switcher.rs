@@ -168,6 +168,7 @@ impl UiSwitcherDisplay {
                     UiHudWorkspace {
                         workspace: ws.workspace,
                         fullscreen: ws.fullscreen,
+                        front_tile: ws.front_tile,
                         tiles: ws.tiles.iter().map(|t| t.tile.clone()).collect(),
                         floating,
                     }
@@ -183,12 +184,36 @@ impl UiSwitcherDisplay {
 pub struct UiSwitcherWorkspace {
     pub workspace: WorkspaceId,
     pub fullscreen: bool,
+    /// In Fullscreen Layout, the slot key of the window currently in front.
+    pub front_tile: Option<u64>,
     /// The Workspace HUD's tiles, in its order and preview space.
     pub tiles: Vec<UiSwitcherTile>,
     /// The workspace's floats, one chip each.
     pub floating: Vec<UiSwitcherFloat>,
     /// The best rank of any window here: how recently the workspace was used.
     pub rank: Option<usize>,
+}
+
+impl UiSwitcherWorkspace {
+    /// Unvisited tiles in preference order: in Fullscreen Layout, the front tile first
+    /// (when unvisited), followed by the remaining unvisited tiles in layout order.
+    pub fn unvisited_tiles(&self) -> impl Iterator<Item = &UiSwitcherTile> {
+        let front_tile = self
+            .fullscreen
+            .then_some(self.front_tile)
+            .flatten()
+            .and_then(|key| {
+                self.tiles
+                    .iter()
+                    .find(|tile| tile.tile.key == key && tile.rank.is_none())
+            });
+        let front_key = front_tile.map(|tile| tile.tile.key);
+        front_tile.into_iter().chain(
+            self.tiles
+                .iter()
+                .filter(move |tile| tile.rank.is_none() && Some(tile.tile.key) != front_key),
+        )
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -309,7 +334,7 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
         outputs: macos::DisplayOutputs,
         cancelled: &AtomicBool,
         origin: super::commands::CommandOrigin,
-    ) -> Result<CycleStatus, String> {
+    ) -> Result<CycleStatus, WorkerError> {
         let window = self
             .switch_target_window(workspace, target)
             .ok_or_else(|| format!("Workspace {workspace} has no {target}"))?;
@@ -329,7 +354,7 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
         place: UiSwitcherDrop,
         outputs: macos::DisplayOutputs,
         cancelled: &AtomicBool,
-    ) -> Result<CycleStatus, String> {
+    ) -> Result<CycleStatus, WorkerError> {
         let UiSwitcherDrop {
             workspace,
             target,
@@ -346,7 +371,8 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
         if toggle && !here && !self.is_visible(to, &outputs) {
             return Err(format!(
                 "Workspace {to} is not on screen, so its windows cannot float or tile from here"
-            ));
+            )
+            .into());
         }
         let mut status = None;
         if toggle && (!moves || here) {
@@ -365,23 +391,45 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
         Ok(status.unwrap_or_else(|| self.status(0, &outputs)))
     }
 
-    /// What a worker command publishes: its result, the debug state, and the Desk Switcher's
-    /// snapshot read at the same effective focus the debug state's targets were, without
-    /// asking Accessibility a second time.
+    /// What a worker command publishes: its result, plus the Desk Switcher snapshot
+    /// (only when `[labs] command_tab` or `[labs] swipe_scrub` is enabled and not
+    /// mid-drag-preview) and live focus cues (only when a focus Lab is enabled).
+    /// When neither needs focus, avoids any extra Accessibility IPC.
     pub(super) fn published_status(
         &mut self,
-        result: Result<CycleStatus, String>,
+        result: Result<CycleStatus, WorkerError>,
         outputs: &macos::DisplayOutputs,
+        include_switcher: bool,
     ) -> WorkerResult {
-        let debug = self.debug_state(outputs);
-        let reported = debug.focused().cloned();
-        let focused = self
-            .effective_focus(reported.clone())
-            .filter(|_| !self.empty_choice_stands(reported.as_ref()));
+        let cues_cache = self.cycle_cues_cache.take();
+        let labs = self.config.labs();
+        let want_switcher = include_switcher && (labs.command_tab || labs.swipe_scrub);
+        let want_focus_cues = labs.focus_border || labs.dim_inactive_displays;
+        let (switcher, focus_cues) = if want_switcher || want_focus_cues {
+            let reported = self.backend.focused_window();
+            let focused = self
+                .effective_focus(reported.clone())
+                .filter(|_| !self.empty_choice_stands(reported.as_ref()));
+            let focus_cues = if want_focus_cues {
+                self.focus_cues_with(
+                    outputs,
+                    reported.as_ref(),
+                    focused.as_ref(),
+                    cues_cache.as_ref(),
+                )
+            } else {
+                UiFocusCues::default()
+            };
+            let switcher =
+                want_switcher.then(|| Box::new(self.switcher_snapshot(outputs, focused.as_ref())));
+            (switcher, focus_cues)
+        } else {
+            (None, UiFocusCues::default())
+        };
         WorkerResult::Status {
             result,
-            switcher: Box::new(self.switcher_snapshot(outputs, focused.as_ref())),
-            debug: Box::new(debug),
+            switcher,
+            focus_cues: Box::new(focus_cues),
         }
     }
 
@@ -451,14 +499,10 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
         let mut unvisited = Vec::new();
         for layout in displays.iter().flat_map(|display| &display.workspaces) {
             let workspace = layout.workspace;
-            let tiles = layout
-                .tiles
-                .iter()
-                .filter(|tile| tile.rank.is_none())
-                .filter_map(|tile| {
-                    let target = SwitchWindowTarget::Slot(crate::SlotId(tile.tile.key));
-                    Some((target, tile.window?, tile.tile.bundle.clone()))
-                });
+            let tiles = layout.unvisited_tiles().filter_map(|tile| {
+                let target = SwitchWindowTarget::Slot(crate::SlotId(tile.tile.key));
+                Some((target, tile.window?, tile.tile.bundle.clone()))
+            });
             let floats = layout
                 .floating
                 .iter()
@@ -554,6 +598,7 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
         UiSwitcherWorkspace {
             workspace,
             fullscreen: layout.fullscreen,
+            front_tile: layout.front_tile,
             tiles,
             floating,
             rank,

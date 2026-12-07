@@ -124,7 +124,7 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
         arrangement: &Arrangement,
         outputs: macos::DisplayOutputs,
         cancelled: &AtomicBool,
-    ) -> Result<CycleStatus, String> {
+    ) -> Result<CycleStatus, WorkerError> {
         let observation = self
             .backend
             .snapshot(0, &outputs)

@@ -47,7 +47,9 @@ ignored):
   [Configuration](configuration.md#current-schema)). A `tile` rule tiles any of them, placing a
   window that refuses or resets resize at its tile's origin at its own size.
 - **Ignored (global):** Non-zero window layers (`kCGWindowLayer != 0`, such as Picture-in-Picture or
-  popped-out Slack Huddles), `AXUnknown` popups (anchored browser toolbar popups, Find-in-Page bars,
+  popped-out Slack Huddles — though off-screen modal dialogs on layers 3 and 8, such as JetBrains
+  exit prompts and AppKit modal panels, are rescued onto screen when their app's workspace restores
+  or receives focus), `AXUnknown` popups (anchored browser toolbar popups, Find-in-Page bars,
   tooltips), sheets (`AXSheet`), popovers (`AXPopover`), buttonless accessory-app windows,
   `ignore`-rule matches, and apps with incomplete Accessibility support.
 

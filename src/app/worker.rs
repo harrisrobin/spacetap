@@ -9,6 +9,7 @@ pub(super) fn spawn_worker(
     parked: HashMap<crate::PhysicalWindowId, crate::Rect>,
     config: Config,
     workspace_state: Option<crate::workspace::WorkspaceState>,
+    initial_outputs: Option<macos::DisplayOutputs>,
     bridge: UiBridge,
 ) {
     thread::spawn(move || {
@@ -18,6 +19,9 @@ pub(super) fn spawn_worker(
             let mut runtime = WorkspaceRuntime::new(scope, parked, config, workspace_state);
             runtime.restore_window_memory(load_window_memory());
             runtime.journal_start(!restore_on_start);
+            if let Some(outputs) = initial_outputs {
+                runtime.note_outputs(&outputs);
+            }
             // Windows still parked afterwards are retried by the paused loop's
             // restore or, while tiling, by each cycle's unowned-window recovery.
             if restore_on_start {

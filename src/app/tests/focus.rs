@@ -252,7 +252,7 @@ fn a_follow_cancelled_by_the_activation_it_answers_follows_on_the_next_cycle() {
     bind(&mut runtime, target, &notified);
 
     let error = runtime.cycle(outputs(), &cancelled).err().unwrap();
-    assert!(error.ends_with("cancelled"), "{error}");
+    assert_eq!(error, WorkerError::Cancelled);
     // The cancelled switch rolled back: the old workspace stays up and the
     // window keeps its recovery frame.
     assert_eq!(
@@ -298,7 +298,7 @@ fn a_follow_that_fails_while_an_activation_cancels_stays_suppressed() {
 
     let error = runtime.cycle(outputs(), &cancelled).err().unwrap();
 
-    assert!(!error.ends_with("cancelled"), "{error}");
+    assert!(!error.is_cancelled(), "{error}");
     assert!(cancelled.load(Ordering::Acquire));
     assert_eq!(runtime.focus.guarded_window().cloned(), Some(notified));
 }

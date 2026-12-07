@@ -133,7 +133,7 @@ fn with_no_window_focused_switch_steps_the_display_switched_to_last_and_move_ref
         &AtomicBool::new(false),
     );
     assert_eq!(
-        refused.err().as_deref(),
+        refused.err().as_ref().and_then(WorkerError::as_message),
         Some("Focused window is unavailable")
     );
     assert_eq!(

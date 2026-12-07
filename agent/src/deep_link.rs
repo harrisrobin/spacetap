@@ -18,9 +18,11 @@ impl Ui {
         self.overlay_preview = None;
         self.switcher_preview = None;
         let pane = match target.pane {
-            Some(deep_pane) => match Pane::from_deep_link(deep_pane) {
-                Some(pane) if pane.visible(self.doc.labs()) => pane,
-                Some(pane) => {
+            Some(deep_pane) => {
+                let pane = Pane::from_deep_link(deep_pane);
+                if pane.visible(self.doc.labs()) {
+                    pane
+                } else {
                     let line = format!(
                         "spaceman: deep link pane '{}' is behind an off [labs] switch; opening General\n",
                         pane.key()
@@ -31,18 +33,7 @@ impl Ui {
                     ));
                     Pane::General
                 }
-                None => {
-                    let line = format!(
-                        "spaceman: deep link pane '{}' is not registered in this build; opening General\n",
-                        deep_pane.as_str()
-                    );
-                    drop(std::io::Write::write_all(
-                        &mut std::io::stderr().lock(),
-                        line.as_bytes(),
-                    ));
-                    Pane::General
-                }
-            },
+            }
             None => {
                 if let Some(note) = &target.diagnostic {
                     let line = format!("spaceman: deep link: {note}\n");

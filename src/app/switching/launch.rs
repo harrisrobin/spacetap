@@ -14,7 +14,7 @@ pub(in crate::app) const LAUNCH_DEBOUNCE: Duration = Duration::from_millis(1500)
 /// How long a workspace-triggered launch routes the app's arriving initial window.
 pub(in crate::app) const LAUNCH_ROUTE_TIMEOUT: Duration = Duration::from_secs(15);
 
-type CachedServerFrames = Option<Option<HashMap<u32, crate::Rect>>>;
+pub(in crate::app) type CachedServerFrames = Option<Option<HashMap<u32, crate::Rect>>>;
 
 #[derive(Clone, Debug)]
 pub(in crate::app) struct PendingLaunch {
@@ -30,7 +30,7 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
         outputs: macos::DisplayOutputs,
         cancelled: &AtomicBool,
         origin: CommandOrigin,
-    ) -> Result<CycleStatus, String> {
+    ) -> Result<CycleStatus, WorkerError> {
         let prior = self.active_always_on_choice();
         let workspace = self.resolve_switch_workspace(workspace, &outputs);
         let launch_bundle = self
@@ -303,7 +303,7 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
         matched
     }
 
-    fn window_is_alive(
+    pub(in crate::app) fn window_is_alive(
         &mut self,
         window: &crate::PhysicalWindowId,
         server_frames: &mut CachedServerFrames,

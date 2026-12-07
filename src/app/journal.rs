@@ -291,7 +291,10 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
             let Some(frame) = server_frames.get(&tile.window.window_id).copied() else {
                 continue;
             };
-            if self.constrained[tile.workspace.index()].contains_key(&tile.window) {
+            if self.frame_state[tile.workspace.index()]
+                .constrained
+                .contains_key(&tile.window)
+            {
                 if !self.workspaces.deck(tile.workspace).is_monocle()
                     && let Some((_, arranged)) = windows.iter().find(|(id, _)| id == &tile.window)
                     && windows.iter().any(|(other, entry)| {

@@ -69,14 +69,17 @@ impl HudSink for LiveHudSink {
 
     fn set_app_place(&self, bundle_id: &str, place: Option<Place>) -> Result<(), String> {
         let mut doc = crate::rules::Doc::load();
-        doc.set_app_place(bundle_id, place);
-        doc.save()?;
+        doc.edit_and_save(|doc| {
+            doc.set_app_place(bundle_id, place);
+            Ok(())
+        })?;
         self.bridge.send(spaceman::app::UiAction::Retile);
-        self.window.update_if(|ui, _| {
+        self.window.update_if(move |ui, _| {
             if ui.drag.is_some() {
+                ui.doc.mark_reload_pending();
                 return false;
             }
-            ui.doc = crate::rules::Doc::load();
+            ui.doc = doc.clone();
             ui.look_up_apps();
             true
         });

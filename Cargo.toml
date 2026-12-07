@@ -1,6 +1,6 @@
 [package]
 name = "spaceman"
-version = "0.3.9"
+version = "0.3.10"
 edition = "2024"
 rust-version = "1.100"
 license = "MIT"
@@ -8,6 +8,11 @@ description = "A macOS tiling window manager with stable logical windows"
 repository = "https://github.com/anomalyco/spaceman"
 publish = false
 default-run = "spaceman"
+
+[features]
+default = []
+# Unwired interactive motion foundation (motion, display_link, presenter).
+motion = []
 
 [build-dependencies]
 cc = "1"

@@ -56,6 +56,7 @@ pub enum CardContent {
     FullscreenSingle(TileBox),
     FullscreenDeck {
         hero_rect: [f32; 4],
+        front_slot: Option<u64>,
         chips: Vec<TileBox>,
     },
     Empty,
@@ -401,6 +402,7 @@ impl CanvasLayout {
             .collect();
         CardContent::FullscreenDeck {
             hero_rect: [hero_x, hero_y, hero_w, hero_h],
+            front_slot: ws.front_tile,
             chips,
         }
     }

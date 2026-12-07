@@ -64,9 +64,11 @@ fn tile_rule_parses_and_rejects_a_workspace() {
         WindowDisposition::Managed
     );
     assert_eq!(
-        Config::parse("version = 1\n[[rules]]\nbundle_id = 'x'\naction = 'tile'\nworkspace = 2")
-            .err()
-            .as_deref(),
+        Config::parse(
+            "version = 1\n[[rules]]\nbundle_id = 'com.example.x'\naction = 'tile'\nworkspace = 2"
+        )
+        .err()
+        .as_deref(),
         Some("tile rule cannot specify workspace")
     );
 }
@@ -105,9 +107,11 @@ fn pin_rule_parses_and_rejects_a_workspace() {
         WindowDisposition::Pinned
     );
     assert_eq!(
-        Config::parse("version = 1\n[[rules]]\nbundle_id = 'x'\naction = 'pin'\nworkspace = 2")
-            .err()
-            .as_deref(),
+        Config::parse(
+            "version = 1\n[[rules]]\nbundle_id = 'com.example.x'\naction = 'pin'\nworkspace = 2"
+        )
+        .err()
+        .as_deref(),
         Some("pin rule cannot specify workspace")
     );
 }
@@ -127,7 +131,8 @@ fn route_windows_key_is_route_only_and_routes_every_window_when_all() {
     assert!(routes_all(&format!(
         "version = 1\n{rule}\nwindows = 'all'\n"
     )));
-    let float = "version = 1\n[[rules]]\nbundle_id = 'a'\naction = 'float'\nwindows = 'all'";
+    let float =
+        "version = 1\n[[rules]]\nbundle_id = 'com.example.a'\naction = 'float'\nwindows = 'all'";
     let error = Config::parse(float).unwrap_err();
     assert_eq!(error, "float rule cannot specify windows");
     assert!(Config::parse(&format!("version = 1\n{rule}\nwindows = 'some'\n")).is_err());
@@ -186,12 +191,17 @@ fn rejects_invalid_rules_and_workspaces() {
     assert!(Config::parse("version = 2").is_err());
     assert!(Config::parse("version = 1\n[[rules]]\naction = 'float'").is_err());
     assert!(
-        Config::parse("version = 1\n[[rules]]\nbundle_id = 'x'\naction = 'route'\nworkspace = 11")
-            .is_err()
+        Config::parse("version = 1\n[[rules]]\nbundle_id = 'Safari'\naction = 'float'").is_err()
     );
     assert!(
         Config::parse(
-            "version = 1\n[[rules]]\nbundle_id = 'x'\naction = 'route'\nworkspace = 'AA'"
+            "version = 1\n[[rules]]\nbundle_id = 'com.example.x'\naction = 'route'\nworkspace = 11"
+        )
+        .is_err()
+    );
+    assert!(
+        Config::parse(
+            "version = 1\n[[rules]]\nbundle_id = 'com.example.x'\naction = 'route'\nworkspace = 'AA'"
         )
         .is_err()
     );

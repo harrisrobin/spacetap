@@ -1,6 +1,15 @@
 //! Pure input state: previews may be skipped, but completed gestures and key
 //! commands retain their arrival order until dispatched or explicitly cleared.
-use std::{collections::VecDeque, time::Instant};
+use std::{
+    collections::VecDeque,
+    time::{Duration, Instant},
+};
+
+/// How long after the last pointer movement a held gesture keeps sampling
+/// WindowServer frames while unclassified or resizing, so apps that commit
+/// `CGWindowBounds` asynchronously 1–3 ticks behind the cursor still classify
+/// drags and settle sibling resize previews.
+const FRAME_SETTLE_WINDOW: Duration = Duration::from_millis(200);
 
 use super::{FinalGesture, WorkerAction};
 use crate::{PhysicalWindowId, Rect, swipe::Fingers};
@@ -169,6 +178,17 @@ pub(super) fn held_by_space_change(
     (now < until).then_some(until)
 }
 
+/// The workspace `input` switches to, if it is a plain workspace switch.
+pub(super) const fn switch_target(input: &QueuedInput) -> Option<crate::WorkspaceId> {
+    let QueuedInput::Action(action) = input else {
+        return None;
+    };
+    match action {
+        WorkerAction::SwitchWorkspace(ws) | WorkerAction::SelectWorkspace(ws) => Some(*ws),
+        _ => None,
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) enum QueuedInput {
     Action(WorkerAction),
@@ -199,8 +219,36 @@ impl InputQueue {
         self.0.is_empty()
     }
 
+    pub(super) fn has_gesture(&self) -> bool {
+        self.0
+            .iter()
+            .any(|input| matches!(input, QueuedInput::Gesture(_)))
+    }
+
+    pub(super) fn has_window_overlay_snapshot(&self) -> bool {
+        self.0.iter().any(|input| {
+            matches!(
+                input,
+                QueuedInput::Action(WorkerAction::WindowOverlay(
+                    super::WindowOverlayCommand::Snapshot
+                ))
+            )
+        })
+    }
+
     pub(super) fn clear(&mut self) {
         self.0.clear();
+    }
+
+    /// Drop every queued switch to `target` after a switch there failed:
+    /// replaying each one would stall on the same unanswering app again, so
+    /// a few presses during one stall became a long freeze (#899). Switches
+    /// elsewhere and every other input keep their order. Returns how many
+    /// were dropped.
+    pub(super) fn drop_switches_to(&mut self, target: crate::WorkspaceId) -> usize {
+        let before = self.0.len();
+        self.0.retain(|input| switch_target(input) != Some(target));
+        before - self.0.len()
     }
 
     pub(super) fn has_select_workspace(&self, target: crate::WorkspaceId) -> bool {
@@ -230,6 +278,9 @@ struct Gesture {
     last_preview: Option<FinalGesture>,
     bounds: Option<PointerBounds>,
     start_point: Option<(i32, i32)>,
+    last_point: Option<(i32, i32)>,
+    last_moved_at: Option<Instant>,
+    last_sampled_point: Option<(i32, i32)>,
     pressed_at: Option<Instant>,
 }
 
@@ -280,23 +331,83 @@ impl GestureTracker {
             last_preview: None,
             bounds: start_point.map(PointerBounds::point),
             start_point,
+            last_point: start_point,
+            last_moved_at: None,
+            last_sampled_point: start_point,
             pressed_at,
         });
     }
 
     /// Record a pointer sample while the gesture is active, even when the
     /// worker is too busy to accept a preview tick.
+    #[cfg(test)]
     pub(super) fn observe_point(&mut self, point: (i32, i32)) {
+        self.observe_point_at(point, Instant::now());
+    }
+
+    pub(super) fn observe_point_at(&mut self, point: (i32, i32), now: Instant) {
         if let Some(gesture) = self.active.as_mut() {
             match &mut gesture.bounds {
                 Some(bounds) => bounds.extend(point),
                 None => gesture.bounds = Some(PointerBounds::point(point)),
+            }
+            if gesture.last_point != Some(point) {
+                gesture.last_point = Some(point);
+                gesture.last_moved_at = Some(now);
             }
         }
     }
 
     pub(super) fn is_active(&self) -> bool {
         self.active.is_some()
+    }
+
+    /// Whether a held-button preview tick should pay for a full
+    /// `CGWindowListCopyWindowInfo` snapshot. Skips stationary holds and
+    /// sub-threshold micro-jitter before any drag or resize starts, and skips
+    /// unchanged points once classified as a `Drop`, while continuing to sample
+    /// for [`FRAME_SETTLE_WINDOW`] after movement while unclassified or resizing
+    /// so async app frame commits never get dropped.
+    pub(super) fn should_sample_frames(&self, point: Option<(i32, i32)>, now: Instant) -> bool {
+        let Some(gesture) = self.active.as_ref() else {
+            return false;
+        };
+        let Some(point) = point else {
+            return true;
+        };
+        if gesture.chosen.is_none()
+            && let Some(start) = gesture.start_point
+            && (point.0 - start.0).abs().max((point.1 - start.1).abs()) < 2
+        {
+            return false;
+        }
+        if gesture.last_sampled_point != Some(point) {
+            return true;
+        }
+        let is_classified_drop = gesture.chosen.is_some_and(|index| {
+            gesture.candidates[index].dragged && !gesture.candidates[index].resized
+        });
+        if is_classified_drop {
+            return false;
+        }
+        gesture
+            .last_moved_at
+            .is_some_and(|moved| now.saturating_duration_since(moved) <= FRAME_SETTLE_WINDOW)
+    }
+
+    /// Marks `point` as sampled after `window_server_frames()` actually succeeded.
+    pub(super) fn note_frames_sampled(&mut self, point: Option<(i32, i32)>) {
+        if let Some(gesture) = self.active.as_mut() {
+            gesture.last_sampled_point = point;
+        }
+    }
+
+    /// Whether the pointer has actually started moving or resizing a window (as opposed to an
+    /// ordinary click, text selection, or slider drag inside a window).
+    pub(super) fn is_dragging(&self) -> bool {
+        self.active
+            .as_ref()
+            .is_some_and(|gesture| gesture.chosen.is_some())
     }
 
     pub(super) fn has_drop_preview(&self) -> bool {
@@ -451,6 +562,56 @@ mod tests {
     }
 
     #[test]
+    fn should_sample_frames_skips_stationary_and_subthreshold_holds() {
+        let t0 = Instant::now();
+        let mut tracker = GestureTracker::default();
+        assert!(!tracker.should_sample_frames(Some((100, 100)), t0));
+        tracker.begin_at(
+            vec![(
+                window(),
+                Rect {
+                    x: 0,
+                    y: 0,
+                    width: 400,
+                    height: 400,
+                },
+            )],
+            Some((100, 100)),
+        );
+        // Stationary at mouse-down point: skip CG snapshot.
+        assert!(!tracker.should_sample_frames(Some((100, 100)), t0));
+        // 1 px micro-jitter before any drag starts: skip CG snapshot.
+        assert!(!tracker.should_sample_frames(Some((101, 100)), t0));
+        // Moving >= 2 px samples; while unclassified, keeps sampling during the
+        // settle window for async app frame commits, then stops once settled.
+        let t1 = t0 + Duration::from_millis(25);
+        tracker.observe_point_at((110, 100), t1);
+        assert!(tracker.should_sample_frames(Some((110, 100)), t1));
+        tracker.note_frames_sampled(Some((110, 100)));
+        assert!(tracker.should_sample_frames(Some((110, 100)), t1 + Duration::from_millis(50)));
+        assert!(!tracker.should_sample_frames(
+            Some((110, 100)),
+            t1 + FRAME_SETTLE_WINDOW + Duration::from_millis(1)
+        ));
+        // Once classified as a Drop, stationary pointer skips immediately.
+        let _ = tracker.preview(
+            |_| {
+                Some(Rect {
+                    x: 10,
+                    y: 0,
+                    width: 400,
+                    height: 400,
+                })
+            },
+            Some((110, 100)),
+        );
+        assert!(!tracker.should_sample_frames(Some((110, 100)), t1 + Duration::from_millis(25)));
+        // Moving again resumes sampling.
+        tracker.observe_point_at((120, 100), t1 + Duration::from_millis(50));
+        assert!(tracker.should_sample_frames(Some((120, 100)), t1 + Duration::from_millis(50)));
+    }
+
+    #[test]
     fn edge_grabbed_from_outside_the_window_resizes_it_not_the_window_in_front() {
         // The pointer is in the gap or over the neighbor, which sorts first.
         let mut tracker = GestureTracker::default();
@@ -512,6 +673,34 @@ mod tests {
             tracker.finish(frames(start(), narrower), None),
             Some(FinalGesture::Resize(neighbor(), narrower))
         );
+    }
+
+    /// #899: presses queued behind a switch that failed on an unanswering
+    /// app are not replayed one stall after another; other input stays.
+    #[test]
+    fn a_failed_switch_drops_only_queued_switches_to_its_workspace() {
+        let one = WorkspaceId::new(1).unwrap();
+        let two = WorkspaceId::new(2).unwrap();
+        let mut queue = InputQueue::default();
+        for action in [
+            WorkerAction::SwitchWorkspace(one),
+            WorkerAction::ToggleLayout,
+            WorkerAction::SelectWorkspace(one),
+            WorkerAction::SwitchWorkspace(two),
+            WorkerAction::SwitchWorkspace(one),
+        ] {
+            queue.push(QueuedInput::Action(action)).unwrap();
+        }
+        assert_eq!(queue.drop_switches_to(one), 3);
+        assert_eq!(
+            queue.pop(),
+            Some(QueuedInput::Action(WorkerAction::ToggleLayout))
+        );
+        assert_eq!(
+            queue.pop(),
+            Some(QueuedInput::Action(WorkerAction::SwitchWorkspace(two)))
+        );
+        assert!(queue.is_empty());
     }
 
     #[test]

@@ -48,7 +48,9 @@ its tiles in stable order (if focus is on another display, the first press bring
 second cycles); clicking an active workspace in the menu bar or HUD keeps current focus. Choosing an
 empty workspace makes it the target for subsequent commands until another window takes focus.
 Externally activating a window on a hidden workspace (via the Dock, notifications, or native
-`⌘Tab`) switches its display to that workspace; pinned windows never trigger a switch.
+`⌘Tab`) switches its display to that workspace; pinned windows never trigger a switch. Closing,
+minimizing, or hiding the focused window (tiled, floating, or ignored) keeps its workspace shown
+even when macOS hands focus to another window of the same app on a hidden workspace.
 `Option+Shift+Tab` (`ctl move-workspace`) moves the focused workspace to another display, promotes
 the source display's previous workspace, parks the displaced target workspace, preserves Fullscreen
 Layout and focus, and persists the monitor assignment (or swaps matching `1`–`10` workspaces when
@@ -76,8 +78,9 @@ float so its center lands on another display hands it to that display's visible 
 dropped frame.
 
 **Reflow, sizing, and pointer drags:** Minimizing (`⌘M`) or hiding (`⌘H`) reflows siblings
-immediately (macOS native fullscreen retires the slot after 2 s; on exit the window returns to its
-previous split position beside the same neighbors), and
+immediately (macOS native fullscreen retires the slot after 2 s; on exit the window returns to the
+workspace it left, even if another workspace is showing by then, and to its previous split position
+beside the same neighbors), and
 returning to another macOS Space restores saved splits, weights, Fullscreen Layout, and focus when
 the same live windows remain. `Option+Shift+H/J/K/L` swaps or nests tiles and crosses onto adjacent
 displays. When a window refuses its assigned size, Spaceman expands that tile to its minimum and
@@ -186,9 +189,11 @@ The menu-bar item shows active workspace/layout glyphs (`Settings › General �
 
 - `Setup Tour…` (shown while Accessibility permission is missing)
 - Per-display active and occupied workspaces (while tiling), with app icons and shortcut hints
-- `Pause Tiling` / `Resume Tiling` (when first-run setup was skipped before arranging, `Resume
-  Tiling` and Settings' `Automatic tiling` switch open the `Your workspaces` preview first;
-  `spaceman ctl resume` resumes directly and clears `paused-after-skip`)
+- `Pause Tiling` / `Resume Tiling` (when first-run setup was closed before starting or rolled
+  back with `Undo & restore`, `Resume Tiling` and Settings' `Automatic tiling` switch open the
+  `Your workspaces` preview where `Arrange & start` applies the suggestion and `Skip` starts
+  tiling without moving windows across workspaces; `spaceman ctl resume` resumes directly and clears
+  `paused-after-skip`)
 - `Workspace HUD` (toggles `settings.hud`; right-clicking an app icon inside the visible HUD capsule
   edits its `Float`/`Tile`, `Pin`/`Unpin`, or `Always open on Workspace N` rule)
 - `Launch at Login` (or `Launch at Login (Approval Required...)` to open Login Items settings)
@@ -214,7 +219,7 @@ links `~/.local/bin/spaceman`, and direct ZIP installs bundle
 | `spaceman ctl debug` | Print title-free displays, tiles, floats, directional `targets`, and `parking_exempt` JSON |
 | `spaceman ctl settings` | Print agent-only Settings state JSON |
 | `spaceman ctl switch WORKSPACE\|next\|prev` | Switch to workspace `1`–`10` / enabled `A`–`Z` (repeats cycle tiles), or step along the display |
-| `spaceman ctl switch-target WORKSPACE [--window ID \| --slot ID]` | Switch to `WORKSPACE` and focus one exact window or slot without repeat cycling |
+| `spaceman ctl switch-target WORKSPACE [--window ID \| --slot ID]` | Switch to `WORKSPACE` and focus one exact window or slot without repeat cycling; with `per_display_workspaces = true`, `1`–`10` means the focused display's workspace, or the display whose workspace of that number holds the window or slot |
 | `spaceman ctl back-and-forth` | Focus the previously focused workspace (`Option+Tab`) |
 | `spaceman ctl move-workspace [next\|prev\|DISPLAY]` | Move the focused workspace to another display (default `next`) |
 | `spaceman ctl move WORKSPACE\|next\|prev [--follow]` | Move the focused window to a workspace or step along its display |
@@ -265,7 +270,7 @@ feature, or Lab:
 - `spaceman://settings[/<pane>[/<focus>]]`: `general`, `layout`, `rules`, `workspaces`,
   `shortcuts`, `activity` (falls back to `general` while `[labs] activity = false`), or `labs`
 - `spaceman://labs[/<slug>]`: `scratchpad`, `activity`, `focus-follows-mouse`, `window-overlay`,
-  `command-tab`, or `swipe-scrub`
+  `command-tab`, `swipe-scrub`, `focus-border`, or `dim-inactive-displays`
 - `spaceman://features/<slug>`: feature jump such as `workspaces`, `rules`, `shortcuts`, `gaps`,
   `hud`, `menu-bar-icon`, `mouse-follows-focus`, or `single-window-height`
 

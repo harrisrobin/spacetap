@@ -13,11 +13,13 @@ mod deep_link;
 #[cfg(test)]
 mod design_tokens;
 mod drag_overlay;
+mod focus_overlay;
 #[cfg(target_os = "macos")]
 mod host;
 mod hud;
 mod map;
 mod onboarding;
+mod overlay;
 mod panes;
 mod playground;
 mod rules;
@@ -67,6 +69,7 @@ pub struct Ui {
     hud_driver: Option<hud::HudDriver>,
     window_overlay: Option<window_overlay::WindowOverlayDriver>,
     drag_overlay: Option<drag_overlay::DragOverlayDriver>,
+    focus_overlay: Option<focus_overlay::FocusOverlayDriver>,
     switcher_driver: Option<switcher::SwitcherDriver>,
     pub hud_preview: Option<hud::HudPreview>,
     /// The window overlay's Playground stage.
@@ -74,6 +77,7 @@ pub struct Ui {
     /// The Desk Switcher's Playground stage.
     pub switcher_preview: Option<switcher::SwitcherPreview>,
     frame_remembered: bool,
+    undo_seq: u64,
     pub tour: Option<onboarding::Tour>,
     pub drag: Option<map::Drag>,
     pub menu: Option<Menu>,
@@ -125,11 +129,13 @@ impl Ui {
             hud_driver: None,
             window_overlay: None,
             drag_overlay: None,
+            focus_overlay: None,
             switcher_driver: None,
             hud_preview: None,
             overlay_preview: None,
             switcher_preview: None,
             frame_remembered: false,
+            undo_seq: 0,
             tour: None,
             drag: None,
             menu: None,
@@ -155,11 +161,13 @@ impl Ui {
     fn load_live(
         doc: Doc,
         bridge: UiBridge,
+        shared_apps: apps::SharedCatalog,
         initial_tour: Option<onboarding::Step>,
         accessibility: bool,
         initial_target: Option<spaceman::deep_link::OpenTarget>,
     ) -> Ui {
         let mut ui = Ui::new(doc, Some(bridge));
+        ui.apps = apps::Catalog::with_shared(shared_apps);
         ui.look_up_apps();
         if let Some(step) = initial_tour {
             ui.tour = Some(onboarding::Tour::from_launch(step, accessibility, &mut ui));
@@ -183,26 +191,23 @@ impl Ui {
     }
 
     pub fn start_tour(&mut self) {
-        self.sheet = None;
-        self.menu = None;
-        self.drag = None;
+        (self.sheet, self.menu, self.drag) = (None, None, None);
         self.flush_pending_reload();
-        // Re-running setup from Settings replaces a first-run tour, and that
-        // tour's hold on automatic tiling ends with it.
         if self.tour.as_ref().is_some_and(|tour| !tour.flow.manual()) {
-            onboarding::dismiss(self);
+            onboarding::sync_now(self);
+        } else if !self.fixture && spaceman::config::paused_after_skip() {
+            self.tour = Some(onboarding::Tour::resume_arrange(self));
+            onboarding::sync_now(self);
+        } else {
+            self.tour = Some(onboarding::Tour::manual(self));
         }
-        self.tour = Some(onboarding::Tour::manual(self));
     }
 
     /// Opens the Arrange preview board when resuming from a post-skip pause, keeping any
     /// already-open non-manual Arrange preview intact so tile edits are preserved.
     pub fn open_arrange_preview(&mut self) {
-        self.sheet = None;
-        self.menu = None;
-        self.drag = None;
-        self.hud_preview = None;
-        self.overlay_preview = None;
+        (self.sheet, self.menu, self.drag) = (None, None, None);
+        (self.hud_preview, self.overlay_preview) = (None, None);
         self.switcher_preview = None;
         self.flush_pending_reload();
         let keep_existing = self.tour.as_ref().is_some_and(|tour| {
@@ -239,6 +244,9 @@ impl Ui {
             // And the running built-in floats.
             self.default_floats_at = None;
         }
+        if pane == Pane::Activity {
+            self.activity.prepare_open(self.fixture);
+        }
     }
 
     /// Releases the first-run setup tour's hold on automatic tiling.
@@ -262,8 +270,10 @@ impl Ui {
     }
 
     /// Pauses tiling and puts every window back where it was before the arrangement.
-    pub fn undo_arrangement(&self) {
+    pub fn undo_arrangement(&mut self) -> u64 {
+        self.undo_seq = self.undo_seq.wrapping_add(1);
         self.send_action(UiAction::UndoArrangement);
+        self.undo_seq
     }
 
     /// Restores every window, then quits Spaceman.
@@ -504,7 +514,8 @@ fn poll(ui: &mut Ui, clock: f64, tx: &mut Tx) -> bool {
         return changed;
     };
     let news = bridge.take_news();
-    if let Some(snapshot) = news.snapshot {
+    if let Some(mut snapshot) = news.snapshot {
+        onboarding::filter_agent_snapshot(ui, &mut snapshot);
         if let Some(driver) = &ui.hud_driver {
             driver.set_enabled(snapshot.hud);
         }
@@ -514,9 +525,7 @@ fn poll(ui: &mut Ui, clock: f64, tx: &mut Tx) -> bool {
             changed |= onboarding::poll(ui, tx);
         }
     }
-    if let Some(switcher_state) = news.switcher
-        && let Some(driver) = &ui.switcher_driver
-    {
+    if let (Some(switcher_state), Some(driver)) = (news.switcher, &ui.switcher_driver) {
         if switcher_state.open
             && let Some(hud) = &ui.hud_driver
         {
@@ -554,6 +563,11 @@ fn poll(ui: &mut Ui, clock: f64, tx: &mut Tx) -> bool {
         && let Some(driver) = &ui.drag_overlay
     {
         driver.apply(drag_outline);
+    }
+    if let Some(focus_cues) = news.focus_cues
+        && let Some(driver) = &ui.focus_overlay
+    {
+        driver.apply(focus_cues);
     }
     if let Some(inventory) = news.inventory {
         changed |= onboarding::inventory(ui, inventory);
@@ -611,8 +625,8 @@ fn on_close(ui: &mut Ui, _tx: &mut Tx) {
     ui.menu = None;
     ui.sheet = None;
     ui.flush_pending_reload();
-    // Closing the setup window dismisses the tour. A first-run tour that never reached
-    // Arrange & start leaves the windows where they are, paused (`onboarding::finish`).
+    // Closing the setup window dismisses the tour. A first-run tour closed before
+    // Arrange & start or Skip leaves the windows where they are, paused (`onboarding::finish`).
     onboarding::dismiss(ui);
     if let Some(window) = &ui.window {
         window.set_dock_icon(false);
@@ -689,17 +703,29 @@ pub(crate) fn live_app(
     let initial_style = doc.hud_style();
     let initial_position = doc.hud_position();
     let initial_command_tab = doc.labs().command_tab;
+    let shared_apps = apps::SharedCatalog::default();
+    let ui_apps = shared_apps.clone();
     let hud_bridge = bridge.clone();
     let mut app = base_app()
-        .init(move || Ui::load_live(doc, bridge, initial_tour, accessibility, initial_target))
+        .init(move || {
+            Ui::load_live(
+                doc,
+                bridge,
+                ui_apps,
+                initial_tour,
+                accessibility,
+                initial_target,
+            )
+        })
         .on_reopen(on_reopen)
         .on_open_url(deep_link::on_open_url);
     let overlay_bridge = hud_bridge.clone();
     let send: window_overlay::CommandSink = Arc::new(move |command| {
         overlay_bridge.send(UiAction::WindowOverlay(command));
     });
-    let overlay = window_overlay::install(&mut app, &send);
+    let overlay = window_overlay::install(&mut app, &send, shared_apps.clone());
     let drag_overlay = drag_overlay::install(&mut app);
+    let focus_overlay = focus_overlay::install(&mut app);
     let switcher_bridge = hud_bridge.clone();
     let switcher_send: switcher::CommandSink = Arc::new(move |action| match action {
         switcher::SwitcherAction::Hover(selection) => {
@@ -708,11 +734,19 @@ pub(crate) fn live_app(
         switcher::SwitcherAction::Commit(selection) => {
             switcher_bridge.send(UiAction::SwitcherCommit(selection));
         }
+        switcher::SwitcherAction::Cancel => {
+            switcher_bridge.send(UiAction::SwitcherCancel);
+        }
         switcher::SwitcherAction::Drop(drop) => {
             switcher_bridge.send(UiAction::SwitcherDrop(drop));
         }
     });
-    let switcher_driver = switcher::install(&mut app, initial_command_tab, &switcher_send);
+    let switcher_driver = switcher::install(
+        &mut app,
+        initial_command_tab,
+        &switcher_send,
+        shared_apps.clone(),
+    );
     let hud_sink = Arc::new(hud::LiveHudSink::new(hud_bridge, app.handle()));
     let hud_driver = hud::install(
         &mut app,
@@ -720,11 +754,13 @@ pub(crate) fn live_app(
         initial_style,
         initial_position,
         hud_sink,
+        shared_apps,
     );
     app.handle().update_if(move |ui, _| {
         ui.hud_driver = Some(hud_driver);
         ui.window_overlay = Some(overlay);
         ui.drag_overlay = Some(drag_overlay);
+        ui.focus_overlay = Some(focus_overlay);
         ui.switcher_driver = Some(switcher_driver);
         false
     });
@@ -818,8 +854,8 @@ mod tests {
         ui.open_target(lab);
         // Settings › Labs opens with the slug kept for its row's highlight.
         assert_eq!(ui.pane, Pane::Labs);
-        assert_eq!(ui.highlight_lab.as_deref(), Some("scrolling-strip"));
-        assert_eq!(ui.highlight_feature.as_deref(), Some("scrolling-strip"));
+        assert_eq!(ui.highlight_lab.as_deref(), Some("swipe-scrub"));
+        assert_eq!(ui.highlight_feature.as_deref(), Some("swipe-scrub"));
 
         for (url, expected_feature) in [
             ("spaceman://settings/layout", None),

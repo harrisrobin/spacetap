@@ -83,15 +83,36 @@ impl TilingStartup {
 
 /// What the setup tour has asked for and the worker has not taken yet.
 #[derive(Default)]
-pub(super) struct SetupRequests {
+pub(in crate::app) struct SetupRequests {
     inventory: bool,
     /// Applied as the first input once automatic tiling is on.
     arrangement: Option<Arrangement>,
+    /// Preserves explicit-resume (`manual = true`) intent when `arrange()` or `FinishSetup`
+    /// defers startup behind an in-flight restoration (e.g. `Undo & restore` → `Skip`).
+    pending_manual_start: bool,
+    /// Monotonic count of processed `UiAction::UndoArrangement` actions echoed on snapshots.
+    undo_ack: u64,
 }
 
 impl SetupRequests {
+    pub(super) const fn undo_ack(&self) -> u64 {
+        self.undo_ack
+    }
+
+    pub(in crate::app) fn consume_manual_start(&mut self, manual: bool) -> bool {
+        self.take_pending_manual_start() | manual
+    }
+
     pub(super) fn clear_arrangement(&mut self) {
         self.arrangement = None;
+    }
+
+    pub(in crate::app) fn note_pending_manual_start(&mut self, manual: bool) {
+        self.pending_manual_start |= manual;
+    }
+
+    pub(in crate::app) fn take_pending_manual_start(&mut self) -> bool {
+        std::mem::take(&mut self.pending_manual_start)
     }
 }
 
@@ -117,6 +138,7 @@ impl MainThreadAgent {
     /// persisted across launches until the user resumes and confirms their arrangement.
     pub(super) fn skip_setup(&mut self) {
         self.setup.arrangement = None;
+        self.setup.pending_manual_start = false;
         if self.automatic {
             self.startup_tiling.setup_finished();
             crate::config::clear_paused_after_skip();
@@ -163,6 +185,7 @@ impl MainThreadAgent {
             self.queue_arrangement();
         } else if self.worker.is_restoring_or_pending() {
             // The normal gate starts tiling once restoration ends.
+            self.setup.note_pending_manual_start(manual);
             self.awaiting_accessibility = true;
         } else {
             self.start_automatic(manual);
@@ -179,7 +202,9 @@ impl MainThreadAgent {
 
     /// Pauses tiling and has the restore put back the frames the arrangement changed.
     pub(super) fn undo_arrangement(&mut self) {
+        self.setup.undo_ack = self.setup.undo_ack.wrapping_add(1);
         self.setup.arrangement = None;
+        self.setup.pending_manual_start = false;
         self.awaiting_accessibility = false;
         self.stop_automatic_and_restore(RestoreKind::Undo);
         status_item::set_status(if self.worker.is_busy() {
