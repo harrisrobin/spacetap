@@ -87,6 +87,9 @@ public struct RemoteHealthState: Sendable {
     public private(set) var heldMap: LiveMapUpdate?
     /// The target of the **tap** waiting for its answer, if any.
     public private(set) var pendingTap: TapTarget?
+    private var outcome: (label: String, until: Duration)?
+    /// How long an outcome label replaces **Ready**. Provisional.
+    public static let outcomeLabelDuration: Duration = .seconds(5)
 
     /// `heldMap` carries the live map across a panel reopen within one launch.
     /// It stays dimmed until a fresh reply verifies or replaces it.
@@ -159,11 +162,28 @@ public struct RemoteHealthState: Sendable {
     /// A tap starts. Every target waits until it ends.
     public mutating func tapBegan(_ target: TapTarget) {
         pendingTap = target
+        outcome = nil
     }
 
-    /// The tap's answer arrived, or the iPad stopped waiting for one.
+    /// The tap's answer arrived, or the iPad stopped waiting for one. An
+    /// outcome other than confirmed replaces **Ready** for 5 seconds or until
+    /// the next tap begins.
     public mutating func tapEnded(_ outcome: TapOutcome, at now: Duration) {
         pendingTap = nil
+        let words: String? = switch outcome {
+        case .switchUnconfirmed: "Switch unconfirmed"
+        case .switchFailed: "Switch failed"
+        case .targetChanged: "Target changed"
+        // A locked or not-Ready Mac says so through its evidence.
+        case .confirmed, .notReady: nil
+        }
+        self.outcome = words.map { ("\(macName) · \($0)", now + Self.outcomeLabelDuration) }
+    }
+
+    /// The outcome label in place of **Ready** right now, if any.
+    public func outcomeLabel(at now: Duration) -> String? {
+        guard let outcome, now < outcome.until, healthLabel(at: now) == readyLabel else { return nil }
+        return outcome.label
     }
 
     /// The panel left the foreground with a tap pending: it ends without a label.
@@ -179,7 +199,8 @@ public struct RemoteHealthState: Sendable {
     private var readyLabel: String { "\(macName) · Ready" }
 
     public func label(at now: Duration) -> String {
-        healthLabel(at: now)
+        // Every status other than Ready shows as itself.
+        outcomeLabel(at: now) ?? healthLabel(at: now)
     }
 
     private func healthLabel(at now: Duration) -> String {
@@ -226,6 +247,7 @@ public struct RemoteHealthState: Sendable {
         case .unknown: break
         }
         if case let .verified(_, expiresAt) = mapEvidence { candidates.append(expiresAt) }
+        if let outcome { candidates.append(outcome.until) }
         return candidates.filter { $0 > now }.min()
     }
 

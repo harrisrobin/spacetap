@@ -51,11 +51,13 @@ struct TapPanel {
     let clock: TestRemoteHealthClock
     let sender: ControlledHealthSender
     let status: StatusRecorder
+    let announcements: AnnouncementRecorder
 
     static func ready(_ update: LiveMapUpdate = tapUpdate(1, onScreen: "1")) async throws -> TapPanel {
         let clock = TestRemoteHealthClock()
         let sender = ControlledHealthSender()
         let status = StatusRecorder()
+        let announcements = AnnouncementRecorder()
         let (window, view) = try hostedMapView(width: 600)
         let controller = makeController(clock: clock, sender: sender, recorder: status)
         controller.mapDidChange = { presentation in
@@ -66,6 +68,7 @@ struct TapPanel {
             view.layoutIfNeeded()
         }
         controller.tapsDidChange = { view.showTaps($0); view.layoutIfNeeded() }
+        controller.announce = { announcements.record($0) }
         view.onTap = { controller.tap($0) }
         controller.start()
         await sender.waitForRequests(1)
@@ -74,7 +77,7 @@ struct TapPanel {
         await status.waitFor("MacBook · Ready")
         return TapPanel(
             window: window, view: view, controller: controller, clock: clock,
-            sender: sender, status: status
+            sender: sender, status: status, announcements: announcements
         )
     }
 
@@ -92,6 +95,12 @@ struct TapPanel {
         controller.stop()
         window.isHidden = true
     }
+}
+
+@MainActor
+final class AnnouncementRecorder {
+    private(set) var values: [String] = []
+    func record(_ value: String) { values.append(value) }
 }
 
 /// Waits for something the panel shows, for at most five seconds.
@@ -233,4 +242,65 @@ func backgroundDropsPendingTap() async throws {
     #expect(try !panel.heading("2").isPending)
     #expect(panel.status.last == "MacBook · Ready")
     #expect(await panel.sender.taps.count == 1)
+}
+
+@MainActor
+@Test("each outcome label shows from the tap's reply, is announced, and Ready returns at five seconds", .timeLimit(.minutes(1)))
+func outcomeLabelsOnThePanel() async throws {
+    for (outcome, label) in [
+        (TapOutcome.switchFailed, "MacBook · Switch failed"),
+        (.targetChanged, "MacBook · Target changed"),
+        (.switchUnconfirmed, "MacBook · Switch unconfirmed"),
+    ] {
+        let panel = try await TapPanel.ready()
+        defer { panel.close() }
+        panel.press(try panel.heading("2"))
+        await panel.sender.waitForRequests(2)
+        await panel.sender.succeedRequest(2, response: tapReply(requestID: 2, outcome: outcome, tapUpdate(1, onScreen: "1"), sending: false))
+        await panel.status.waitFor(label)
+        #expect(panel.announcements.values == [label])
+        #expect(try panel.heading("2").isEnabled)
+        #expect(panel.view.cell(forWorkspace: "1")?.headingText == "Workspace 1 · On screen")
+
+        await panel.clock.advance(to: .milliseconds(4_999))
+        #expect(panel.status.last == label)
+        await panel.clock.advance(to: .seconds(5))
+        await panel.status.waitFor("MacBook · Ready", count: 2)
+    }
+}
+
+@MainActor
+@Test("a confirmed tap shows no label and announces nothing", .timeLimit(.minutes(1)))
+func confirmedTapIsQuiet() async throws {
+    let panel = try await TapPanel.ready()
+    defer { panel.close() }
+    panel.press(try panel.heading("2"))
+    await panel.sender.waitForRequests(2)
+    await panel.sender.succeedRequest(2, response: tapReply(requestID: 2, outcome: .confirmed, tapUpdate(2, onScreen: "2")))
+    await panelCondition { panel.view.cell(forWorkspace: "2")?.headingText == "Workspace 2 · On screen" }
+    #expect(panel.status.values.allSatisfy { !$0.contains("Switch") && !$0.contains("Target") })
+    #expect(panel.announcements.values.isEmpty)
+}
+
+@MainActor
+@Test("no answer in four seconds shows Switch unconfirmed, and the next health check shows what the Mac did", .timeLimit(.minutes(1)))
+func unansweredTapIsUnconfirmedThenReconciled() async throws {
+    let panel = try await TapPanel.ready()
+    defer { panel.close() }
+    panel.press(try panel.heading("2"))
+    await panel.sender.waitForRequests(2)
+    await panel.clock.waitForSleep(at: .seconds(4))
+    await panel.clock.advance(to: .seconds(4))
+    await panel.status.waitFor("MacBook · Switch unconfirmed")
+    #expect(panel.announcements.values == ["MacBook · Switch unconfirmed"])
+
+    // The health check asked at once finds the switch did happen.
+    await panel.sender.waitForRequests(3)
+    await panel.sender.succeedRequest(3, response: verifiedResponse(requestID: 3, tapUpdate(2, onScreen: "2")))
+    await panelCondition { panel.view.cell(forWorkspace: "2")?.headingText == "Workspace 2 · On screen" }
+    #expect(await panel.sender.taps.count == 1)
+    // A late answer to the abandoned tap changes nothing.
+    await panel.sender.succeedRequest(2, response: tapReply(requestID: 2, outcome: .switchFailed, tapUpdate(1, onScreen: "1")))
+    try? await Task.sleep(for: .milliseconds(50))
+    #expect(panel.status.last == "MacBook · Switch unconfirmed")
 }

@@ -1,5 +1,6 @@
 import Foundation
 import SpaceTapCore
+import UIKit
 
 /// Which map targets the panel may offer, and the one waiting for its answer.
 struct TapAvailability: Equatable {
@@ -37,6 +38,8 @@ final class RemoteHealthController {
     private let tapWait: Duration
     var statusDidChange: (String) -> Void
     var tapsDidChange: (TapAvailability) -> Void = { _ in }
+    /// Speaks an outcome label to VoiceOver when it appears.
+    var announce: (String) -> Void = { UIAccessibility.post(notification: .announcement, argument: $0) }
     var mapDidChange: (LiveMapPresentation) -> Void = { _ in }
     var iconsDidArrive: (Set<String>) -> Void = { _ in }
     var credentialWasRejected: () -> Void
@@ -222,6 +225,7 @@ final class RemoteHealthController {
             state.received(reply, requestStartedAt: nil, at: now)
             state.tapEnded(outcome, at: now)
             publishAndScheduleDeadline(generation: generation)
+            announceOutcome()
         case .rejected(.credentialRejected):
             state.tapEnded(.switchFailed, at: now)
             stop()
@@ -230,8 +234,13 @@ final class RemoteHealthController {
         default:
             state.tapEnded(.switchUnconfirmed, at: now)
             publishAndScheduleDeadline(generation: generation)
+            announceOutcome()
             requestHealth(generation: generation)
         }
+    }
+
+    private func announceOutcome() {
+        if let label = state.outcomeLabel(at: now) { announce(label) }
     }
 
     /// No answer within the wait, or the exchange failed: nothing is sent
@@ -242,6 +251,7 @@ final class RemoteHealthController {
         finishTap()
         state.tapEnded(.switchUnconfirmed, at: now)
         publishAndScheduleDeadline(generation: generation)
+        announceOutcome()
         requestHealth(generation: generation)
     }
 
