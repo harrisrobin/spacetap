@@ -183,3 +183,30 @@ func macLockedScreen() throws {
     #expect(!panel.liveMap.isHidden)
     #expect(!panel.previousWorkspace.isHidden)
 }
+
+@MainActor
+@Test("the longest statuses wrap rather than lose words at 320 and 375 points, and at the largest text", arguments: [320.0, 375])
+func longStatusesWrap(width: Double) throws {
+    for size in [UIContentSizeCategory.large, .accessibilityExtraExtraExtraLarge] {
+        let hosted = try HostedPanel(width: width)
+        defer { hosted.close() }
+        hosted.window.traitOverrides.preferredContentSizeCategory = size
+        for words in [
+            "Mac connected · workspace state stale",
+            "Workspace state current · tiling mode unknown",
+            "Local Network access denied · Enable Space Tap in Settings",
+        ] {
+            hosted.show(.init(macName: "MacBook", words: words, tone: .attention), map: .shown(PanelFixture.desk()), taps: .init())
+            hosted.window.layoutIfNeeded()
+            hosted.window.layoutIfNeeded()
+            let control = hosted.panel.statusControl
+            #expect(control.wordsText == words)
+            #expect(control.showsAllWords, "\(words) at \(width) points, \(size.rawValue)")
+            let frame = control.convert(control.bounds, to: hosted.window)
+            let previous = hosted.panel.previousWorkspace.convert(hosted.panel.previousWorkspace.bounds, to: hosted.window)
+            let map = hosted.panel.liveMap.convert(hosted.panel.liveMap.bounds, to: hosted.window)
+            #expect(frame.maxX <= previous.minX)
+            #expect(frame.maxY <= map.minY)
+        }
+    }
+}

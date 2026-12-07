@@ -29,10 +29,14 @@ final class StatusControl: UIView {
         addSubview(surface)
         halo.layer.cornerRadius = 8
         dot.layer.cornerRadius = 4
-        for label in [macLabel, separator, wordsLabel] {
+        for label in [macLabel, separator] {
             label.adjustsFontForContentSizeCategory = true
             label.lineBreakMode = .byTruncatingTail
         }
+        // Long statuses wrap rather than lose words at narrow widths.
+        wordsLabel.adjustsFontForContentSizeCategory = true
+        wordsLabel.numberOfLines = 0
+        wordsLabel.lineBreakMode = .byWordWrapping
         macLabel.textColor = PanelTheme.secondaryText
         separator.textColor = PanelTheme.glyph
         separator.text = "·"
@@ -110,36 +114,77 @@ final class StatusControl: UIView {
         setNeedsLayout()
     }
 
+    /// The width the bar gave the control last, so its height fits the words wrapped to it.
+    private var laidOutWidth: CGFloat?
+
     override var intrinsicContentSize: CGSize {
-        CGSize(width: contentWidth, height: max(44, ceil(wordsLabel.font.lineHeight) + 16))
+        let width = min(contentWidth, laidOutWidth ?? contentWidth)
+        return CGSize(width: contentWidth, height: height(atWidth: width))
     }
 
+    /// The width on one line: dot, Mac's name, separator and words.
     private var contentWidth: CGFloat {
-        var width: CGFloat = 14 + 8 + 8
+        wordsX + ceil(wordsLabel.intrinsicContentSize.width) + 16
+    }
+
+    private var wordsX: CGFloat {
+        var x: CGFloat = 14 + 8 + 8
         if !macLabel.isHidden {
-            width += ceil(macLabel.intrinsicContentSize.width) + 6 + ceil(separator.intrinsicContentSize.width) + 6
+            x += ceil(macLabel.intrinsicContentSize.width) + 6 + ceil(separator.intrinsicContentSize.width) + 6
         }
-        return width + ceil(wordsLabel.intrinsicContentSize.width) + 16
+        return x
+    }
+
+    private func wordsHeight(atWidth width: CGFloat) -> CGFloat {
+        let available = max(1, width - wordsX - 16)
+        return ceil(wordsLabel.sizeThatFits(CGSize(width: available, height: .greatestFiniteMagnitude)).height)
+    }
+
+    private func height(atWidth width: CGFloat) -> CGFloat {
+        max(44, wordsHeight(atWidth: width) + 16)
+    }
+
+    /// Every status word shows: none is cut off at this width. Measured from
+    /// the text itself, whatever the label's line limit.
+    var showsAllWords: Bool {
+        guard let text = wordsLabel.text, let font = wordsLabel.font else { return true }
+        let needed = (text as NSString).boundingRect(
+            with: CGSize(width: wordsLabel.bounds.width, height: .greatestFiniteMagnitude),
+            options: .usesLineFragmentOrigin, attributes: [.font: font], context: nil
+        ).height
+        let lines = wordsLabel.numberOfLines == 0 ? Int.max : wordsLabel.numberOfLines
+        let shownLines = needed / font.lineHeight
+        return Double(lines) >= shownLines.rounded(.up)
+            && wordsLabel.bounds.height + 0.5 >= ceil(needed)
+            && wordsLabel.frame.maxY <= bounds.height + 0.5
     }
 
     override func layoutSubviews() {
         super.layoutSubviews()
+        if laidOutWidth != bounds.width {
+            laidOutWidth = bounds.width
+            invalidateIntrinsicContentSize()
+        }
         let width = min(bounds.width, contentWidth)
         surface.bounds = CGRect(x: 0, y: 0, width: width, height: bounds.height)
         surface.center = CGPoint(x: width / 2, y: bounds.height / 2)
         surface.layer.cornerRadius = min(22, bounds.height / 2)
-        let midY = bounds.height / 2
-        dot.frame = CGRect(x: 14, y: midY - 4, width: 8, height: 8)
+        // A wrapped status keeps the dot and the Mac's name on its first line.
+        let textHeight = wordsHeight(atWidth: width)
+        let lineHeight = ceil(wordsLabel.font.lineHeight)
+        let top = max(0, (bounds.height - textHeight) / 2)
+        let firstLineMid = top + lineHeight / 2
+        dot.frame = CGRect(x: 14, y: firstLineMid - 4, width: 8, height: 8)
         halo.frame = dot.frame.insetBy(dx: -4, dy: -4)
         var x = dot.frame.maxX + 8
         if !macLabel.isHidden {
             let mac = ceil(macLabel.intrinsicContentSize.width)
-            macLabel.frame = CGRect(x: x, y: 0, width: min(mac, width - x - 16), height: bounds.height)
+            macLabel.frame = CGRect(x: x, y: top, width: min(mac, width - x - 16), height: lineHeight)
             x = macLabel.frame.maxX + 6
             let sep = ceil(separator.intrinsicContentSize.width)
-            separator.frame = CGRect(x: x, y: 0, width: sep, height: bounds.height)
+            separator.frame = CGRect(x: x, y: top, width: sep, height: lineHeight)
             x = separator.frame.maxX + 6
         }
-        wordsLabel.frame = CGRect(x: x, y: 0, width: max(0, width - x - 16), height: bounds.height)
+        wordsLabel.frame = CGRect(x: x, y: top, width: max(0, width - x - 16), height: textHeight)
     }
 }
