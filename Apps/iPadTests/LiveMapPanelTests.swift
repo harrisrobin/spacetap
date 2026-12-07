@@ -53,7 +53,7 @@ func panelFollowsWorkspaceSwitch() async {
     await sender.waitForRequests(1)
     await clock.waitForSleep(at: .seconds(3))
     #expect(maps.last == .hidden)
-    await sender.succeedRequest(1, response: healthResponse(requestID: 1, sessionID: session, mapUpdate: update(1, onScreen: "3")))
+    await sender.succeedRequest(1, response: verifiedResponse(requestID: 1, update(1, onScreen: "3")))
     await maps.waitForRows([
         "Studio",
         "Workspace 3 · On screen: N N M",
@@ -65,7 +65,7 @@ func panelFollowsWorkspaceSwitch() async {
     await clock.advance(to: .seconds(3))
     await sender.waitForRequests(2)
     #expect(await sender.heldMap(inRequest: 2) == update(1, onScreen: "3").version)
-    await sender.succeedRequest(2, response: healthResponse(requestID: 2, sessionID: session, mapUpdate: update(2, onScreen: "1")))
+    await sender.succeedRequest(2, response: verifiedResponse(requestID: 2, update(2, onScreen: "1")))
     await maps.waitForRows([
         "Studio",
         "Workspace 3: N N M",
@@ -79,8 +79,8 @@ func panelFollowsWorkspaceSwitch() async {
     await sender.waitForRequests(3)
     #expect(await sender.heldMap(inRequest: 3) == update(2, onScreen: "1").version)
     let shown = maps.values.count
-    await sender.succeedRequest(3, response: healthResponse(requestID: 3, sessionID: session))
-    await recorder.waitFor("MacBook · Workspace state current", count: 3)
+    await sender.succeedRequest(3, response: verifiedResponse(requestID: 3, update(2, onScreen: "1"), sending: false))
+    await recorder.waitFor("MacBook · Ready", count: 3)
     #expect(maps.values.count == shown)
     #expect(maps.last == .shown(deskMap(onScreen: "1")))
 }
@@ -199,4 +199,112 @@ func narrowPanelWithLargeText() throws {
     #expect(status.maxX <= window.bounds.maxX)
     let row = try #require(panel.liveMap.cell(forRow: "1"))
     #expect(row.tilesScroll)
+}
+
+@MainActor
+@Test("Ready shows with the current map, the map dims when the Mac goes silent, and recovers in place", .timeLimit(.minutes(1)))
+func readyDimsOnSilenceAndRecovers() async {
+    let clock = TestRemoteHealthClock()
+    let sender = ControlledHealthSender(cancelsRequests: false)
+    let recorder = StatusRecorder()
+    let maps = MapRecorder()
+    let controller = makeController(clock: clock, sender: sender, recorder: recorder, maps: maps)
+    let current = update(1, onScreen: "3")
+
+    controller.start()
+    defer { controller.stop() }
+    await sender.waitForRequests(1)
+    await clock.waitForSleep(at: .seconds(3))
+    await sender.succeedRequest(1, response: verifiedResponse(requestID: 1, current))
+    await recorder.waitFor("MacBook · Ready")
+    #expect(maps.last == .shown(current.map))
+
+    await clock.advance(to: .seconds(3))
+    await sender.waitForRequests(2)
+    await clock.advance(to: .milliseconds(5_999))
+    #expect(recorder.last == "MacBook · Ready")
+    #expect(maps.last == .shown(current.map))
+    await clock.advance(to: .seconds(6))
+    await recorder.waitFor("MacBook · Mac not responding")
+    #expect(maps.last == .dimmed(current.map))
+
+    await sender.succeedRequest(2, response: verifiedResponse(requestID: 2, current, sending: false))
+    await recorder.waitFor("MacBook · Ready", count: 2)
+    #expect(maps.last == .shown(current.map))
+}
+
+@MainActor
+@Test("reopening the panel shows the last map dimmed until a fresh reply verifies it", .timeLimit(.minutes(1)))
+func reopenShowsDimmedMapUntilVerified() async {
+    let clock = TestRemoteHealthClock()
+    let sender = ControlledHealthSender()
+    let recorder = StatusRecorder()
+    let maps = MapRecorder()
+    let controller = makeController(clock: clock, sender: sender, recorder: recorder, maps: maps)
+    let current = update(1, onScreen: "3")
+
+    controller.start()
+    defer { controller.stop() }
+    await sender.waitForRequests(1)
+    await sender.succeedRequest(1, response: verifiedResponse(requestID: 1, current))
+    await recorder.waitFor("MacBook · Ready")
+
+    controller.stop()
+    await clock.advance(to: .seconds(60))
+    controller.start()
+    #expect(recorder.last == "Connecting to MacBook…")
+    #expect(maps.last == .dimmed(current.map))
+    await sender.waitForRequests(2)
+    #expect(await sender.heldMap(inRequest: 2) == current.version)
+    await sender.succeedRequest(2, response: verifiedResponse(requestID: 2, current, sending: false))
+    await recorder.waitFor("MacBook · Ready", count: 2)
+    #expect(maps.last == .shown(current.map))
+}
+
+@MainActor
+@Test("revoked access clears the map", .timeLimit(.minutes(1)))
+func revocationClearsMap() async {
+    let clock = TestRemoteHealthClock()
+    let sender = ControlledHealthSender()
+    let maps = MapRecorder()
+    let controller = makeController(clock: clock, sender: sender, recorder: StatusRecorder(), maps: maps)
+    let current = update(1, onScreen: "3")
+
+    controller.start()
+    defer { controller.stop() }
+    await sender.waitForRequests(1)
+    await clock.waitForSleep(at: .seconds(3))
+    await sender.succeedRequest(1, response: verifiedResponse(requestID: 1, current))
+    await maps.waitFor(.shown(current.map))
+
+    await clock.advance(to: .seconds(3))
+    await sender.waitForRequests(2)
+    await sender.succeedRequest(2, response: .rejected(.credentialRejected))
+    await maps.waitFor(.hidden)
+
+    // Reopening after revocation cannot bring the old map back.
+    controller.start()
+    #expect(maps.last == .hidden)
+}
+
+@MainActor
+@Test("a changed Mac identity clears the map", .timeLimit(.minutes(1)))
+func identityChangeClearsMap() async {
+    let clock = TestRemoteHealthClock()
+    let sender = ControlledHealthSender()
+    let maps = MapRecorder()
+    let controller = makeController(clock: clock, sender: sender, recorder: StatusRecorder(), maps: maps)
+    let current = update(1, onScreen: "3")
+
+    controller.start()
+    defer { controller.stop() }
+    await sender.waitForRequests(1)
+    await clock.waitForSleep(at: .seconds(3))
+    await sender.succeedRequest(1, response: verifiedResponse(requestID: 1, current))
+    await maps.waitFor(.shown(current.map))
+
+    await clock.advance(to: .seconds(3))
+    await sender.waitForRequests(2)
+    await sender.failRequest(2, with: PairingTransportError.invalidPeerIdentity)
+    await maps.waitFor(.hidden)
 }

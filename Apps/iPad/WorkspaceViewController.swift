@@ -180,7 +180,6 @@ final class WorkspaceViewController: UIViewController {
         } credentialWasRejected: { [weak self] in
             self?.pairingWasRevoked()
         } identityChanged: { [weak self] in
-            self?.showMap(.hidden)
             self?.showPairingError("This Mac’s identity changed. Pair again with a new invitation.")
         }
         remoteHealth?.mapDidChange = { [weak self] map in self?.showMap(map) }
@@ -190,9 +189,10 @@ final class WorkspaceViewController: UIViewController {
     func showMap(_ presentation: LiveMapPresentation) {
         let rows: LiveMapRows? = switch presentation {
         case .hidden: nil
-        case let .shown(map): LiveMapRows(map: map)
+        case let .shown(map), let .dimmed(map): LiveMapRows(map: map)
         }
         liveMap.show(rows)
+        liveMap.isDimmed = if case .dimmed = presentation { true } else { false }
         let visible = rows != nil
         guard liveMap.isHidden == visible else { return }
         liveMap.isHidden = !visible

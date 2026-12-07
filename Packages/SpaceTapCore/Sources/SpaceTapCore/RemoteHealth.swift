@@ -13,10 +13,21 @@ public struct RemoteHealthReply: Codable, Equatable, Sendable {
         case report(name: String, remainingMilliseconds: Int64)
     }
 
+    /// The Mac's live map reads, aged like workspace evidence.
+    public enum MapEvidence: Codable, Equatable, Sendable {
+        /// The first read of this watch has not finished and is under 6 seconds old.
+        case reading
+        /// No successful read is fresh.
+        case unavailable
+        /// The last successful read produced `version` and stays fresh this long.
+        case verified(version: SnapshotVersion, remainingMilliseconds: Int64)
+    }
+
     public let requestID: UInt64
     public let sessionID: UUID
     public let workspace: WorkspaceEvidence
     public let mode: ModeEvidence
+    public let map: MapEvidence
     /// The whole live map, present only when the Mac's current version differs
     /// from the one the request said the iPad holds.
     public let mapUpdate: LiveMapUpdate?
@@ -26,26 +37,33 @@ public struct RemoteHealthReply: Codable, Equatable, Sendable {
         sessionID: UUID,
         workspace: WorkspaceEvidence,
         mode: ModeEvidence,
+        map: MapEvidence = .reading,
         mapUpdate: LiveMapUpdate? = nil
     ) {
         self.requestID = requestID
         self.sessionID = sessionID
         self.workspace = workspace
         self.mode = mode
+        self.map = map
         self.mapUpdate = mapUpdate
     }
 
     public func withoutMapUpdate() -> Self {
-        .init(requestID: requestID, sessionID: sessionID, workspace: workspace, mode: mode)
+        .init(requestID: requestID, sessionID: sessionID, workspace: workspace, mode: mode, map: map)
     }
 }
 
 /// What the paired iPad panel shows below its status.
 public enum LiveMapPresentation: Equatable, Sendable {
     case hidden
+    /// Verified: the whole panel can be trusted.
     case shown(WorkspaceMap)
+    /// Kept in view for context while its accuracy is in doubt.
+    case dimmed(WorkspaceMap)
 }
 
+/// Decides, from authenticated replies and local monotonic time, the paired
+/// iPad's status label and whether its live map is shown, dimmed or hidden.
 public struct RemoteHealthState: Sendable {
     private let macName: String
     private var currentSessionID: UUID?
@@ -56,10 +74,12 @@ public struct RemoteHealthState: Sendable {
     private var explicitlyDisconnected = false
     private var workspace: TimedWorkspace = .checking
     private var mode: TimedMode = .unknown
+    private var mapEvidence: TimedMap = .reading
     private let linkFreshness: Duration
     public private(set) var heldMap: LiveMapUpdate?
 
     /// `heldMap` carries the live map across a panel reopen within one launch.
+    /// It stays dimmed until a fresh reply verifies or replaces it.
     public init(macName: String, linkFreshness: Duration = .seconds(6), heldMap: LiveMapUpdate? = nil) {
         self.macName = macName
         self.linkFreshness = linkFreshness
@@ -68,11 +88,6 @@ public struct RemoteHealthState: Sendable {
 
     /// The version to name in the next health request.
     public var heldMapVersion: SnapshotVersion? { heldMap?.version }
-
-    public func map(at now: Duration) -> LiveMapPresentation {
-        guard let heldMap else { return .hidden }
-        return .shown(heldMap.map)
-    }
 
     public mutating func received(
         _ reply: RemoteHealthReply,
@@ -86,6 +101,7 @@ public struct RemoteHealthState: Sendable {
             latestRequestID = nil
             workspace = .checking
             mode = .unknown
+            mapEvidence = .reading
         } else if currentSessionID == nil {
             currentSessionID = reply.sessionID
         }
@@ -95,15 +111,21 @@ public struct RemoteHealthState: Sendable {
         latestRequestID = reply.requestID
         replyReceivedAt = now
         let evidenceAnchor = requestStartedAt ?? now
+        func expiry(_ milliseconds: Int64) -> Duration { evidenceAnchor + .milliseconds(max(0, milliseconds)) }
         workspace = switch reply.workspace {
         case .checking: .checking
         case .unavailable: .unavailable
-        case let .observed(milliseconds): .observed(expiresAt: evidenceAnchor + .milliseconds(max(0, milliseconds)))
+        case let .observed(milliseconds): .observed(expiresAt: expiry(milliseconds))
         }
         mode = switch reply.mode {
         case .unknown: .unknown
-        case let .automatic(milliseconds): .automatic(expiresAt: evidenceAnchor + .milliseconds(max(0, milliseconds)))
-        case let .report(name, milliseconds): .report(name: name, expiresAt: evidenceAnchor + .milliseconds(max(0, milliseconds)))
+        case let .automatic(milliseconds): .automatic(expiresAt: expiry(milliseconds))
+        case let .report(name, milliseconds): .report(name: name, expiresAt: expiry(milliseconds))
+        }
+        mapEvidence = switch reply.map {
+        case .reading: .reading
+        case .unavailable: .unavailable
+        case let .verified(version, milliseconds): .verified(version: version, expiresAt: expiry(milliseconds))
         }
         if let update = reply.mapUpdate, update.version.sessionID == reply.sessionID {
             heldMap = update
@@ -120,13 +142,7 @@ public struct RemoteHealthState: Sendable {
     }
 
     public func label(at now: Duration) -> String {
-        if explicitlyDisconnected { return "\(macName) · Mac not responding" }
-        guard let replyReceivedAt, now < replyReceivedAt + linkFreshness else {
-            if latestRequestID == nil, let connectionAttemptedAt, now < connectionAttemptedAt + linkFreshness {
-                return "Connecting to \(macName)…"
-            }
-            return connectionAttemptedAt == nil ? "Connecting to \(macName)…" : "\(macName) · Mac not responding"
-        }
+        if let link = linkLabel(at: now) { return link }
         if case let .report(name, expiresAt) = mode, now < expiresAt {
             return "\(macName) · Spaceman \(name)"
         }
@@ -135,14 +151,25 @@ public struct RemoteHealthState: Sendable {
             return "\(macName) · Checking Spaceman…"
         case .unavailable:
             return "\(macName) · Workspace state unavailable"
-        case let .observed(expiresAt) where now < expiresAt:
-            if case let .automatic(modeExpiresAt) = mode, now < modeExpiresAt {
-                return "\(macName) · Workspace state current"
-            }
-            return "\(macName) · Workspace state current · tiling mode unknown"
-        case .observed:
+        case let .observed(expiresAt) where now >= expiresAt:
             return "\(macName) · Mac connected · workspace state stale"
+        case .observed:
+            break
         }
+        if mapReadFailed(at: now) { return "\(macName) · Workspace map unavailable" }
+        guard case let .automatic(modeExpiresAt) = mode, now < modeExpiresAt else {
+            return "\(macName) · Workspace state current · tiling mode unknown"
+        }
+        // While the first map read of a watch is in flight the health label stays.
+        return holdsVerifiedMap(at: now) ? "\(macName) · Ready" : "\(macName) · Workspace state current"
+    }
+
+    public func map(at now: Duration) -> LiveMapPresentation {
+        guard let heldMap else { return .hidden }
+        // A pause, a named transition or an unknown tiling mode leaves a
+        // verified map undimmed; only doubt about its accuracy dims it.
+        let trusted = linkLabel(at: now) == nil && workspaceIsCurrent(at: now) && holdsVerifiedMap(at: now)
+        return trusted ? .shown(heldMap.map) : .dimmed(heldMap.map)
     }
 
     public func nextDeadline(after now: Duration) -> Duration? {
@@ -156,7 +183,40 @@ public struct RemoteHealthState: Sendable {
         case let .report(_, expiresAt): candidates.append(expiresAt)
         case .unknown: break
         }
+        if case let .verified(_, expiresAt) = mapEvidence { candidates.append(expiresAt) }
         return candidates.filter { $0 > now }.min()
+    }
+
+    private func linkLabel(at now: Duration) -> String? {
+        if explicitlyDisconnected { return "\(macName) · Mac not responding" }
+        guard let replyReceivedAt, now < replyReceivedAt + linkFreshness else {
+            if latestRequestID == nil, let connectionAttemptedAt, now < connectionAttemptedAt + linkFreshness {
+                return "Connecting to \(macName)…"
+            }
+            return connectionAttemptedAt == nil ? "Connecting to \(macName)…" : "\(macName) · Mac not responding"
+        }
+        return nil
+    }
+
+    private func workspaceIsCurrent(at now: Duration) -> Bool {
+        if case let .observed(expiresAt) = workspace { return now < expiresAt }
+        return false
+    }
+
+    private func mapReadFailed(at now: Duration) -> Bool {
+        switch mapEvidence {
+        case .reading: false
+        case .unavailable: true
+        case let .verified(_, expiresAt): now >= expiresAt
+        }
+    }
+
+    /// The iPad holds the version the Mac last read successfully, from the
+    /// companion's current session, and that read is still fresh.
+    private func holdsVerifiedMap(at now: Duration) -> Bool {
+        guard case let .verified(version, expiresAt) = mapEvidence, now < expiresAt,
+              let heldMap, heldMap.version == version, version.sessionID == currentSessionID else { return false }
+        return true
     }
 
     private enum TimedWorkspace: Sendable {
@@ -169,5 +229,11 @@ public struct RemoteHealthState: Sendable {
         case unknown
         case automatic(expiresAt: Duration)
         case report(name: String, expiresAt: Duration)
+    }
+
+    private enum TimedMap: Sendable {
+        case reading
+        case unavailable
+        case verified(version: SnapshotVersion, expiresAt: Duration)
     }
 }

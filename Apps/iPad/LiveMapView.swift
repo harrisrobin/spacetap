@@ -10,6 +10,16 @@ final class LiveMapView: UIView {
     private var sectionTitles: [String: String] = [:]
     private(set) var rows: LiveMapRows?
 
+    /// A dimmed map stays in view for context while its accuracy is in doubt.
+    /// VoiceOver hears the same doubt on every row.
+    var isDimmed = false {
+        didSet {
+            guard isDimmed != oldValue else { return }
+            collectionView.alpha = isDimmed ? 0.35 : 1
+            for case let cell as LiveMapRowCell in collectionView.visibleCells { cell.isDimmed = isDimmed }
+        }
+    }
+
     override init(frame: CGRect) {
         var configuration = UICollectionLayoutListConfiguration(appearance: .insetGrouped)
         configuration.headerMode = .supplementary
@@ -30,8 +40,9 @@ final class LiveMapView: UIView {
         ])
 
         let rowRegistration = UICollectionView.CellRegistration<LiveMapRowCell, String> { [weak self] cell, _, id in
-            guard let row = self?.rowsByID[id] else { return }
+            guard let self, let row = rowsByID[id] else { return }
             cell.configure(row)
+            cell.isDimmed = isDimmed
         }
         dataSource = UICollectionViewDiffableDataSource(collectionView: collectionView) { collectionView, indexPath, id in
             collectionView.dequeueConfiguredReusableCell(using: rowRegistration, for: indexPath, item: id)
@@ -133,6 +144,14 @@ final class LiveMapRowCell: UICollectionViewListCell {
     @available(*, unavailable)
     required init?(coder: NSCoder) { nil }
 
+    var isDimmed = false {
+        didSet {
+            let note = isDimmed ? "Out of date" : nil
+            heading.accessibilityValue = note
+            tileViews.forEach { $0.accessibilityValue = note }
+        }
+    }
+
     var headingText: String? { heading.text }
     var detailText: String? { detail.isHidden ? nil : detail.text }
     /// Whether the tiles are wider than the row and scroll sideways.
@@ -143,7 +162,9 @@ final class LiveMapRowCell: UICollectionViewListCell {
         heading.text = row.heading
         tiles.arrangedSubviews.forEach { $0.removeFromSuperview() }
         for tile in row.tiles {
-            tiles.addArrangedSubview(LiveMapTileView(tile))
+            let view = LiveMapTileView(tile)
+            view.accessibilityValue = isDimmed ? "Out of date" : nil
+            tiles.addArrangedSubview(view)
         }
         strip.isHidden = row.tiles.isEmpty
         detail.text = row.detail

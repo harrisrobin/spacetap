@@ -15,6 +15,24 @@ private func workspace(_ label: String, tiles: [WorkspaceMapTile], onScreen: Boo
     WorkspaceMapWorkspace(label: label, tileDetailsAvailable: true, tiles: tiles, isOnScreen: onScreen, isFullscreenLayout: false)
 }
 
+private func reply(
+    _ requestID: UInt64,
+    session: UUID,
+    workspace: Int64? = 6_000,
+    mode: RemoteHealthReply.ModeEvidence = .automatic(remainingMilliseconds: 6_000),
+    map: RemoteHealthReply.MapEvidence,
+    update: LiveMapUpdate? = nil
+) -> RemoteHealthReply {
+    .init(
+        requestID: requestID,
+        sessionID: session,
+        workspace: workspace.map { .observed(remainingMilliseconds: $0) } ?? .unavailable,
+        mode: mode,
+        map: map,
+        mapUpdate: update
+    )
+}
+
 private func map(onScreen: String) -> WorkspaceMap {
     WorkspaceMap(displays: [
         .init(name: "Studio", workspaces: [
@@ -57,36 +75,32 @@ func heldMapFollowsUpdates() {
     #expect(health.heldMapVersion == nil)
 
     let first = LiveMapUpdate(version: .init(sessionID: session, revision: 1), map: map(onScreen: "1"))
-    health.received(.init(
-        requestID: 1, sessionID: session,
-        workspace: .observed(remainingMilliseconds: 6_000), mode: .automatic(remainingMilliseconds: 6_000),
-        mapUpdate: first
-    ), at: .zero)
+    health.received(reply(1, session: session, map: .verified(version: first.version, remainingMilliseconds: 6_000), update: first), at: .zero)
     #expect(health.map(at: .zero) == .shown(first.map))
     #expect(health.heldMapVersion == first.version)
 
-    health.received(.init(
-        requestID: 2, sessionID: session,
-        workspace: .observed(remainingMilliseconds: 6_000), mode: .automatic(remainingMilliseconds: 6_000)
-    ), at: .seconds(3))
+    health.received(reply(2, session: session, map: .verified(version: first.version, remainingMilliseconds: 6_000)), at: .seconds(3))
     #expect(health.map(at: .seconds(3)) == .shown(first.map))
 
     let second = LiveMapUpdate(version: .init(sessionID: session, revision: 2), map: map(onScreen: "2"))
-    health.received(.init(
-        requestID: 3, sessionID: session,
-        workspace: .observed(remainingMilliseconds: 6_000), mode: .automatic(remainingMilliseconds: 6_000),
-        mapUpdate: second
-    ), at: .seconds(6))
+    health.received(reply(3, session: session, map: .verified(version: second.version, remainingMilliseconds: 6_000), update: second), at: .seconds(6))
     #expect(health.map(at: .seconds(6)) == .shown(second.map))
     #expect(health.heldMapVersion == second.version)
 }
 
-@Test("a reopened panel starts from the map it held")
+@Test("a reopened panel shows the map it held, dimmed, until a fresh reply verifies it")
 func reopenedPanelCarriesHeldMap() {
-    let update = LiveMapUpdate(version: .init(sessionID: UUID(), revision: 4), map: map(onScreen: "1"))
-    let reopened = RemoteHealthState(macName: "MacBook", heldMap: update)
+    let session = UUID()
+    let update = LiveMapUpdate(version: .init(sessionID: session, revision: 4), map: map(onScreen: "1"))
+    var reopened = RemoteHealthState(macName: "MacBook", heldMap: update)
+    reopened.connectionStarted(at: .seconds(100))
     #expect(reopened.heldMapVersion == update.version)
-    #expect(reopened.map(at: .zero) == .shown(update.map))
+    #expect(reopened.label(at: .seconds(100)) == "Connecting to MacBook…")
+    #expect(reopened.map(at: .seconds(100)) == .dimmed(update.map))
+
+    reopened.received(reply(1, session: session, map: .verified(version: update.version, remainingMilliseconds: 6_000)), at: .seconds(101))
+    #expect(reopened.label(at: .seconds(101)) == "MacBook · Ready")
+    #expect(reopened.map(at: .seconds(101)) == .shown(update.map))
 }
 
 @Test("rows keep the Mac's display order and give same-named displays their own groups")

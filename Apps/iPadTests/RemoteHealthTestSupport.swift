@@ -32,14 +32,26 @@ func healthResponse(
     requestID: UInt64,
     remainingMilliseconds: Int64 = 6_000,
     sessionID: UUID = UUID(),
+    map: RemoteHealthReply.MapEvidence = .reading,
     mapUpdate: LiveMapUpdate? = nil
 ) -> PairingWireResponse {
     .health(macID: "mac-1", macName: "MacBook", reply: .init(
         requestID: requestID, sessionID: sessionID,
         workspace: .observed(remainingMilliseconds: remainingMilliseconds),
         mode: .automatic(remainingMilliseconds: remainingMilliseconds),
+        map: map,
         mapUpdate: mapUpdate
     ))
+}
+
+/// A healthy reply whose map evidence verifies `update`, sending it along.
+func verifiedResponse(requestID: UInt64, _ update: LiveMapUpdate, sending: Bool = true) -> PairingWireResponse {
+    healthResponse(
+        requestID: requestID,
+        sessionID: update.version.sessionID,
+        map: .verified(version: update.version, remainingMilliseconds: 6_000),
+        mapUpdate: sending ? update : nil
+    )
 }
 
 /// Records the map the panel shows, rendered as the rows a person reads.
@@ -51,8 +63,10 @@ final class MapRecorder {
     var last: LiveMapPresentation { values.last ?? .hidden }
 
     var lastRows: [String] {
-        guard case let .shown(map) = last else { return [] }
-        return LiveMapRows(map: map).transcript
+        switch last {
+        case .hidden: []
+        case let .shown(map), let .dimmed(map): LiveMapRows(map: map).transcript
+        }
     }
 
     func record(_ value: LiveMapPresentation) {
@@ -67,6 +81,11 @@ final class MapRecorder {
         await withCheckedContinuation { waiters.append((UUID(), predicate, $0)) }
     }
 
+    func waitFor(_ expected: LiveMapPresentation) async {
+        await waitFor { $0 == expected }
+    }
+
+    /// Waits for these rows, shown undimmed.
     func waitForRows(_ rows: [String]) async {
         await waitFor { value in
             guard case let .shown(map) = value else { return false }

@@ -113,6 +113,10 @@ final class SpacemanHealthPresentation {
     private var mapReadReleasesReplyWaiters = false
     private var mapRevision: UInt64 = 0
     private var currentMap: LiveMapUpdate?
+    private let mapFreshness: Duration
+    private var mapReadAt: Duration?
+    private var mapWatchStartedAt: Duration?
+    private var mapWatchHasResult = false
     /// Lets tests wait for a read to land before asking for the next reply.
     private(set) var finishedMapReads = 0
 
@@ -127,8 +131,10 @@ final class SpacemanHealthPresentation {
         pollingInterval: Duration = .seconds(3),
         workspaceFreshness: Duration = .seconds(6),
         modeFreshnessBudget: Duration = .seconds(6),
+        mapFreshness: Duration = .seconds(6),
         mapReader: (any LiveMapReading)? = nil
     ) {
+        self.mapFreshness = mapFreshness
         self.source = source
         self.mapReader = mapReader
         self.clock = clock
@@ -201,7 +207,12 @@ final class SpacemanHealthPresentation {
 
     func remoteAccessRevoked(observerID: String) {
         remoteExpiryTasks.removeValue(forKey: observerID)?.cancel()
+        remoteWatcherLeft(observerID)
+    }
+
+    private func remoteWatcherLeft(_ observerID: String) {
         surfaceClosed(.remote(observerID))
+        if !hasRemoteWatcher { mapWatchStartedAt = nil }
     }
 
     private func renewRemoteDemand(_ observerID: String, at now: Duration) {
@@ -209,6 +220,12 @@ final class SpacemanHealthPresentation {
         if !openSurfaces.contains(surface) {
             let shouldStartPolling = openSurfaces.isEmpty
             let firstRemote = remoteExpiryTasks.isEmpty
+            if !hasRemoteWatcher {
+                // A watch begins: its first map read counts as being read for
+                // up to the freshness budget, measured from now.
+                mapWatchStartedAt = now
+                mapWatchHasResult = false
+            }
             openSurfaces.insert(surface)
             if shouldStartPolling { probe() }
             // A new watch reads the map right away rather than waiting for the
@@ -231,7 +248,7 @@ final class SpacemanHealthPresentation {
 
     private func remoteDemandExpired(_ observerID: String) {
         remoteExpiryTasks[observerID] = nil
-        surfaceClosed(.remote(observerID))
+        remoteWatcherLeft(observerID)
     }
 
     private func remoteReply(requestID: UInt64, heldMap: SnapshotVersion?, at now: Duration) -> RemoteHealthReply {
@@ -257,12 +274,26 @@ final class SpacemanHealthPresentation {
         } else {
             mode = .unknown
         }
-        let mapUpdate = currentMap.flatMap { $0.version == heldMap ? nil : $0 }
+        let map: RemoteHealthReply.MapEvidence
+        var mapUpdate: LiveMapUpdate?
+        if let currentMap, let mapReadAt, now < mapReadAt + mapFreshness {
+            map = .verified(
+                version: currentMap.version,
+                remainingMilliseconds: milliseconds(until: mapReadAt + mapFreshness, from: now)
+            )
+            // Only a verified map is sent, and only when the iPad lacks it.
+            if currentMap.version != heldMap { mapUpdate = currentMap }
+        } else if let mapWatchStartedAt, !mapWatchHasResult, now < mapWatchStartedAt + mapFreshness {
+            map = .reading
+        } else {
+            map = .unavailable
+        }
         return .init(
             requestID: requestID,
             sessionID: sessionID,
             workspace: workspace,
             mode: mode,
+            map: map,
             mapUpdate: mapUpdate
         )
     }
@@ -273,11 +304,12 @@ final class SpacemanHealthPresentation {
     @discardableResult
     private func startMapRead(sharing liveState: SpacemanLiveState?) -> Bool {
         guard let mapReader, mapReadTask == nil, hasRemoteWatcher else { return false }
-        mapReadTask = Task { [weak self] in
+        mapReadTask = Task { [weak self, clock] in
             let result: LiveMapRead?
             do { result = try await mapReader.readMap(sharing: liveState) }
             catch { result = nil }
-            self?.mapReadFinished(result)
+            let finishedAt = await clock.now()
+            self?.mapReadFinished(result, at: finishedAt)
         }
         return true
     }
@@ -286,15 +318,19 @@ final class SpacemanHealthPresentation {
         openSurfaces.contains { if case .remote = $0 { true } else { false } }
     }
 
-    private func mapReadFinished(_ result: LiveMapRead?) {
+    private func mapReadFinished(_ result: LiveMapRead?, at finishedAt: Duration) {
         mapReadTask = nil
         finishedMapReads += 1
-        if let result, result.map != currentMap?.map {
-            mapRevision += 1
-            currentMap = LiveMapUpdate(
-                version: SnapshotVersion(sessionID: sessionID, revision: mapRevision),
-                map: result.map
-            )
+        mapWatchHasResult = true
+        if let result {
+            mapReadAt = finishedAt
+            if result.map != currentMap?.map {
+                mapRevision += 1
+                currentMap = LiveMapUpdate(
+                    version: SnapshotVersion(sessionID: sessionID, revision: mapRevision),
+                    map: result.map
+                )
+            }
         }
         if mapReadReleasesReplyWaiters {
             mapReadReleasesReplyWaiters = false

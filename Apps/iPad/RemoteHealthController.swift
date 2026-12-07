@@ -125,6 +125,7 @@ final class RemoteHealthController {
             } catch PairingTransportError.invalidPeerIdentity {
                 guard self.generation == generation else { return }
                 self.stop()
+                self.forgetMap()
                 self.identityChanged()
             } catch PairingTransportError.connectionFailed {
                 guard self.generation == generation else { return }
@@ -150,6 +151,7 @@ final class RemoteHealthController {
             publishAndScheduleDeadline(generation: generation)
         case .rejected(.credentialRejected):
             stop()
+            forgetMap()
             credentialWasRejected()
         default:
             break
@@ -173,6 +175,13 @@ final class RemoteHealthController {
             guard self.generation == generation else { return }
             self.publishAndScheduleDeadline(generation: generation)
         }
+    }
+
+    /// Nothing of the Mac's layout outlives revoked access or a changed identity.
+    private func forgetMap() {
+        state = RemoteHealthState(macName: pairing.macName)
+        publishedMap = .hidden
+        mapDidChange(.hidden)
     }
 
     private var now: Duration { nowProvider() }

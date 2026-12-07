@@ -4,7 +4,7 @@ import Testing
 @testable import SpaceTapCompanion
 
 @MainActor
-@Test("a new watch reads the map at once and an unchanged map is never resent")
+@Test("a new watch reads the map at once and an unchanged map is never resent", .timeLimit(.minutes(1)))
 func newWatchReadsMapAndSendsItOnce() async throws {
     let source = TestHealthSource()
     let clock = TestHealthClock()
@@ -29,7 +29,7 @@ func newWatchReadsMapAndSendsItOnce() async throws {
 }
 
 @MainActor
-@Test("the map is reread with each health check and its revision moves only when it changes")
+@Test("the map is reread with each health check and its revision moves only when it changes", .timeLimit(.minutes(1)))
 func mapRevisionFollowsContent() async throws {
     let source = TestHealthSource()
     let clock = TestHealthClock()
@@ -69,7 +69,7 @@ func mapRevisionFollowsContent() async throws {
 }
 
 @MainActor
-@Test("map reads stop when the last iPad stops asking and never run for the Mac's own surfaces")
+@Test("map reads stop when the last iPad stops asking and never run for the Mac's own surfaces", .timeLimit(.minutes(1)))
 func mapReadsFollowRemoteDemandOnly() async {
     let source = TestHealthSource()
     let clock = TestHealthClock()
@@ -110,7 +110,7 @@ func mapReadsFollowRemoteDemandOnly() async {
 }
 
 @MainActor
-@Test("a stalled map read does not hold up a health reply")
+@Test("a stalled map read does not hold up a health reply", .timeLimit(.minutes(1)))
 func stalledMapReadDoesNotDelayReply() async throws {
     let source = TestHealthSource()
     let clock = TestHealthClock()
@@ -151,7 +151,7 @@ func stalledMapReadDoesNotDelayReply() async throws {
 }
 
 @MainActor
-@Test("a second iPad starts its own read and keeps reads going when the first leaves")
+@Test("a second iPad starts its own read and keeps reads going when the first leaves", .timeLimit(.minutes(1)))
 func twoIPadsWatchIndependently() async throws {
     let source = TestHealthSource()
     let clock = TestHealthClock()
@@ -195,4 +195,62 @@ func twoIPadsWatchIndependently() async throws {
 private func expectNoFurtherMapReads(_ reader: TestMapReader, beyond count: Int) async {
     try? await Task.sleep(for: .milliseconds(100))
     #expect(await reader.readCount == count)
+}
+
+@MainActor
+@Test("the first read of a watch is being read until six seconds from the watch's start, then unavailable", .timeLimit(.minutes(1)))
+func firstMapReadExpiresAtWatchDeadline() async {
+    let source = TestHealthSource()
+    let clock = TestHealthClock()
+    let reader = TestMapReader()
+    let health = SpacemanHealthPresentation(source: source, clock: clock, mapReader: reader)
+    defer { health.remoteAccessRevoked(observerID: "ipad") }
+
+    #expect(await health.remoteHealthRequested(requestID: 1, observerID: "ipad").map == .reading)
+    await reader.waitForRead(count: 1)
+    await clock.advance(to: .seconds(3))
+    #expect(await health.remoteHealthRequested(requestID: 2, observerID: "ipad").map == .reading)
+    await clock.advance(to: .milliseconds(5_999))
+    #expect(await health.remoteHealthRequested(requestID: 3, observerID: "ipad").map == .reading)
+    await clock.advance(to: .seconds(6))
+    #expect(await health.remoteHealthRequested(requestID: 4, observerID: "ipad").map == .unavailable)
+}
+
+@MainActor
+@Test("a failed first read is unavailable at once, and a later success is verified for six seconds", .timeLimit(.minutes(1)))
+func mapEvidenceAfterFailureAndSuccess() async throws {
+    let source = TestHealthSource()
+    let clock = TestHealthClock()
+    let reader = TestMapReader()
+    let health = SpacemanHealthPresentation(source: source, clock: clock, mapReader: reader)
+    defer { health.remoteAccessRevoked(observerID: "ipad") }
+
+    _ = await health.remoteHealthRequested(requestID: 1, observerID: "ipad")
+    await reader.waitForRead(count: 1)
+    await clock.waitForTicker()
+    await reader.failRead()
+    await waitForFinishedMapReads(1, in: health)
+    let failed = await health.remoteHealthRequested(requestID: 2, observerID: "ipad")
+    #expect(failed.map == .unavailable)
+    #expect(failed.mapUpdate == nil)
+
+    await source.waitForWorkspaceProbe(count: 1)
+    await source.succeedWorkspaceProbe()
+    await reader.waitForRead(count: 2)
+    await clock.advance(to: .seconds(1))
+    await reader.finishRead(with: testMap(onScreen: "1"))
+    await waitForFinishedMapReads(2, in: health)
+
+    // Later health checks stall, so no further read runs.
+    await clock.advance(to: .seconds(2))
+    let verified = await health.remoteHealthRequested(requestID: 3, observerID: "ipad")
+    let version = try #require(verified.mapUpdate?.version)
+    #expect(verified.map == .verified(version: version, remainingMilliseconds: 5_000))
+    await clock.advance(to: .milliseconds(6_999))
+    #expect(await health.remoteHealthRequested(requestID: 4, observerID: "ipad", heldMap: version).map
+        == .verified(version: version, remainingMilliseconds: 1))
+    await clock.advance(to: .seconds(7))
+    let expired = await health.remoteHealthRequested(requestID: 5, observerID: "ipad", heldMap: nil)
+    #expect(expired.map == .unavailable)
+    #expect(expired.mapUpdate == nil)
 }
