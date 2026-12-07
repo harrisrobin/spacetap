@@ -18,6 +18,11 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
         outputs: macos::DisplayOutputs,
         cancelled: &AtomicBool,
     ) -> Result<CycleStatus, String> {
+        if let Some(result) =
+            self.move_per_display_workspace(target.clone(), outputs.clone(), cancelled)
+        {
+            return result;
+        }
         if outputs.displays().len() <= 1 {
             return Err("Only one display is connected".into());
         }
@@ -570,11 +575,11 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
                 return Some(active);
             }
         }
-        WorkspaceId::all()
+        WorkspaceId::all_slots()
             .find(|&candidate| {
                 eligible(candidate) && self.workspaces.assignment(candidate) == old_selector
             })
-            .or_else(|| WorkspaceId::all().find(|&candidate| eligible(candidate)))
+            .or_else(|| WorkspaceId::all_slots().find(|&candidate| eligible(candidate)))
     }
 
     fn rollback_move_workspace(&mut self, state: MoveRollback<'_>) {

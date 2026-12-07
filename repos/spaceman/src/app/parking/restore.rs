@@ -195,7 +195,7 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
         target: crate::Rect,
     ) -> macos::ApplyOutcome {
         let outcome = self.backend.set_position(window, target);
-        self.settle_restore_write(window, target, outcome)
+        self.settle_restore_write(window, target, outcome).0
     }
 
     /// [`Self::write_restore_position`] for a recovery frame: the window also
@@ -206,6 +206,20 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
         window: &crate::PhysicalWindowId,
         target: crate::Rect,
     ) -> macos::ApplyOutcome {
+        self.write_recovery_frame_noting_refuted(window, target).0
+    }
+
+    /// [`Self::write_recovery_frame`], also saying whether this write's
+    /// Accessibility "gone" was refuted by the window server (it still lists
+    /// the window and its app runs), which turns the outcome `Unavailable`.
+    /// A switch skips such a float instead of rolling back (#844); a tile still
+    /// has to be laid out, so its switch rolls back as before. An app that is
+    /// merely not answering is never refuted.
+    pub(in crate::app) fn write_recovery_frame_noting_refuted(
+        &mut self,
+        window: &crate::PhysicalWindowId,
+        target: crate::Rect,
+    ) -> (macos::ApplyOutcome, bool) {
         let outcome = self.backend.set_restore_frame(window, target);
         self.settle_restore_write(window, target, outcome)
     }
@@ -215,11 +229,12 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
         window: &crate::PhysicalWindowId,
         target: crate::Rect,
         mut outcome: macos::ApplyOutcome,
-    ) -> macos::ApplyOutcome {
+    ) -> (macos::ApplyOutcome, bool) {
         log_event!("restore: {:?} to {:?} ({:?})", window, target, outcome);
         // Accessibility reports a window it cannot resolve as gone; only the
         // window server or the process exiting may retire its recovery frame.
-        if outcome == macos::ApplyOutcome::Gone && !self.confirm_gone(window) {
+        let refuted = outcome == macos::ApplyOutcome::Gone && !self.confirm_gone(window);
+        if refuted {
             outcome = macos::ApplyOutcome::Unavailable;
         }
         match outcome {
@@ -228,9 +243,13 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
                 self.parked.restore_written(window, self.backend.now());
             }
             macos::ApplyOutcome::Gone => drop(self.commit_unparked(window)),
+            // Record the attempt so the cycles' retries of a window the window
+            // server still lists honour the retry throttle instead of writing
+            // to it every cycle (#844).
+            _ if refuted => self.parked.restore_written(window, self.backend.now()),
             _ => {}
         }
-        outcome
+        (outcome, refuted)
     }
 
     /// A layout placed these windows on screen. Any still recorded as parked (a

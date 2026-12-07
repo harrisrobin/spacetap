@@ -402,6 +402,7 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
         self.applied[workspace.index()].remove(window);
         self.apply_attempts[workspace.index()].remove(window);
         self.minimum_sizes.remove(window);
+        self.space_transition.departed_layouts.forget_window(window);
     }
 
     /// At the end of a cycle: hands focus where `move-tab` promised once the

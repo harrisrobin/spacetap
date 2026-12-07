@@ -6,10 +6,7 @@ use rune::motion_gate::{Run, Track};
 use crate::playground::reset_fixture;
 
 fn activity_lab() -> LabsConfig {
-    LabsConfig {
-        activity: true,
-        ..LabsConfig::default()
-    }
+    LabsConfig::from_fn(|feature| feature == LabFeature::Activity)
 }
 
 #[test]

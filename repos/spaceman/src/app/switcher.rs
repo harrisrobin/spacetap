@@ -139,7 +139,44 @@ pub struct UiSwitcherDisplay {
     pub id: String,
     pub visible: Option<WorkspaceId>,
     pub portrait: bool,
+    /// Listing order (`settings.workspace_order`, then 1-10 and A-Z) for the Workspace HUD.
+    pub order: Vec<WorkspaceId>,
     pub workspaces: Vec<UiSwitcherWorkspace>,
+}
+
+impl UiSwitcherDisplay {
+    /// Converts this display's cached switcher row into a [`UiHudDisplay`] for zero-worker
+    /// interactive HUD scrubbing.
+    #[must_use]
+    pub fn to_hud_display(&self) -> UiHudDisplay {
+        UiHudDisplay {
+            id: self.id.clone(),
+            visible: self.visible,
+            from: None,
+            workspaces: self
+                .workspaces
+                .iter()
+                .map(|ws| {
+                    let mut floating = Vec::new();
+                    for chip in &ws.floating {
+                        if let Some(bundle) = &chip.bundle
+                            && !floating.iter().any(|known| known == bundle)
+                        {
+                            floating.push(bundle.clone());
+                        }
+                    }
+                    UiHudWorkspace {
+                        workspace: ws.workspace,
+                        fullscreen: ws.fullscreen,
+                        tiles: ws.tiles.iter().map(|t| t.tile.clone()).collect(),
+                        floating,
+                    }
+                })
+                .collect(),
+            order: self.order.clone(),
+            portrait: self.portrait,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -385,6 +422,7 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
                 id: display.id,
                 visible: display.visible,
                 portrait: display.portrait,
+                order: display.order,
             })
             .collect();
         UiSwitcherSnapshot {

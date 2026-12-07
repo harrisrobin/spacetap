@@ -14,6 +14,10 @@ pub(super) const INACCESSIBLE_GRACE: Duration = Duration::from_secs(30);
 /// target. Loose on purpose: apps may clamp the exact position, while a
 /// still-parked window sits a full display dimension away.
 pub(super) const RESTORE_CONFIRM_TOLERANCE: i32 = 64;
+/// Minimum shrink along both axes (beyond fractional HiDPI rounding) that marks
+/// a WindowServer frame as a scaled Mission Control / Exposé thumbnail while
+/// Accessibility keeps the window parked off-screen.
+const EXPOSE_THUMBNAIL_MIN_SHRINK: i32 = 4;
 /// After this many undone re-parks in a row the window's reappearance is
 /// honored (re-homed) instead of fought; repeated honors exempt it from parking.
 pub(super) const REPARK_ATTEMPT_LIMIT: u8 = 3;
@@ -25,7 +29,7 @@ pub(super) enum Relocate {
     Keep,
     /// Moved from the first display onto the second, same place relative to it.
     Across(crate::Rect, crate::Rect),
-    /// At this position, keeping the window's size.
+    /// At this frame (position and size).
     At(crate::Rect),
 }
 
@@ -439,15 +443,17 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
         {
             return None;
         }
-        if server.width < original.width.saturating_sub(RESTORE_CONFIRM_TOLERANCE)
-            && server.height < original.height.saturating_sub(RESTORE_CONFIRM_TOLERANCE)
-            && self.backend.frame(window).is_ok_and(|ax| {
-                !context
-                    .displays
-                    .iter()
-                    .any(|display| display.contains_center(ax))
-            })
-        {
+        if self.backend.frame(window).is_ok_and(|ax| {
+            !context
+                .displays
+                .iter()
+                .any(|display| display.contains_center(ax))
+                && ((server.width <= ax.width.saturating_sub(EXPOSE_THUMBNAIL_MIN_SHRINK)
+                    && server.height <= ax.height.saturating_sub(EXPOSE_THUMBNAIL_MIN_SHRINK))
+                    || (server.width < original.width.saturating_sub(RESTORE_CONFIRM_TOLERANCE)
+                        && server.height
+                            < original.height.saturating_sub(RESTORE_CONFIRM_TOLERANCE)))
+        }) {
             // Mission Control / Exposé scales parked windows into on-screen
             // thumbnails in the window server while their Accessibility
             // position stays parked off-screen.
@@ -610,16 +616,16 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
     }
 
     /// Park a window that is joining a hidden workspace with its recovery
-    /// frame at `position` (a remembered placement), keeping its current size,
-    /// so showing the workspace brings it back where it was remembered.
+    /// frame at `remembered` (position and size), so showing the workspace
+    /// brings it back at its remembered frame.
     pub(super) fn park_window_at(
         &mut self,
         window: &crate::PhysicalWindowId,
         from: crate::Rect,
-        position: crate::Rect,
+        remembered: crate::Rect,
         outputs: &macos::DisplayOutputs,
     ) -> macos::ApplyOutcome {
-        self.park_window_toward(window, from, Relocate::At(position), outputs)
+        self.park_window_toward(window, from, Relocate::At(remembered), outputs)
     }
 
     fn park_window_toward(
@@ -643,8 +649,10 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
     /// Read where parking `window` hides it and which recovery frame that
     /// records, writing nothing. `Ok(None)`: there is nothing to hide (the
     /// window stays on screen everywhere, or is already off screen by its
-    /// app's own doing). `server_frames`, one window-server snapshot shared
-    /// by a batch of parks, stands in for a per-window read.
+    /// app's own doing, or already parked and out of Accessibility's reach
+    /// while the window server lists it, #844). `server_frames`, one
+    /// window-server snapshot shared by a batch of parks, stands in for a
+    /// per-window read.
     pub(super) fn plan_park(
         &mut self,
         window: &crate::PhysicalWindowId,
@@ -658,6 +666,15 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
         }
         let ax_frame = match self.backend.frame(window) {
             Ok(frame) => frame,
+            // A parked window the window server still lists stays parked with
+            // its recovery frame and workspace; forgetting it as closed would
+            // strand its record unowned and halt every cycle (#844).
+            Err(macos::WindowAccessError::Gone)
+                if self.parked.contains_key(window) && !self.confirm_gone(window) =>
+            {
+                log_event!("park skip: {:?} already parked and unreachable", window);
+                return Ok(None);
+            }
             Err(macos::WindowAccessError::Gone) => return Err(macos::ApplyOutcome::Gone),
             Err(macos::WindowAccessError::Unavailable) => {
                 return Err(macos::ApplyOutcome::Unavailable);
@@ -690,11 +707,7 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
         };
         let original = self.parked.get(window).copied().unwrap_or(recovery_frame);
         let recovery = match relocate {
-            Relocate::At(position) => crate::Rect {
-                x: position.x,
-                y: position.y,
-                ..original
-            },
+            Relocate::At(remembered) => remembered,
             Relocate::Across(from, to)
                 if from != to
                     && (from.contains_center(original)

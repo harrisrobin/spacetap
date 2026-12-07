@@ -21,9 +21,9 @@ impl MainThreadAgent {
         self.accessibility = trusted;
         if !trusted {
             self.awaiting_accessibility = true;
-            self.last_error = Some("Accessibility permission is required".into());
+            self.last_error = Some(permission_guide::required_error());
             self.ui_dirty = true;
-            status_item::set_status("Paused · Accessibility required");
+            status_item::set_status(&permission_guide::paused_status());
             return;
         }
         self.awaiting_accessibility = false;
@@ -58,8 +58,8 @@ impl MainThreadAgent {
             status_item::set_status(&error);
             return;
         }
-        self.listen_for_input();
         self.automatic = true;
+        self.listen_for_input();
         self.sync_option_click_guard();
         self.cancelled.store(false, Ordering::Release);
         self.events.invalidate();
@@ -98,11 +98,24 @@ impl MainThreadAgent {
                 Action::ToggleAutomatic if self.worker.is_restoring_or_pending() => {
                     status_item::set_status("Restoring windows...");
                 }
+                Action::ToggleAutomatic if self.startup_tiling.paused_after_skip() => {
+                    self.resume_via_arrange_preview();
+                }
                 Action::ToggleAutomatic => {
                     // An explicit start also ends a first-run tour's hold.
                     self.startup_tiling.setup_finished();
+                    crate::config::clear_paused_after_skip();
                     self.start_automatic(true);
                 }
+                Action::ResumeAutomatic if self.worker.is_restoring_or_pending() => {
+                    status_item::set_status("Restoring windows...");
+                }
+                Action::ResumeAutomatic if !self.automatic => {
+                    self.startup_tiling.setup_finished();
+                    crate::config::clear_paused_after_skip();
+                    self.start_automatic(true);
+                }
+                Action::ResumeAutomatic => {}
                 Action::FinishSetup => {
                     self.startup_tiling.setup_finished();
                     if !self.automatic {
@@ -173,6 +186,20 @@ impl MainThreadAgent {
                     status_item::set_hud(enabled);
                     self.ui_dirty = true;
                 }
+                Action::SetSwipeMode(mode) => {
+                    // As for `ToggleHud`, the probe's next reading applies the whole saved file.
+                    self.trackpad_swipe = mode.is_some();
+                    if let Some(fingers) = mode {
+                        self.swipe_fingers = fingers;
+                    }
+                    self.sync_swipe_monitor();
+                    self.ui_dirty = true;
+                }
+                Action::SetSwipeThreshold(threshold) => {
+                    // As for `ToggleHud`, the probe's next reading applies the whole saved file.
+                    self.set_swipe_threshold(threshold);
+                    self.ui_dirty = true;
+                }
                 Action::SetPauseOnBuiltinDisplay(enabled) => {
                     // As for `ToggleHud`, the probe's next reading applies the whole saved file.
                     self.set_pause_on_builtin_display(enabled);
@@ -198,24 +225,10 @@ impl MainThreadAgent {
                     }
                 },
                 Action::ToggleLaunchAtLogin => {
-                    let result = login_item::toggle();
-                    self.launch_at_login = UiLaunchAtLogin::from_result(result.clone());
-                    self.ui_dirty = true;
-                    match result {
-                        Ok(status) => {
-                            status_item::set_launch_at_login(status);
-                            if status == login_item::Status::RequiresApproval {
-                                status_item::set_status(
-                                    "Launch at Login requires approval in System Settings",
-                                );
-                            }
-                        }
-                        Err(error) => {
-                            status_item::set_status(&format!(
-                                "Could not change Launch at Login: {error}"
-                            ));
-                        }
-                    }
+                    self.apply_launch_at_login(login_item::toggle());
+                }
+                Action::SetLaunchAtLogin(enabled) => {
+                    self.apply_launch_at_login(login_item::set(enabled));
                 }
                 Action::Restart | Action::Quit | Action::InstallUpdate | Action::Terminate => {
                     let intent = match action {
@@ -247,9 +260,13 @@ impl MainThreadAgent {
                         self.cancel_unavailable_exit();
                     }
                 }
-                Action::Hotkey(id) => self.hotkey_delivered(id),
+                Action::Hotkey(id) => {
+                    self.cancel_active_scrub();
+                    self.hotkey_delivered(id);
+                }
                 Action::Key(event) => self.key_event(event),
                 Action::CommandTab { backward } => self.command_tab_pressed(backward),
+                Action::SwipeScrub(event, point) => self.handle_swipe_scrub(event, point),
                 Action::SwitcherTap(event) => self.switcher_tap(event),
                 Action::SwitcherHover(selection) => self.switcher_hover(selection),
                 Action::SwitcherCommit(selection) => self.switcher_commit(selection),
@@ -276,6 +293,22 @@ impl MainThreadAgent {
         {
             self.pending_automatic_start = false;
             self.start_automatic(false);
+        }
+    }
+
+    fn apply_launch_at_login(&mut self, result: Result<login_item::Status, String>) {
+        self.launch_at_login = UiLaunchAtLogin::from_result(result.clone());
+        self.ui_dirty = true;
+        match result {
+            Ok(status) => {
+                status_item::set_launch_at_login(status);
+                if status == login_item::Status::RequiresApproval {
+                    status_item::set_status("Launch at Login requires approval in System Settings");
+                }
+            }
+            Err(error) => {
+                status_item::set_status(&format!("Could not change Launch at Login: {error}"));
+            }
         }
     }
 }

@@ -116,6 +116,7 @@ pub fn build_app_menu(
     } else {
         PopupItem::new(ID_TOGGLE_PIN, format!("Pin {app_name} on all workspaces")).symbol("pin")
     };
+    let workspace = workspace.canonical();
     let route_item = |id: &str, home: WorkspaceId| {
         PopupItem::new(id, format!("Always open {app_name} on Workspace {home}"))
             .symbol("arrow.down.right.square")
@@ -144,6 +145,7 @@ pub fn resolve_app_menu_pick(
     current: Option<Place>,
     floats_by_default: bool,
 ) -> Option<Option<Place>> {
+    let workspace = workspace.canonical();
     // Floating, the way this app floats with the fewest rules: a built-in float needs none.
     let floating = (!floats_by_default).then_some(Place::Float);
     match picked {

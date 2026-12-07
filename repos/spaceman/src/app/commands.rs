@@ -5,6 +5,7 @@ mod float;
 mod float_drop;
 mod gesture;
 mod sizing;
+pub(super) use drag::{CrossDisplayDrop, apply_cross_display_drop};
 #[cfg(test)]
 pub(super) use drag::{DISPLAY_EDGE_DROP_BAND, display_edge_bands, display_row_bands};
 pub(super) use gesture::GestureOverlay;
@@ -219,7 +220,7 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
     /// A display whose workspace has no tiles offers no window to move toward,
     /// so its single-tile frame stands in for one. The stand-in's window id
     /// is never a real window; only its workspace is used.
-    fn empty_display_targets(
+    pub(in crate::app) fn empty_display_targets(
         &self,
         outputs: &macos::DisplayOutputs,
         tiles: &[NavigationTile],

@@ -3,22 +3,65 @@ use super::*;
 #[test]
 fn first_run_setup_tour_holds_tiling_until_it_finishes() {
     // A fresh install opens the setup tour before Accessibility is granted.
-    let mut startup = TilingStartup::new(true);
+    let mut startup = TilingStartup::new(true, false);
 
     // The grant is noticed while the user is still reading the tour: hold, and
     // keep holding on every later tick, so nothing retiles behind the window.
     assert_eq!(startup.accessibility_granted(), TilingStart::AfterSetup);
     assert_eq!(startup.accessibility_granted(), TilingStart::AfterSetup);
 
-    // Finishing or dismissing the tour starts tiling, and it stays started.
+    // Finishing the tour with Arrange & start starts tiling, and it stays started.
     assert_eq!(startup.setup_finished(), TilingStart::Now);
     assert_eq!(startup.accessibility_granted(), TilingStart::Now);
 }
 
 #[test]
+fn skip_persists_pause_across_launches_until_arrange_or_headless_resume() {
+    // First-run tour skipped before arranging: holds tiling now and on subsequent launches.
+    let mut startup = TilingStartup::new(true, false);
+    startup.mark_skipped();
+    assert!(!startup.held());
+    assert!(startup.paused_after_skip());
+    assert!(startup.prevents_startup());
+    assert_eq!(
+        startup.accessibility_granted(),
+        TilingStart::PausedAfterSkip
+    );
+
+    // Next launch loads `paused_after_skip = true` with no window open: still prevents auto-start.
+    let mut relaunched = TilingStartup::new(false, true);
+    assert!(!relaunched.held());
+    assert!(relaunched.paused_after_skip());
+    assert!(relaunched.prevents_startup());
+    assert_eq!(
+        relaunched.accessibility_granted(),
+        TilingStart::PausedAfterSkip
+    );
+
+    // Manual UI/menu resume opens the Arrange preview and holds tiling until Arrange & start.
+    relaunched.open_arrange_preview();
+    assert!(relaunched.held());
+    assert!(relaunched.paused_after_skip());
+    assert_eq!(relaunched.accessibility_granted(), TilingStart::AfterSetup);
+
+    // Skipping again from the preview returns to the quiet post-skip pause.
+    relaunched.mark_skipped();
+    assert!(!relaunched.held());
+    assert!(relaunched.paused_after_skip());
+
+    // Confirming Arrange & start (or headless `ctl resume`) clears both holds cleanly.
+    assert_eq!(relaunched.setup_finished(), TilingStart::Now);
+    assert!(!relaunched.held());
+    assert!(!relaunched.paused_after_skip());
+    assert!(!relaunched.prevents_startup());
+    assert_eq!(relaunched.accessibility_granted(), TilingStart::Now);
+}
+
+#[test]
 fn manual_tour_reopen_does_not_hold_tiling() {
     // Re-running the tour from Settings never pauses a running install.
-    let mut startup = TilingStartup::new(false);
+    let mut startup = TilingStartup::new(false, false);
+    assert!(!startup.prevents_startup());
     assert_eq!(startup.accessibility_granted(), TilingStart::Now);
     assert_eq!(startup.setup_finished(), TilingStart::Now);
 }

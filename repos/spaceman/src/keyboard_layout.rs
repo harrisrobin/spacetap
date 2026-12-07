@@ -2,6 +2,12 @@ use std::{ffi::c_void, fmt, slice};
 
 const VIRTUAL_KEY_CODES: std::ops::Range<u16> = 0..128;
 
+/// ASCII punctuation a European layout often types only through Option (`@` and `[ ] | { }` on
+/// German QWERTZ's L and number row, `|` on French AZERTY's Option+Shift+L). Built-in shortcuts
+/// on plain Option leave those chords for typing (#783), and a brand-new install on such a
+/// layout defaults `[shortcuts] modifier` to `ctrl+alt`.
+pub(crate) const OPTION_LAYER_PUNCTUATION: [char; 8] = ['@', '[', ']', '{', '}', '|', '\\', '~'];
+
 // Public Carbon Events.h keypad identities; intervening codes include non-keypad keys.
 const KEYPAD_KEY_CODES: [u16; 19] = [
     0x41, // kVK_ANSI_KeypadDecimal
@@ -175,6 +181,12 @@ impl LayoutSnapshot {
             .map(|output| output.character)
     }
 
+    fn produced_without_option(&self, character: char) -> bool {
+        self.primary
+            .iter()
+            .any(|output| output.character == character && !output.dead)
+    }
+
     /// What `key_code` types with Option (and Shift, when `shift`) held, when the primary layout
     /// types that character no other way: no key makes it without Option. `@` for German
     /// QWERTZ's L, where Option+L is the only `@` (and `¬` for a US L, which no shortcut
@@ -186,11 +198,16 @@ impl LayoutSnapshot {
             .iter()
             .find(|output| output.key_code == key_code && output.shift == shift)?
             .character;
-        let elsewhere = self
-            .primary
-            .iter()
-            .any(|output| output.character == character && !output.dead);
-        (!elsewhere).then_some(character)
+        (!self.produced_without_option(character)).then_some(character)
+    }
+
+    /// Whether the primary layout relies on Option (or Option+Shift) to type any ASCII
+    /// punctuation in [`OPTION_LAYER_PUNCTUATION`] that no plain or shifted key produces.
+    pub(crate) fn option_types_ascii_punctuation(&self) -> bool {
+        self.option.iter().any(|output| {
+            OPTION_LAYER_PUNCTUATION.contains(&output.character)
+                && !self.produced_without_option(output.character)
+        })
     }
 
     /// A character's keys in preference order: a live key on the primary layout, a live key
@@ -985,6 +1002,40 @@ mod tests {
         // No Option layer recorded: nothing to leave alone.
         let bare = LayoutSnapshot::for_test(vec![(37, 'l', false, false)], vec![]);
         assert_eq!(bare.option_only_character(37, false), None);
+    }
+
+    #[test]
+    fn option_types_ascii_punctuation_detects_layouts_needing_option_for_punctuation() {
+        assert!(german().option_types_ascii_punctuation());
+
+        // French AZERTY types `|` only on Option+Shift+L, while `@` has its own key.
+        let french = LayoutSnapshot::for_test(
+            vec![(37, 'l', false, false), (10, '@', false, false)],
+            vec![],
+        )
+        .with_option_layer(vec![(37, '|', true, false), (42, '@', false, false)]);
+        assert!(french.option_types_ascii_punctuation());
+
+        // US English produces all ASCII punctuation without Option (Option types symbols or dead keys).
+        let us = LayoutSnapshot::for_test(
+            vec![
+                (19, '@', true, false),
+                (33, '[', false, false),
+                (33, '{', true, false),
+                (30, ']', false, false),
+                (30, '}', true, false),
+                (42, '\\', false, false),
+                (42, '|', true, false),
+                (50, '~', true, false),
+            ],
+            vec![],
+        )
+        .with_option_layer(vec![
+            (37, '¬', false, false),
+            (23, '∞', false, false),
+            (45, '~', false, true),
+        ]);
+        assert!(!us.option_types_ascii_punctuation());
     }
 
     #[test]

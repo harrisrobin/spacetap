@@ -88,7 +88,79 @@ fn workspaces_rejects_invalid_inputs() {
     );
     assert_eq!(temp.run(&["workspaces", "assign", "1", "   "]).exit_code, 1);
     assert_eq!(temp.run(&["workspaces", "clear", "AA"]).exit_code, 1);
+    assert_eq!(
+        temp.run(&["workspaces", "launch", "2", "not a bundle"])
+            .exit_code,
+        1
+    );
+    assert_eq!(temp.run(&["workspaces", "launch", "2", "-a"]).exit_code, 1);
     assert!(!temp.path.exists());
+}
+
+#[test]
+fn workspaces_launch_sets_preserves_across_monitor_edits_and_clears() {
+    let temp = TempConfig::new("workspaces-launch");
+
+    let set_two = temp.run(&[
+        "workspaces",
+        "launch",
+        "2",
+        "com.tinyspeck.slackmacgap",
+        "--json",
+    ]);
+    assert_eq!(set_two.exit_code, 0, "stderr: {:?}", set_two.stderr);
+    let set_two_json: Value = serde_json::from_str(&set_two.stdout.unwrap()).unwrap();
+    assert_eq!(set_two_json["workspace"], 2);
+    assert_eq!(set_two_json["launch"], "com.tinyspeck.slackmacgap");
+
+    // Assigning and clearing monitor keeps launch intact.
+    assert_eq!(
+        temp.run(&["workspaces", "assign", "2", "secondary"])
+            .exit_code,
+        0
+    );
+    assert_eq!(temp.run(&["workspaces", "clear", "2"]).exit_code, 0);
+    let listed: Value = serde_json::from_str(
+        temp.run(&["workspaces", "list", "--json"])
+            .stdout
+            .as_deref()
+            .unwrap(),
+    )
+    .unwrap();
+    let two_entry = &listed["workspaces"].as_array().unwrap()[1];
+    assert_eq!(two_entry["monitor"], "main");
+    assert_eq!(two_entry["launch"], "com.tinyspeck.slackmacgap");
+    assert_eq!(two_entry["configured"], true);
+
+    // Named workspace declared solely via launch stays enabled when launch is cleared.
+    assert_eq!(
+        temp.run(&["workspaces", "launch", "M", "com.apple.Music"])
+            .exit_code,
+        0
+    );
+    let clear_m = temp.run(&["workspaces", "launch", "M", "--clear", "--json"]);
+    assert_eq!(clear_m.exit_code, 0);
+    let clear_m_json: Value = serde_json::from_str(&clear_m.stdout.unwrap()).unwrap();
+    assert_eq!(clear_m_json["cleared"], true);
+    assert_eq!(
+        Config::parse(&temp.read())
+            .unwrap()
+            .named_workspaces()
+            .collect::<Vec<_>>(),
+        vec![WorkspaceId::named('M').unwrap()]
+    );
+
+    // Clearing launch on numbered workspace 2 removes its now-empty [[workspaces]] entry.
+    let clear_two = temp.run(&["workspaces", "launch", "2", "--clear", "--json"]);
+    assert_eq!(clear_two.exit_code, 0);
+    let clear_two_json: Value = serde_json::from_str(&clear_two.stdout.unwrap()).unwrap();
+    assert_eq!(clear_two_json["cleared"], true);
+    assert!(
+        Config::parse(&temp.read())
+            .unwrap()
+            .workspace_launch(WorkspaceId::TWO)
+            .is_none()
+    );
 }
 
 #[test]

@@ -86,11 +86,23 @@ fn fresh_untrusted_launch_opens_welcome_and_blocks_continue_until_granted() {
     assert_eq!(flow.on(Input::Continue), Effect::None);
     assert_eq!(flow.view().step, Step::Arrange);
     assert_eq!(flow.view().index, 2);
-    assert_eq!(flow.on(Input::Continue), Effect::Arrange);
+    assert!(flow.view().launch_at_login);
+    assert_eq!(
+        flow.on(Input::Continue),
+        Effect::Arrange {
+            launch_at_login: true
+        }
+    );
     assert_eq!(flow.view().step, Step::TryIt);
     assert_eq!(flow.view().index, 3);
+    assert!(flow.view().launch_at_login);
 
-    assert_eq!(flow.on(Input::Continue), Effect::Finish);
+    assert_eq!(
+        flow.on(Input::Continue),
+        Effect::Finish {
+            apply_launch_at_login: None
+        }
+    );
     drop(std::fs::remove_dir_all(dir));
 }
 
@@ -148,7 +160,12 @@ fn an_in_progress_tour_saved_on_a_removed_step_resumes_at_the_arrangement() {
 fn first_run_tour_can_be_dismissed_and_only_a_manual_one_is_complete() {
     let mut first_run = Flow::new(Step::Welcome, state(false, false), false);
     assert!(!first_run.view().manual);
-    assert_eq!(first_run.on(Input::Dismiss), Effect::Finish);
+    assert_eq!(
+        first_run.on(Input::Dismiss),
+        Effect::Finish {
+            apply_launch_at_login: None
+        }
+    );
 
     let manual = Flow::new(Step::Welcome, state(true, true), true);
     assert!(manual.view().manual);
@@ -157,6 +174,10 @@ fn first_run_tour_can_be_dismissed_and_only_a_manual_one_is_complete() {
 #[test]
 fn manual_tour_walks_all_steps_and_allows_dismiss() {
     let mut flow = Flow::new(Step::Welcome, state(true, true), true);
+    assert!(
+        !flow.view().launch_at_login,
+        "manual tour keeps current off state"
+    );
     assert_eq!(flow.on(Input::Continue), Effect::None);
     assert_eq!(flow.step(), Step::Setup);
     assert!(flow.view().ready);
@@ -165,37 +186,73 @@ fn manual_tour_walks_all_steps_and_allows_dismiss() {
     assert_eq!(flow.on(Input::Back), Effect::None);
     assert_eq!(flow.step(), Step::Setup);
     assert_eq!(flow.view().direction, -1);
-    assert_eq!(flow.on(Input::Dismiss), Effect::Finish);
+    assert_eq!(
+        flow.on(Input::Dismiss),
+        Effect::Finish {
+            apply_launch_at_login: None
+        }
+    );
 }
 
 #[test]
-fn the_permission_step_has_no_launch_at_login_and_try_it_holds_it() {
-    // The flow: only Try it answers the toggle.
-    for step in [Step::Welcome, Step::Setup, Step::Arrange] {
+fn launch_at_login_defaults_on_across_arrange_and_try_it_and_can_be_unchecked_on_either() {
+    use spaceman::app::UiLaunchAtLogin;
+
+    // Permission steps ask for Accessibility alone.
+    for step in [Step::Welcome, Step::Setup] {
         assert_eq!(
             flow_at(step).on(Input::ToggleLaunchAtLogin),
             Effect::None,
             "{step:?}"
         );
     }
-    assert_eq!(
-        flow_at(Step::TryIt).on(Input::ToggleLaunchAtLogin),
-        Effect::ToggleLaunchAtLogin
-    );
 
-    // And the tour around it: nothing changes on the permission step, Try it flips it.
     let login = |ui: &crate::Ui| ui.tour.as_ref().unwrap().flow.view().launch_at_login;
+    let agent_login = |ui: &crate::Ui| ui.agent.as_ref().unwrap().launch_at_login.clone();
+
+    // Arrange defaults Launch at login ON without mutating SMAppService until Skip or Arrange & start.
     let mut ui = crate::playground::blank_fixture();
-    super::tour_scene(&mut ui, Step::Setup, true, false);
-    assert!(!login(&ui));
+    super::tour_scene(&mut ui, Step::Arrange, true, false);
+    assert!(login(&ui));
+    assert_eq!(agent_login(&ui), UiLaunchAtLogin::Off);
+
+    // Dismissing with Close / Escape before confirming leaves Launch at login untouched.
+    super::input(&mut ui, Input::Dismiss);
+    assert_eq!(agent_login(&ui), UiLaunchAtLogin::Off);
+
+    // Leaving Launch at login checked on Arrange and clicking Skip enables it so Spaceman survives reboot.
+    super::tour_scene(&mut ui, Step::Arrange, true, false);
+    super::input(&mut ui, Input::Skip);
+    assert_eq!(agent_login(&ui), UiLaunchAtLogin::On);
+
+    // Unchecking Launch at login on Arrange and clicking Skip keeps it off.
+    super::tour_scene(&mut ui, Step::Arrange, true, false);
     super::input(&mut ui, Input::ToggleLaunchAtLogin);
     assert!(!login(&ui));
+    super::input(&mut ui, Input::Skip);
+    assert_eq!(agent_login(&ui), UiLaunchAtLogin::Off);
 
-    super::tour_scene(&mut ui, Step::TryIt, true, false);
+    // Confirming Arrange & start enables Launch at login on Try it; Undo & restore reverts it;
+    // unchecking on Try it turns it off in one click.
+    super::tour_scene(&mut ui, Step::Arrange, true, false);
+    super::input(&mut ui, Input::Continue);
+    assert_eq!(ui.tour.as_ref().unwrap().flow.step(), Step::TryIt);
+    assert!(login(&ui));
+    assert_eq!(agent_login(&ui), UiLaunchAtLogin::On);
+
+    super::input(&mut ui, Input::Undo);
+    assert_eq!(ui.tour.as_ref().unwrap().flow.step(), Step::Arrange);
+    assert!(login(&ui), "staged default stays checked back on Arrange");
+    assert_eq!(agent_login(&ui), UiLaunchAtLogin::Off);
+
+    super::input(&mut ui, Input::Continue);
+    assert_eq!(agent_login(&ui), UiLaunchAtLogin::On);
+    super::input(&mut ui, Input::ToggleLaunchAtLogin);
+    assert!(!login(&ui));
+    assert_eq!(agent_login(&ui), UiLaunchAtLogin::Off);
     super::input(&mut ui, Input::ToggleLaunchAtLogin);
     assert!(login(&ui));
-    super::input(&mut ui, Input::ToggleLaunchAtLogin);
-    assert!(!login(&ui));
+    assert_eq!(agent_login(&ui), UiLaunchAtLogin::On);
 }
 
 #[test]
@@ -232,7 +289,12 @@ fn try_it_never_advances_by_itself() {
 fn skip_leaves_the_windows_alone_and_undo_goes_back_to_the_plan() {
     // Before tiling has started, Skip ends the tour: nothing moved, nothing to try.
     let mut first_run = flow_at(Step::Arrange);
-    assert_eq!(first_run.on(Input::Skip), Effect::Finish);
+    assert_eq!(
+        first_run.on(Input::Skip),
+        Effect::Finish {
+            apply_launch_at_login: Some(true)
+        }
+    );
     // Re-run from Settings with tiling on, there are still shortcuts to try.
     let mut manual = Flow::new(Step::Welcome, state(true, true), true);
     manual.on(Input::Continue);
@@ -244,7 +306,12 @@ fn skip_leaves_the_windows_alone_and_undo_goes_back_to_the_plan() {
     assert_eq!(flow_at(Step::Arrange).on(Input::Undo), Effect::None);
 
     let mut flow = flow_at(Step::TryIt);
-    assert_eq!(flow.on(Input::Undo), Effect::Undo);
+    assert_eq!(
+        flow.on(Input::Undo),
+        Effect::Undo {
+            revert_launch_at_login: true
+        }
+    );
     assert_eq!(flow.step(), Step::Arrange);
     assert_eq!(flow.view().direction, -1);
 }
@@ -721,4 +788,94 @@ fn undo_partial_restore_notice_surfaces_on_arrange_and_clears_on_rearrange() {
     // Arranging again clears the previous notice.
     super::input(&mut ui, Input::Continue);
     assert_eq!(ui.tour.as_ref().unwrap().undo_notice, None);
+}
+
+#[test]
+fn skip_and_early_dismiss_persist_paused_after_skip_until_resumed_arrange_starts() {
+    use spaceman::config::paused_after_skip_at;
+
+    // Clicking Skip on Arrange records completion AND `paused-after-skip`, so subsequent
+    // launches neither re-open Welcome nor start automatic tiling by surprise.
+    let dir = temp_dir("paused-after-skip-flow");
+    let mut ui = crate::playground::blank_fixture();
+    super::tour_scene(&mut ui, Step::Arrange, true, false);
+    ui.tour.as_mut().unwrap().state_dir = Some(dir.clone());
+    super::input(&mut ui, Input::Skip);
+    assert!(completion_recorded_at(&dir));
+    assert!(paused_after_skip_at(&dir));
+    assert_eq!(launch_step_at(&dir, true), None);
+
+    // Resuming from UI/menu bar opens Arrange directly with no Back button to Welcome/Setup,
+    // and keeps tile edits if `open_arrange_preview` is invoked again while already open.
+    ui.open_arrange_preview();
+    {
+        let tour = ui.tour.as_mut().unwrap();
+        tour.state_dir = Some(dir.clone());
+        tour.board = Board::fixture_laptop();
+        assert_eq!(tour.flow.step(), Step::Arrange);
+        assert!(!tour.flow.view().can_go_back);
+        assert!(tour.board.click(WorkspaceId::ONE, 1));
+    }
+    let edited_ws1 = tiles_on(&ui.tour.as_ref().unwrap().board, WorkspaceId::ONE).len();
+    ui.open_arrange_preview();
+    assert_eq!(
+        tiles_on(&ui.tour.as_ref().unwrap().board, WorkspaceId::ONE).len(),
+        edited_ws1
+    );
+
+    // Skipping again from the resumed preview keeps `paused-after-skip` intact.
+    super::input(&mut ui, Input::Skip);
+    assert!(paused_after_skip_at(&dir));
+
+    // Confirming Arrange & start clears `paused-after-skip`; Undo & restore re-arms it so
+    // quitting after Undo still stays paused on next launch; confirming again clears it.
+    ui.open_arrange_preview();
+    ui.tour.as_mut().unwrap().state_dir = Some(dir.clone());
+    super::input(&mut ui, Input::Continue);
+    assert!(!paused_after_skip_at(&dir));
+    assert_eq!(ui.tour.as_ref().unwrap().flow.step(), Step::TryIt);
+
+    super::input(&mut ui, Input::Undo);
+    assert!(paused_after_skip_at(&dir));
+    assert_eq!(ui.tour.as_ref().unwrap().flow.step(), Step::Arrange);
+
+    super::input(&mut ui, Input::Continue);
+    assert!(!paused_after_skip_at(&dir));
+    super::input(&mut ui, Input::Continue);
+    assert!(ui.tour.is_none());
+    assert!(!paused_after_skip_at(&dir));
+    drop(std::fs::remove_dir_all(dir));
+
+    // Closing the first-run window before arranging also records `paused-after-skip`.
+    let early_dir = temp_dir("early-dismiss-paused");
+    let mut ui = crate::playground::blank_fixture();
+    super::tour_scene(&mut ui, Step::Welcome, false, false);
+    ui.tour.as_mut().unwrap().state_dir = Some(early_dir.clone());
+    super::dismiss(&mut ui);
+    assert!(completion_recorded_at(&early_dir));
+    assert!(paused_after_skip_at(&early_dir));
+    drop(std::fs::remove_dir_all(early_dir));
+
+    // If headless `spaceman ctl resume` starts tiling while the Arrange preview is open,
+    // dismissing or closing the preview afterward must leave `paused-after-skip` cleared.
+    let ctl_dir = temp_dir("ctl-resume-then-close");
+    spaceman::config::record_paused_after_skip_at(&ctl_dir).unwrap();
+    let mut ui = crate::playground::blank_fixture();
+    ui.hud_preview = Some(crate::hud::HudPreview::sample());
+    super::tour_scene(&mut ui, Step::Setup, true, false);
+    // `open_arrange_preview` clears Playground stages and replaces a non-Arrange tour.
+    ui.open_arrange_preview();
+    assert!(ui.hud_preview.is_none());
+    assert_eq!(ui.tour.as_ref().unwrap().flow.step(), Step::Arrange);
+    ui.tour.as_mut().unwrap().state_dir = Some(ctl_dir.clone());
+    // Simulate `spaceman ctl resume` turning automatic tiling on and clearing the file.
+    spaceman::config::clear_paused_after_skip_at(&ctl_dir);
+    ui.agent.as_mut().unwrap().automatic = true;
+    super::dismiss(&mut ui);
+    assert!(ui.tour.is_none());
+    assert!(
+        !paused_after_skip_at(&ctl_dir),
+        "closing an open preview after `ctl resume` must not re-write paused-after-skip"
+    );
+    drop(std::fs::remove_dir_all(ctl_dir));
 }

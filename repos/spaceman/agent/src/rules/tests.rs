@@ -551,3 +551,74 @@ fn choosing_main_in_settings_retains_solely_declared_named_workspace() {
             .contains(&d)
     );
 }
+
+#[test]
+fn workspace_launch_round_trips_and_coexists_with_monitor_in_tables_and_inline_arrays() {
+    for source in [
+        "version = 1\n",
+        "version = 1\nworkspaces = [{ workspace = 9, monitor = \"main\" }]\n",
+    ] {
+        let mut doc = Doc::parse(source);
+        doc.set_launch(ws("2"), Some("com.tinyspeck.slackmacgap"));
+        doc.set_launch(ws("M"), Some("com.apple.Music"));
+        let saved = doc.source();
+        let parsed = spaceman::config::Config::parse(&saved)
+            .unwrap_or_else(|err| panic!("invalid TOML ({err}):\n{saved}"));
+        assert_eq!(
+            parsed.workspace_launch(ws("2")),
+            Some("com.tinyspeck.slackmacgap")
+        );
+        assert_eq!(parsed.workspace_launch(ws("M")), Some("com.apple.Music"));
+        assert!(doc.named_workspaces().contains(&ws("M")));
+
+        // Setting and clearing monitor on workspace 2 preserves launch.
+        doc.set_monitor(ws("2"), Some("secondary"));
+        doc.set_monitor(ws("2"), None);
+        assert_eq!(
+            doc.launch(ws("2")).as_deref(),
+            Some("com.tinyspeck.slackmacgap")
+        );
+        assert_eq!(doc.monitor(ws("2")), None);
+
+        // Clearing launch on M keeps solely declared M enabled on main.
+        doc.set_launch(ws("M"), None);
+        assert_eq!(doc.launch(ws("M")), None);
+        assert_eq!(doc.monitor(ws("M")).as_deref(), Some("main"));
+        assert!(spaceman::config::Config::parse(&doc.source()).is_ok());
+    }
+}
+
+#[test]
+fn keep_named_on_main_preserves_monitor_comments_in_tables_and_inline_arrays() {
+    let table_src = concat!(
+        "version = 1\n\n",
+        "[[workspaces]]\n",
+        "workspace = \"D\"\n",
+        "# Docked display note.\n",
+        "monitor = \"secondary\" # trailing monitor note\n",
+    );
+    let mut doc = Doc::parse(table_src);
+    doc.set_monitor(ws("D"), None);
+    let saved = doc.source();
+    assert_eq!(doc.monitor(ws("D")).as_deref(), Some("main"));
+    assert!(saved.contains("# Docked display note."), "{saved}");
+    assert!(saved.contains("# trailing monitor note"), "{saved}");
+    assert!(spaceman::config::Config::parse(&saved).is_ok(), "{saved}");
+
+    let inline_src = concat!(
+        "version = 1\n",
+        "workspaces = [\n",
+        "  # Keep D enabled.\n",
+        "  { workspace = \"D\", monitor = \"secondary\" },\n",
+        "]\n",
+    );
+    let mut inline_doc = Doc::parse(inline_src);
+    inline_doc.set_monitor(ws("D"), None);
+    let inline_saved = inline_doc.source();
+    assert_eq!(inline_doc.monitor(ws("D")).as_deref(), Some("main"));
+    assert!(inline_saved.contains("# Keep D enabled."), "{inline_saved}");
+    assert!(
+        spaceman::config::Config::parse(&inline_saved).is_ok(),
+        "{inline_saved}"
+    );
+}

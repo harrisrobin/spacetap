@@ -101,7 +101,7 @@ pub(super) fn floats(view: &StageView<'_>, section: &FloatSection, stage: &Stage
 
 fn tile_key(ws: WorkspaceId, slot: u64, window: Option<u32>) -> String {
     window.map_or_else(
-        || format!("tile-{ws}-{slot}"),
+        || format!("tile-{}-{slot}", ws.unique_key()),
         |window| format!("win-{window}"),
     )
 }
@@ -246,6 +246,7 @@ fn tile_el(
 /// A Fullscreen deck's hero sheet, previewing the selected stacked window, else the front one.
 fn hero(view: &StageView<'_>, card: &CardLayout, hero_rect: [f32; 4], chips: &[TileBox]) -> El {
     let ws = card.workspace;
+    let wk = ws.unique_key();
     let [hx, hy, hw, hh] = hero_rect;
     let slot_of = |chip: &TileBox| UiSwitcherSelection {
         workspace: ws,
@@ -263,7 +264,7 @@ fn hero(view: &StageView<'_>, card: &CardLayout, hero_rect: [f32; 4], chips: &[T
         lit
     };
     let mut hero = body(
-        el().key(format!("fs-hero-{ws}"))
+        el().key(format!("fs-hero-{wk}"))
             .absolute(hx, hy)
             .size(hw, hh),
         lit,
@@ -274,7 +275,7 @@ fn hero(view: &StageView<'_>, card: &CardLayout, hero_rect: [f32; 4], chips: &[T
     .a11y_hidden();
     if let Some(bundle) = bundle {
         hero = hero.child(placed_icon(
-            format!("fs-hero-icon-{ws}"),
+            format!("fs-hero-icon-{wk}"),
             view.icons,
             bundle,
             icon_spot(hero_rect, (hh * 0.56).clamp(16.0, 28.0).round(), card),

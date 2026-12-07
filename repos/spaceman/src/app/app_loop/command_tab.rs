@@ -250,7 +250,12 @@ impl MainThreadAgent {
     }
 
     /// Carbon delivered `⌘Tab` or `⌘⇧Tab`.
+    pub(super) fn command_tab_open(&self) -> bool {
+        self.command_tab.switcher.is_open()
+    }
+
     pub(super) fn command_tab_pressed(&mut self, backward: bool) {
+        self.cancel_active_scrub();
         if self
             .command_tab
             .armed
@@ -458,6 +463,7 @@ mod tests {
             id: "display".into(),
             visible: WorkspaceId::new(visible).ok(),
             portrait: false,
+            order: Vec::new(),
             workspaces: listed
                 .iter()
                 .map(|&number| UiSwitcherWorkspace {
@@ -521,6 +527,7 @@ mod tests {
                 id: "display".into(),
                 visible: WorkspaceId::new(1).ok(),
                 portrait: false,
+                order: Vec::new(),
                 workspaces: vec![UiSwitcherWorkspace {
                     workspace: WorkspaceId::ONE,
                     fullscreen: false,

@@ -6,11 +6,12 @@ use super::{
     DisplayOutput, DisplayOutputs, any_button_down,
     apply::{group_placements_by_app, position_matches},
     ax::{
-        StackedWindow, WindowServerWindow, hover_target, should_ignore_missing_window_id,
-        windows_reaching_point,
+        EXPOSE_DOCK_LAYER, EXPOSE_SHIELD_LAYER, StackedWindow, WindowServerWindow, hover_target,
+        is_expose_overlay_surface, should_ignore_missing_window_id, windows_reaching_point,
     },
     classify::{
-        DialogHint, TitleBar, TitleButton, is_dialog, is_file_panel_identifier, is_ignored,
+        DialogHint, TitleBar, TitleButton, WindowSubrole, is_chromium_popup, is_dialog,
+        is_file_panel_identifier, is_ignored, needs_zoom_button,
     },
     events::running_application_instances,
     frontmost_application, is_process_incarnation_running, process_start_time, same_launch,
@@ -18,7 +19,7 @@ use super::{
 
 /// Title bars measured on macOS 27.2 with `AXFullScreenButton`, `AXZoomButton`
 /// and `AXCloseButton`.
-fn bar(fullscreen: TitleButton, zoom: TitleButton, close: bool) -> TitleBar {
+fn bar(fullscreen: TitleButton, zoom: TitleButton, close: TitleButton) -> TitleBar {
     TitleBar {
         fullscreen,
         zoom,
@@ -41,22 +42,42 @@ fn launch_times_match_within_the_clock_tolerance() {
 #[test]
 fn primary_windows_without_a_working_fullscreen_button_still_tile() {
     use TitleButton::{Absent, Disabled, Enabled};
+    use WindowSubrole::Standard;
     let none = DialogHint::default();
     // FaceTime (16:10 landscape), Phone, News, Podcasts, Games, Shortcuts and
     // System Settings: no fullscreen button, an enabled zoom button.
-    assert!(!is_dialog(false, false, bar(Absent, Enabled, true), none));
-    // FaceTime (2:3 portrait), or any window while it shows a sheet: both
-    // buttons disabled, but the fullscreen button is there.
     assert!(!is_dialog(
         false,
+        Standard,
         false,
-        bar(Disabled, Disabled, true),
+        bar(Absent, Enabled, Enabled),
+        none
+    ));
+    // FaceTime (2:3 portrait), or any window while it shows a sheet: all
+    // traffic lights disabled, but the fullscreen button is there.
+    assert!(!is_dialog(
+        false,
+        Standard,
+        false,
+        bar(Disabled, Disabled, Disabled),
         none
     ));
     // An ordinary document window.
-    assert!(!is_dialog(false, false, bar(Enabled, Enabled, true), none));
+    assert!(!is_dialog(
+        false,
+        Standard,
+        false,
+        bar(Enabled, Enabled, Enabled),
+        none
+    ));
     // Borderless regular-app windows (Ghostty without decorations).
-    assert!(!is_dialog(false, false, bar(Absent, Absent, false), none));
+    assert!(!is_dialog(
+        false,
+        Standard,
+        false,
+        bar(Absent, Absent, Absent),
+        none
+    ));
     // A primary window that happens to expose a default Return button still tiles.
     let default_only = DialogHint {
         default_button: true,
@@ -64,14 +85,16 @@ fn primary_windows_without_a_working_fullscreen_button_still_tile() {
     };
     assert!(!is_dialog(
         false,
+        Standard,
         false,
-        bar(Enabled, Enabled, true),
+        bar(Enabled, Enabled, Enabled),
         default_only
     ));
     assert!(!is_dialog(
         false,
+        Standard,
         false,
-        bar(Absent, Enabled, true),
+        bar(Absent, Enabled, Enabled),
         default_only
     ));
 }
@@ -79,27 +102,83 @@ fn primary_windows_without_a_working_fullscreen_button_still_tile() {
 #[test]
 fn settings_windows_modals_and_accessory_panels_still_float() {
     use TitleButton::{Absent, Disabled, Enabled};
+    use WindowSubrole::Standard;
     let none = DialogHint::default();
     // TextEdit Settings and Calculator: no fullscreen button, zoom disabled.
-    assert!(is_dialog(false, false, bar(Absent, Disabled, true), none));
+    assert!(is_dialog(
+        false,
+        Standard,
+        false,
+        bar(Absent, Disabled, Enabled),
+        none
+    ));
     // A closable window with neither button.
-    assert!(is_dialog(false, false, bar(Absent, Absent, true), none));
+    assert!(is_dialog(
+        false,
+        Standard,
+        false,
+        bar(Absent, Absent, Enabled),
+        none
+    ));
     // Modal windows always float.
-    assert!(is_dialog(false, true, bar(Enabled, Enabled, true), none));
+    assert!(is_dialog(
+        false,
+        Standard,
+        true,
+        bar(Enabled, Enabled, Enabled),
+        none
+    ));
     // Accessory apps' windows tile only with an enabled fullscreen button; an
     // enabled zoom button is not enough.
-    assert!(is_dialog(true, false, bar(Absent, Enabled, true), none));
-    assert!(is_dialog(true, false, bar(Disabled, Disabled, true), none));
-    assert!(!is_dialog(true, false, bar(Enabled, Enabled, true), none));
+    assert!(is_dialog(
+        true,
+        Standard,
+        false,
+        bar(Absent, Enabled, Enabled),
+        none
+    ));
+    assert!(is_dialog(
+        true,
+        Standard,
+        false,
+        bar(Disabled, Disabled, Enabled),
+        none
+    ));
+    assert!(!is_dialog(
+        true,
+        Standard,
+        false,
+        bar(Enabled, Enabled, Enabled),
+        none
+    ));
     // Their buttonless windows are ignored outright.
-    assert!(is_ignored(true, bar(Absent, Absent, false)));
-    assert!(!is_ignored(true, bar(Absent, Absent, true)));
-    assert!(!is_ignored(false, bar(Absent, Absent, false)));
+    assert!(is_ignored(
+        true,
+        Standard,
+        false,
+        bar(Absent, Absent, Absent),
+        none
+    ));
+    assert!(!is_ignored(
+        true,
+        Standard,
+        false,
+        bar(Absent, Absent, Enabled),
+        none
+    ));
+    assert!(!is_ignored(
+        false,
+        Standard,
+        false,
+        bar(Absent, Absent, Absent),
+        none
+    ));
 }
 
 #[test]
 fn open_save_panels_and_button_bar_dialogs_float() {
     use TitleButton::{Absent, Enabled};
+    use WindowSubrole::{Dialog, Standard};
     let none = DialogHint::default();
 
     assert!(is_file_panel_identifier("open-panel"));
@@ -110,41 +189,35 @@ fn open_save_panels_and_button_bar_dialogs_float() {
     assert!(!is_file_panel_identifier(""));
     assert!(!is_file_panel_identifier("main-window"));
 
-    let buttonless = bar(Absent, Absent, false);
-    let primary = bar(Enabled, Enabled, true);
+    let buttonless = bar(Absent, Absent, Absent);
+    let primary = bar(Enabled, Enabled, Enabled);
 
-    // Standalone NSOpenPanel / NSSavePanel (no traffic lights, non-modal):
-    // floats on AXIdentifier, AXCancelButton, or buttonless AXDefaultButton.
-    assert!(is_dialog(
-        false,
-        false,
-        buttonless,
-        DialogHint {
-            file_panel: true,
-            ..none
+    // Standalone NSOpenPanel / NSSavePanel (no traffic lights, non-modal,
+    // AXStandardWindow or AXDialog): observed and floats on AXIdentifier,
+    // AXCancelButton, or buttonless AXDefaultButton.
+    for subrole in [Standard, Dialog] {
+        for hint in [
+            DialogHint {
+                file_panel: true,
+                ..none
+            },
+            DialogHint {
+                cancel_button: true,
+                ..none
+            },
+            DialogHint {
+                default_button: true,
+                ..none
+            },
+        ] {
+            assert!(!is_ignored(false, subrole, false, buttonless, hint));
+            assert!(is_dialog(false, subrole, false, buttonless, hint));
         }
-    ));
-    assert!(is_dialog(
-        false,
-        false,
-        buttonless,
-        DialogHint {
-            cancel_button: true,
-            ..none
-        }
-    ));
-    assert!(is_dialog(
-        false,
-        false,
-        buttonless,
-        DialogHint {
-            default_button: true,
-            ..none
-        }
-    ));
+    }
     // Even if a file panel or cancel-button dialog exposes traffic lights, it floats.
     assert!(is_dialog(
         false,
+        Standard,
         false,
         primary,
         DialogHint {
@@ -154,6 +227,7 @@ fn open_save_panels_and_button_bar_dialogs_float() {
     ));
     assert!(is_dialog(
         false,
+        Standard,
         false,
         primary,
         DialogHint {
@@ -163,6 +237,7 @@ fn open_save_panels_and_button_bar_dialogs_float() {
     ));
     assert!(is_dialog(
         true,
+        Standard,
         false,
         primary,
         DialogHint {
@@ -170,6 +245,253 @@ fn open_save_panels_and_button_bar_dialogs_float() {
             ..none
         }
     ));
+}
+
+#[test]
+fn chromium_extension_and_web_popups_float_while_browsers_pwas_and_devtools_tile() {
+    use TitleButton::{Absent, Enabled};
+    use WindowSubrole::{Dialog, Floating, Standard};
+    let primary = bar(Enabled, Enabled, Enabled);
+    let bitwarden_popup =
+        "chrome-extension://nngceckbapebfimnlniiiahkandclblb/popup/index.html?uilocation=popout";
+    let onepassword_popup =
+        "chrome-extension://aeblfdkhhhdcdjpifhhbdiojplfjncoa/app/app.html#/page/unlock";
+    let oauth_popup = "https://accounts.google.com/o/oauth2/v2/auth";
+    let devtools_doc = "devtools://devtools/bundled/devtools_app.html?remoteBase=https://chrome-devtools-frontend.appspot.com/";
+
+    for browser in [
+        "com.google.Chrome",
+        "com.google.Chrome.beta",
+        "com.google.Chrome.canary",
+        "com.google.Chrome.app.abcdef",
+        "org.chromium.Chromium",
+        "com.brave.Browser",
+        "com.brave.Browser.nightly",
+        "com.microsoft.edgemac",
+        "com.microsoft.edgemac.Dev",
+        "net.imput.helium",
+        "company.thebrowser.Browser",
+        "company.thebrowser.dia",
+        "com.operasoftware.Opera",
+        "com.operasoftware.OperaGX",
+    ] {
+        // #485: extension pop-out windows and `window.open(..., "popup")` windows expose
+        // `AXTitleUIElement` alongside enabled fullscreen/zoom buttons, and float.
+        for doc in [
+            Some(bitwarden_popup),
+            Some(onepassword_popup),
+            Some(oauth_popup),
+            Some("about:blank"),
+            None,
+        ] {
+            assert!(
+                is_chromium_popup(browser, true, doc),
+                "{browser} popup with doc {doc:?} should float"
+            );
+            let hint = DialogHint {
+                browser_popup: is_chromium_popup(browser, true, doc),
+                ..DialogHint::default()
+            };
+            assert!(is_dialog(false, Standard, false, primary, hint));
+            assert!(!needs_zoom_button(
+                false,
+                Standard,
+                false,
+                bar(Absent, Absent, Enabled),
+                hint
+            ));
+        }
+
+        // Normal tabbed browser and PWA windows hide the native NSWindow title
+        // (`AXTitleUIElement` absent) and still tile — even when the active tab visits a
+        // `chrome-extension://` page!
+        for doc in [
+            Some("https://example.com"),
+            Some("chrome://newtab/"),
+            Some(bitwarden_popup),
+            None,
+        ] {
+            assert!(
+                !is_chromium_popup(browser, false, doc),
+                "{browser} normal window with doc {doc:?} must tile"
+            );
+            let hint = DialogHint {
+                browser_popup: is_chromium_popup(browser, false, doc),
+                ..DialogHint::default()
+            };
+            assert!(!is_dialog(false, Standard, false, primary, hint));
+        }
+
+        // Undocked DevTools (`TYPE_DEVTOOLS`) exposes `AXTitleUIElement` too, but reports
+        // `devtools://` in `AXDocument` and continues to tile.
+        for doc in [
+            devtools_doc,
+            "chrome-devtools://devtools/bundled/inspector.html",
+        ] {
+            assert!(
+                !is_chromium_popup(browser, true, Some(doc)),
+                "{browser} undocked DevTools ({doc}) must tile"
+            );
+        }
+    }
+
+    // `needs_zoom_button` short-circuits on `Dialog | Floating` subroles and on
+    // buttonless `Standard` windows without a default button, avoiding extra AX IPC.
+    assert!(needs_zoom_button(
+        false,
+        Standard,
+        false,
+        bar(Absent, Absent, Enabled),
+        DialogHint::default()
+    ));
+    assert!(!needs_zoom_button(
+        false,
+        Standard,
+        false,
+        bar(Absent, Absent, Absent),
+        DialogHint::default()
+    ));
+    for subrole in [Dialog, Floating] {
+        assert!(!needs_zoom_button(
+            false,
+            subrole,
+            false,
+            bar(Absent, Absent, Enabled),
+            DialogHint::default()
+        ));
+    }
+
+    // Vivaldi has an optional "Use Native Window" mode that exposes `AXTitleUIElement` on
+    // normal browser windows, so only extension URLs count as popups there.
+    assert!(is_chromium_popup(
+        "com.vivaldi.Vivaldi",
+        true,
+        Some(bitwarden_popup)
+    ));
+    assert!(is_chromium_popup(
+        "com.vivaldi.Vivaldi.snapshot",
+        true,
+        Some("extension://nngceckbapebfimnlniiiahkandclblb/popup.html")
+    ));
+    assert!(!is_chromium_popup(
+        "com.vivaldi.Vivaldi",
+        false,
+        Some(bitwarden_popup)
+    ));
+    assert!(!is_chromium_popup(
+        "com.vivaldi.Vivaldi",
+        true,
+        Some("https://vivaldi.com")
+    ));
+    assert!(!is_chromium_popup("com.vivaldi.Vivaldi", true, None));
+
+    // Native apps with standard macOS title bars expose `AXTitleUIElement` on primary
+    // windows and must never be mistaken for Chromium popups; non-ASCII strings never slice
+    // across UTF-8 character boundaries.
+    for app in [
+        "com.apple.Safari",
+        "org.mozilla.firefox",
+        "com.apple.Terminal",
+        "com.mitchellh.ghostty",
+        "com.google.ChromeX",
+        "com.google.Chromé",
+        "",
+    ] {
+        assert!(!is_chromium_popup(app, true, Some(bitwarden_popup)));
+        assert!(!is_chromium_popup(app, true, Some("é")));
+    }
+}
+/// #705: Little Ardia (`AXSystemFloatingWindow`), Little Arc (`AXSystemDialog`),
+/// Settings windows (`AXDialog`), and normal-level inspectors (`AXFloatingWindow`)
+/// are observed as workspace-owned floats (tiling under an explicit `tile` rule),
+/// while buttonless or transient chrome popups remain ignored.
+#[test]
+fn little_browser_popups_and_dialogs_observe_as_floats_while_chrome_popups_ignore() {
+    use TitleButton::{Absent, Disabled, Enabled};
+    use WindowSubrole::{Dialog, Floating, Standard};
+    let none = DialogHint::default();
+
+    assert_eq!(WindowSubrole::parse("AXStandardWindow"), Some(Standard));
+    assert_eq!(WindowSubrole::parse("AXDialog"), Some(Dialog));
+    assert_eq!(WindowSubrole::parse("AXSystemDialog"), Some(Dialog));
+    assert_eq!(WindowSubrole::parse("AXFloatingWindow"), Some(Floating));
+    assert_eq!(
+        WindowSubrole::parse("AXSystemFloatingWindow"),
+        Some(Floating)
+    );
+    // Browser extension popups, Find-in-Page, tooltips, Finder desktop, Quick Look.
+    for non_window in ["AXUnknown", "AXDesktop", "Quick Look", ""] {
+        assert_eq!(WindowSubrole::parse(non_window), None, "{non_window}");
+    }
+
+    // Little Ardia (`AXSystemFloatingWindow` with full traffic lights) and
+    // Little Arc (`AXSystemDialog` with close/minimize): observed, float by default.
+    let little_ardia = bar(Enabled, Enabled, Enabled);
+    assert!(!is_ignored(false, Floating, false, little_ardia, none));
+    assert!(is_dialog(false, Floating, false, little_ardia, none));
+
+    // Little Ardia while a sheet disables its traffic lights stays observed.
+    let sheet_attached = bar(Disabled, Disabled, Disabled);
+    assert!(!is_ignored(false, Floating, false, sheet_attached, none));
+    assert!(is_dialog(false, Floating, false, sheet_attached, none));
+
+    let little_arc = bar(Absent, Absent, Enabled);
+    assert!(!is_ignored(false, Dialog, false, little_arc, none));
+    assert!(is_dialog(false, Dialog, false, little_arc, none));
+
+    // Xcode / Ardia Settings (`AXDialog`, enabled close + zoom) and Transmission's
+    // Torrent Inspector (`AXFloatingWindow`, enabled close + zoom): observed, float.
+    let settings_or_inspector = bar(Absent, Enabled, Enabled);
+    for subrole in [Dialog, Floating] {
+        assert!(!is_ignored(
+            false,
+            subrole,
+            false,
+            settings_or_inspector,
+            none
+        ));
+        assert!(is_dialog(
+            false,
+            subrole,
+            false,
+            settings_or_inspector,
+            none
+        ));
+    }
+
+    // Transient non-window overlays at layer 0 stay ignored even under a `tile` rule:
+    // - Emacs `corfu`/`posframe` child frames (`AXFloatingWindow`, buttonless)
+    // - macOS screen-share purple pill (`AXDialog`, buttonless)
+    let buttonless = bar(Absent, Absent, Absent);
+    assert!(is_ignored(false, Floating, false, buttonless, none));
+    assert!(is_ignored(false, Dialog, false, buttonless, none));
+
+    // - Xcode `Open Quickly` / `Quick Actions` (`AXDialog`, disabled close, no fullscreen)
+    let open_quickly = bar(Absent, Enabled, Disabled);
+    assert!(is_ignored(false, Dialog, false, open_quickly, none));
+    assert!(is_ignored(false, Floating, false, open_quickly, none));
+
+    // - Accessory menu-bar popovers with non-standard subroles stay ignored without an
+    //   enabled close or fullscreen button, even if they carry default/cancel buttons.
+    for subrole in [Dialog, Floating] {
+        for hint in [
+            none,
+            DialogHint {
+                cancel_button: true,
+                default_button: true,
+                ..none
+            },
+        ] {
+            assert!(is_ignored(true, subrole, false, buttonless, hint));
+            assert!(is_ignored(
+                true,
+                subrole,
+                false,
+                bar(Absent, Absent, Disabled),
+                hint
+            ));
+        }
+    }
 }
 
 #[test]
@@ -449,6 +771,7 @@ fn stacked(
         alpha,
         frame,
         owner_name,
+        owner_bundle: None,
     }
 }
 
@@ -494,9 +817,16 @@ fn hover_focuses_only_an_ordinary_window_in_front_of_the_pointer() {
         Some("Spaceman"),
     );
     let own = 1;
+    let screen = Rect {
+        x: 0,
+        y: 0,
+        width: 1600,
+        height: 830,
+    };
     assert_eq!(
         hover_target(
             &[menu_bar.clone(), hud.clone(), tile.clone()],
+            &[screen],
             (100, 100),
             own
         ),
@@ -506,18 +836,29 @@ fn hover_focuses_only_an_ordinary_window_in_front_of_the_pointer() {
     assert_eq!(
         hover_target(
             &[menu_bar.clone(), hud.clone(), tile.clone()],
+            &[screen],
             (100, 10),
             own
         ),
         None
     );
     assert_eq!(
-        hover_target(&[menu_bar.clone(), hud, tile.clone()], (350, 350), own),
+        hover_target(
+            &[menu_bar.clone(), hud, tile.clone()],
+            &[screen],
+            (350, 350),
+            own
+        ),
         None
     );
     // Nothing under the pointer.
     assert_eq!(
-        hover_target(&[menu_bar.clone(), tile.clone()], (1200, 400), own),
+        hover_target(
+            &[menu_bar.clone(), tile.clone()],
+            &[screen],
+            (1200, 400),
+            own
+        ),
         None
     );
     // An open menu anywhere holds focus where it is.
@@ -534,7 +875,10 @@ fn hover_focuses_only_an_ordinary_window_in_front_of_the_pointer() {
         },
         Some("Window Server"),
     );
-    assert_eq!(hover_target(&[menu, menu_bar, tile], (100, 100), own), None);
+    assert_eq!(
+        hover_target(&[menu, menu_bar, tile], &[screen], (100, 100), own),
+        None
+    );
 }
 
 #[test]
@@ -585,6 +929,7 @@ fn hover_skips_full_display_dock_backdrop_and_transparent_overlays() {
                 tile_front.clone(),
                 tile_back.clone(),
             ],
+            &[display],
             (200, 200),
             own,
         ),
@@ -594,6 +939,7 @@ fn hover_skips_full_display_dock_backdrop_and_transparent_overlays() {
     assert_eq!(
         hover_target(
             &[dock_backdrop.clone(), tile_front.clone(), tile_back.clone()],
+            &[display],
             (900, 200),
             own,
         ),
@@ -617,6 +963,7 @@ fn hover_skips_full_display_dock_backdrop_and_transparent_overlays() {
     assert_eq!(
         hover_target(
             &[dock_backdrop.clone(), popover, tile_front.clone()],
+            &[display],
             (200, 200),
             own,
         ),
@@ -639,6 +986,7 @@ fn hover_skips_full_display_dock_backdrop_and_transparent_overlays() {
     assert_eq!(
         hover_target(
             &[dock_backdrop.clone(), spotlight, tile_back.clone()],
+            &[display],
             (600, 300),
             own,
         ),
@@ -659,7 +1007,232 @@ fn hover_skips_full_display_dock_backdrop_and_transparent_overlays() {
         Some("Dock"),
     );
     assert_eq!(
-        hover_target(&[dock_strip, tile_back], (500, 910), own),
+        hover_target(&[dock_strip, tile_back], &[display], (500, 910), own),
         None
+    );
+}
+
+#[test]
+fn expose_overlay_surface_detects_mission_control_app_expose_and_show_desktop_without_false_positives()
+ {
+    let studio = Rect {
+        x: 0,
+        y: 0,
+        width: 2560,
+        height: 1440,
+    };
+    let builtin = Rect {
+        x: -1512,
+        y: 0,
+        width: 1512,
+        height: 982,
+    };
+    let screens = [studio, builtin];
+
+    // macOS <=26: Dock owns a screen-sized layer-18 surface (English or localized Dock name).
+    assert!(is_expose_overlay_surface(
+        EXPOSE_DOCK_LAYER,
+        studio,
+        &screens,
+        Some("com.apple.dock"),
+        Some("Dock"),
+    ));
+    assert!(is_expose_overlay_surface(
+        EXPOSE_DOCK_LAYER,
+        builtin,
+        &screens,
+        Some("com.apple.dock"),
+        Some("程序坞"),
+    ));
+
+    // macOS 27+: WindowManager owns a screen-sized layer-19 shield (Mission Control / App Exposé)
+    // or layer-18 overlay (Show Desktop), on any connected display.
+    assert!(is_expose_overlay_surface(
+        EXPOSE_SHIELD_LAYER,
+        studio,
+        &screens,
+        Some("com.apple.WindowManager"),
+        Some("WindowManager"),
+    ));
+    assert!(is_expose_overlay_surface(
+        EXPOSE_SHIELD_LAYER,
+        builtin,
+        &screens,
+        Some("com.apple.WindowManager"),
+        Some("WindowManager"),
+    ));
+    assert!(is_expose_overlay_surface(
+        EXPOSE_DOCK_LAYER,
+        studio,
+        &screens,
+        Some("com.apple.WindowManager"),
+        Some("WindowManager"),
+    ));
+
+    // Normal Dock bar / macOS 26+ full-display Dock backdrop (#729) at layer 20 is NOT Exposé.
+    assert!(!is_expose_overlay_surface(
+        20,
+        studio,
+        &screens,
+        Some("com.apple.dock"),
+        Some("Dock"),
+    ));
+    // Stage Manager's small off-strip icon at layer 19 is NOT Exposé.
+    let stage_icon = Rect {
+        x: 2823,
+        y: 771,
+        width: 66,
+        height: 82,
+    };
+    assert!(!is_expose_overlay_surface(
+        EXPOSE_SHIELD_LAYER,
+        stage_icon,
+        &screens,
+        Some("com.apple.WindowManager"),
+        Some("WindowManager"),
+    ));
+    // Dock at layer 19, WindowManager at layer 0, or a third-party app named "Dock" is NOT Exposé.
+    assert!(!is_expose_overlay_surface(
+        EXPOSE_SHIELD_LAYER,
+        studio,
+        &screens,
+        Some("com.apple.dock"),
+        Some("Dock"),
+    ));
+    assert!(!is_expose_overlay_surface(
+        0,
+        studio,
+        &screens,
+        Some("com.apple.WindowManager"),
+        Some("WindowManager"),
+    ));
+    assert!(!is_expose_overlay_surface(
+        EXPOSE_DOCK_LAYER,
+        studio,
+        &screens,
+        Some("com.example.FakeDock"),
+        Some("Dock"),
+    ));
+    assert!(!is_expose_overlay_surface(
+        EXPOSE_SHIELD_LAYER,
+        studio,
+        &[],
+        Some("com.apple.WindowManager"),
+        Some("WindowManager"),
+    ));
+
+    // A partial overlay on the larger Studio display whose width/height exceed the smaller
+    // built-in display still covers NEITHER display geometrically, while 1-pt rounding passes.
+    let partial_on_studio = Rect {
+        x: 100,
+        y: 100,
+        width: 1600,
+        height: 1000,
+    };
+    assert!(!is_expose_overlay_surface(
+        EXPOSE_SHIELD_LAYER,
+        partial_on_studio,
+        &screens,
+        Some("com.apple.WindowManager"),
+        Some("WindowManager"),
+    ));
+    let rounded_builtin = Rect {
+        x: builtin.x + 1,
+        y: builtin.y + 1,
+        width: builtin.width - 2,
+        height: builtin.height - 2,
+    };
+    assert!(is_expose_overlay_surface(
+        EXPOSE_SHIELD_LAYER,
+        rounded_builtin,
+        &screens,
+        Some("com.apple.WindowManager"),
+        Some("WindowManager"),
+    ));
+}
+
+#[test]
+fn hover_suppresses_mission_control_even_with_transparent_shield_and_localized_dock() {
+    let own = 1;
+    let screen = Rect {
+        x: 0,
+        y: 0,
+        width: 1728,
+        height: 1117,
+    };
+    let tile = stacked(
+        2,
+        21,
+        0,
+        1.0,
+        Rect {
+            x: 0,
+            y: 37,
+            width: 864,
+            height: 1000,
+        },
+        Some("Editor"),
+    );
+
+    // Localized macOS 26+ layer-20 Dock backdrop still lets normal hover through (#729).
+    let mut localized_dock_backdrop = stacked(4, 41, 20, 1.0, screen, Some("程序坞"));
+    localized_dock_backdrop.owner_bundle = Some("com.apple.dock");
+    assert_eq!(
+        hover_target(
+            &[localized_dock_backdrop.clone(), tile.clone()],
+            &[screen],
+            (200, 200),
+            own,
+        ),
+        Some(21)
+    );
+
+    // macOS 27 transparent (alpha = 0) WindowManager layer-19 Exposé shield blocks hover.
+    let mut transparent_mc_shield = stacked(
+        5,
+        51,
+        EXPOSE_SHIELD_LAYER,
+        0.0,
+        screen,
+        Some("WindowManager"),
+    );
+    transparent_mc_shield.owner_bundle = Some("com.apple.WindowManager");
+    assert_eq!(
+        hover_target(
+            &[
+                transparent_mc_shield,
+                localized_dock_backdrop.clone(),
+                tile.clone()
+            ],
+            &[screen],
+            (200, 200),
+            own,
+        ),
+        None
+    );
+
+    // Stage Manager's 66x82 icon at layer 19 does NOT block hover over normal tiles.
+    let mut stage_icon = stacked(
+        5,
+        52,
+        EXPOSE_SHIELD_LAYER,
+        1.0,
+        Rect {
+            x: 1650,
+            y: 500,
+            width: 66,
+            height: 82,
+        },
+        Some("WindowManager"),
+    );
+    stage_icon.owner_bundle = Some("com.apple.WindowManager");
+    assert_eq!(
+        hover_target(
+            &[stage_icon, localized_dock_backdrop, tile],
+            &[screen],
+            (200, 200),
+            own,
+        ),
+        Some(21)
     );
 }

@@ -300,6 +300,28 @@ impl Workspaces {
         output: crate::Rect,
         anchor: Option<crate::SlotId>,
     ) {
+        self.adopt_recalled_tile(
+            window,
+            workspace,
+            mode,
+            output,
+            anchor,
+            None,
+            &std::collections::HashMap::new(),
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn adopt_recalled_tile(
+        &mut self,
+        window: PhysicalWindowId,
+        workspace: WorkspaceId,
+        mode: crate::config::LayoutMode,
+        output: crate::Rect,
+        anchor: Option<crate::SlotId>,
+        recalled: Option<&crate::window_memory::RememberedTile>,
+        slot_bundles: &std::collections::HashMap<crate::SlotId, &str>,
+    ) {
         if self.workspace_of(&window).is_some() {
             return;
         }
@@ -310,7 +332,7 @@ impl Workspaces {
             id: crate::SlotId(engine.model().next_slot_id),
             binding: crate::BindingState::Bound(window),
         };
-        engine.insert_slot_with(slot, mode, output, anchor);
+        engine.insert_recalled_slot_with(slot, mode, output, anchor, recalled, slot_bundles);
     }
 
     /// Whether `window` shows on every workspace, by hand or by a `pin` rule.
@@ -448,6 +470,46 @@ impl Workspaces {
             None => drop(self.residency.remove(window)),
         }
         true
+    }
+
+    /// Moves every float (preserving its cause and pins) and summoned scratchpad entry on
+    /// `source` onto `target`, returning the windows that moved.
+    pub(crate) fn rehome_residency(
+        &mut self,
+        source: WorkspaceId,
+        target: WorkspaceId,
+    ) -> Vec<PhysicalWindowId> {
+        if source == target {
+            return Vec::new();
+        }
+        let floats: Vec<_> = self
+            .residency
+            .records
+            .iter()
+            .filter_map(|(window, residency)| match *residency {
+                Residency::Floating {
+                    workspace, cause, ..
+                } if workspace == source => Some((window.clone(), cause)),
+                _ => None,
+            })
+            .collect();
+        let mut moved = Vec::with_capacity(floats.len());
+        for (window, cause) in floats {
+            self.float(window.clone(), target, cause);
+            moved.push(window);
+        }
+        for (window, residency) in &mut self.residency.records {
+            if let Residency::Scratchpad {
+                shown_on: shown_on @ Some(_),
+                ..
+            } = residency
+                && *shown_on == Some(source)
+            {
+                *shown_on = Some(target);
+                moved.push(window.clone());
+            }
+        }
+        moved
     }
 
     /// Empties the scratchpad, returning the windows it held.

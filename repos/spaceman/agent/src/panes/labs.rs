@@ -11,7 +11,7 @@ use crate::{Ui, controls, controls::Paint, view::scroll_body};
 type Lab = (LabFeature, &'static str, &'static str);
 
 /// The pane's groups, in order: a key, a title, and their Labs.
-const GROUPS: [(&str, &str, &[Lab]); 4] = [
+const GROUPS: [(&str, &str, &[Lab]); 3] = [
     (
         "windows",
         "Windows",
@@ -20,31 +20,6 @@ const GROUPS: [(&str, &str, &[Lab]); 4] = [
                 LabFeature::Scratchpad,
                 "Scratchpad",
                 "Hide a window with ⌥⇧\\ and bring it back with ⌥\\",
-            ),
-            (
-                LabFeature::PortraitEdgeRows,
-                "Portrait edge rows",
-                "Drop a window on a portrait display's top or bottom edge for a row",
-            ),
-            (
-                LabFeature::RecentFocus,
-                "Recent focus",
-                "⌥H/J/K/L goes to the bordering tile you used last",
-            ),
-            (
-                LabFeature::FloatFollowsDisplay,
-                "Dragged floats follow their display",
-                "A floating window dropped on another display joins its workspace",
-            ),
-            (
-                LabFeature::SingleWindowHeight,
-                "Single-window height",
-                "Caps a lone window's height too, set in Layout › Wide displays",
-            ),
-            (
-                LabFeature::RouteAllWindows,
-                "Route every window",
-                "Route rules with windows = \"all\" take every new window, not only the first",
             ),
             (
                 LabFeature::FocusFollowsMouse,
@@ -63,45 +38,14 @@ const GROUPS: [(&str, &str, &[Lab]); 4] = [
         "Workspaces",
         &[
             (
-                LabFeature::SwipeSwitch,
-                "Swipe switch",
-                "Adds a switch in Shortcuts to turn the 3-finger swipe off",
-            ),
-            (
-                LabFeature::EmptyWorkspaceFocus,
-                "Focus empty workspaces on other displays",
-                "Commands act on an empty workspace you show on another display",
-            ),
-            (
-                LabFeature::WorkspaceSteps,
-                "Workspace steps",
-                "Shortcuts to step to the next or previous workspace on a display",
-            ),
-            (
-                LabFeature::FourFingerSwipe,
-                "Four-finger swipe",
-                "Swipe with 4 fingers to switch workspaces, leaving 3 to macOS",
-            ),
-            (
                 LabFeature::CommandTab,
                 "⌘Tab switcher",
                 "⌘Tab goes to windows on every workspace, most recent first",
             ),
-        ],
-    ),
-    (
-        "menu-bar",
-        "Menu bar & HUD",
-        &[
             (
-                LabFeature::PhysicalDisplays,
-                "Physical display order",
-                "Workspaces left to right as your displays sit, portrait ones drawn tall",
-            ),
-            (
-                LabFeature::MenuBarIconStyle,
-                "Menu bar icon style",
-                "Adds a choice in General for a compact or hidden menu bar icon",
+                LabFeature::SwipeScrub,
+                "Interactive swipe picker",
+                "Glide across workspaces in the HUD while swiping; switch when you lift",
             ),
         ],
     ),
@@ -116,7 +60,7 @@ const GROUPS: [(&str, &str, &[Lab]); 4] = [
     ),
 ];
 
-/// The `spaceman://labs/<slug>` that highlights `feature`'s row, such as `physical-displays`.
+/// The `spaceman://labs/<slug>` that highlights `feature`'s row, such as `window-overlay`.
 pub fn slug(feature: LabFeature) -> String {
     feature.key().replace('_', "-")
 }
@@ -164,11 +108,8 @@ mod tests {
                 .count();
             assert_eq!(rows, 1, "{}", feature.key());
         }
-        assert_eq!(slug(LabFeature::PhysicalDisplays), "physical-displays");
-        assert_eq!(slug(LabFeature::RecentFocus), "recent-focus");
-        assert_eq!(
-            slug(LabFeature::EmptyWorkspaceFocus),
-            "empty-workspace-focus"
-        );
+        assert_eq!(slug(LabFeature::FocusFollowsMouse), "focus-follows-mouse");
+        assert_eq!(slug(LabFeature::WindowOverlay), "window-overlay");
+        assert_eq!(slug(LabFeature::CommandTab), "command-tab");
     }
 }

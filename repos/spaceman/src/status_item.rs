@@ -27,10 +27,10 @@ pub(crate) use workspaces::{DisplayWorkspaces, MenuWorkspace};
 pub(crate) struct WorkspaceLayout {
     pub(crate) workspace: String,
     pub(crate) mode: UiHudLayout,
-    /// On a portrait display (`[labs] physical_displays`): the glyph is tall and `mode`'s tiles
-    /// are in [`crate::app::HUD_PORTRAIT_PREVIEW_RECT`] space.
+    /// On a portrait display: the glyph is tall and `mode`'s tiles are in
+    /// [`crate::app::HUD_PORTRAIT_PREVIEW_RECT`] space.
     pub(crate) portrait: bool,
-    /// The display's label for VoiceOver, with `[labs] physical_displays` on.
+    /// The display's label for VoiceOver.
     pub(crate) display: Option<String>,
 }
 
@@ -246,8 +246,8 @@ pub fn set_update(ready: Option<&str>) {
     });
 }
 
-/// Shows or hides the whole menu bar icon: hidden for `settings.menu_bar_icon = "off"`
-/// (with `[labs] menu_bar_icon_style`). Settings stays reachable by opening Spaceman again.
+/// Shows or hides the whole menu bar icon: hidden for `settings.menu_bar_icon = "off"`.
+/// Settings stays reachable by opening Spaceman again.
 pub fn set_visible(visible: bool) {
     CONTROLLER.with(|controller| {
         if let Some(controller) = controller.borrow().as_ref()

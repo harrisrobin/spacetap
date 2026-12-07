@@ -28,6 +28,7 @@ fn memory(placements: &[(u8, crate::Rect)]) -> WindowMemory {
                 workspace: workspace(*value),
                 frame: *frame,
                 floating: false,
+                tile: None,
                 document: None,
                 title: None,
             })
@@ -617,6 +618,7 @@ fn a_recalled_floating_placement_keeps_the_window_floating() {
             workspace: WorkspaceId::ONE,
             frame: original,
             floating: true,
+            tile: None,
             document: None,
             title: None,
         }],

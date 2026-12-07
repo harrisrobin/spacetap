@@ -291,3 +291,119 @@ fn incoming_windows_that_have_not_arrived_keep_their_records_until_they_do() {
     assert_eq!(persists(&runtime), 1);
     assert!(runtime.backend.persisted.contains_key(&lagging));
 }
+
+/// #844: a parked float that Accessibility reports gone while the window
+/// server still lists it used to roll back every switch to its workspace.
+/// The switch now goes ahead without it, and its recovery frame stays (#328).
+#[test]
+fn an_unreachable_parked_float_no_longer_blocks_its_workspace() {
+    let Switch {
+        mut runtime,
+        outgoing,
+        incoming,
+    } = fixture(1, 1);
+    let stuck = window(70);
+    let normal = frame(200);
+    // Listed by the window server, unreachable through Accessibility.
+    runtime
+        .backend
+        .server_frames
+        .insert(stuck.clone(), main_parked_frame(normal));
+    assert!(runtime.mark_parked(stuck.clone(), normal));
+    runtime.workspaces.own_floating(stuck.clone(), target());
+
+    runtime
+        .switch(target(), outputs(), &AtomicBool::new(false))
+        .unwrap();
+
+    assert_eq!(
+        runtime.workspaces.active_for(&DisplaySelector::Main),
+        Some(target())
+    );
+    assert!(!runtime.parked.contains_key(&incoming[0]));
+    assert!(runtime.parked.contains_key(&outgoing[0]));
+    assert_eq!(runtime.parked.get(&stuck), Some(&normal));
+    assert_eq!(runtime.backend.persisted.get(&stuck), Some(&normal));
+    assert_eq!(
+        runtime.workspaces.floating_workspace_of(&stuck),
+        Some(target())
+    );
+    // The attempt is recorded, so cycles retry it at the restore throttle
+    // rather than writing to it every cycle.
+    assert!(runtime.parked.last_write(&stuck).is_some());
+}
+
+/// #844: leaving that workspace again keeps the unreachable float parked on
+/// it. Forgetting it as closed would leave its recovery entry unowned, and
+/// every cycle would stop at "Recovery pending" until Accessibility found it.
+#[test]
+fn leaving_a_workspace_with_an_unreachable_parked_float_keeps_it_there() {
+    let Switch { mut runtime, .. } = fixture(1, 1);
+    let stuck = window(70);
+    let normal = frame(200);
+    runtime
+        .backend
+        .server_frames
+        .insert(stuck.clone(), main_parked_frame(normal));
+    assert!(runtime.mark_parked(stuck.clone(), normal));
+    runtime.workspaces.own_floating(stuck.clone(), target());
+    let cancelled = AtomicBool::new(false);
+
+    runtime.switch(target(), outputs(), &cancelled).unwrap();
+    runtime
+        .switch(WorkspaceId::ONE, outputs(), &cancelled)
+        .unwrap();
+
+    assert_eq!(
+        runtime.workspaces.active_for(&DisplaySelector::Main),
+        Some(WorkspaceId::ONE)
+    );
+    assert_eq!(
+        runtime.workspaces.floating_workspace_of(&stuck),
+        Some(target())
+    );
+    assert_eq!(runtime.parked.get(&stuck), Some(&normal));
+    assert_eq!(runtime.backend.persisted.get(&stuck), Some(&normal));
+    // The fake has no observation to offer, so the cycle may stop later, but
+    // never at the unowned-recovery check that runs before observing.
+    if let Err(error) = runtime.cycle(outputs(), &cancelled) {
+        assert!(!error.contains("Recovery pending"), "{error}");
+    }
+}
+
+/// #844: an unreachable parked *tile* still has to be laid out, so the switch
+/// to its workspace rolls back as before; it keeps its recovery frame and its
+/// workspace, and the workspace that was showing stays.
+#[test]
+fn an_unreachable_parked_tile_still_rolls_its_switch_back() {
+    let Switch {
+        mut runtime,
+        outgoing,
+        ..
+    } = fixture(1, 0);
+    let stuck = window(70);
+    let normal = frame(200);
+    runtime
+        .backend
+        .server_frames
+        .insert(stuck.clone(), main_parked_frame(normal));
+    assert!(runtime.mark_parked(stuck.clone(), normal));
+    bind(&mut runtime, target(), &stuck);
+    // Laying out the unreachable tile reports it gone, as Accessibility does.
+    runtime.backend.managed_outcome = Some(macos::ApplyOutcome::Gone);
+
+    assert!(
+        runtime
+            .switch(target(), outputs(), &AtomicBool::new(false))
+            .is_err()
+    );
+
+    assert_eq!(
+        runtime.workspaces.active_for(&DisplaySelector::Main),
+        Some(WorkspaceId::ONE)
+    );
+    assert!(!runtime.parked.contains_key(&outgoing[0]));
+    assert_eq!(runtime.workspaces.workspace_of(&stuck), Some(target()));
+    assert_eq!(runtime.parked.get(&stuck), Some(&normal));
+    assert_eq!(runtime.backend.persisted.get(&stuck), Some(&normal));
+}

@@ -280,6 +280,7 @@ fn one_display(workspaces: Vec<UiSwitcherWorkspace>) -> Vec<UiSwitcherDisplay> {
         id: "main".to_owned(),
         visible: Some(ws(1)),
         portrait: false,
+        order: Vec::new(),
         workspaces,
     }]
 }
@@ -373,6 +374,7 @@ fn multi_display_preview() -> SwitcherPreview {
                 id: "display-1".to_owned(),
                 visible: Some(ws(1)),
                 portrait: false,
+                order: Vec::new(),
                 workspaces: vec![
                     workspace(
                         ws(1),
@@ -404,6 +406,7 @@ fn multi_display_preview() -> SwitcherPreview {
                 id: "display-2".to_owned(),
                 visible: Some(ws(4)),
                 portrait: true,
+                order: Vec::new(),
                 workspaces: vec![
                     workspace(
                         ws(4),

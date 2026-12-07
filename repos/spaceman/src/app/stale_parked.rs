@@ -139,7 +139,7 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
         }
         // A window Spaceman owns but did not park (an app holding it off screen itself) is never
         // rescued; leave it out before asking the window server, so it costs nothing per cycle.
-        let owned: HashSet<u32> = WorkspaceId::all()
+        let owned: HashSet<u32> = WorkspaceId::all_slots()
             .flat_map(|workspace| self.workspaces.windows(workspace))
             .map(|window| window.window_id)
             .collect();

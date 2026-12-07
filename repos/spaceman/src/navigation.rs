@@ -239,6 +239,34 @@ pub fn rescue_from_display(
         })
 }
 
+/// Like [`rescue_from_display`], but strictly in `direction` without wrapping or
+/// rescuing backward when nothing lies ahead (used so empty-display candidates
+/// can be reached directionally without hijacking rescue fallbacks).
+#[must_use]
+pub fn directional_from_display(
+    tiles: &[NavigationTile],
+    from: Rect,
+    from_display: Option<Rect>,
+    exclude_workspace: Option<WorkspaceId>,
+    direction: Direction,
+) -> Option<&NavigationTile> {
+    let home_workspace = exclude_workspace.or_else(|| workspace_containing_center(tiles, from));
+    if exclude_workspace.is_none()
+        && let Some(workspace) = home_workspace
+        && let Some(local) = neighbor(
+            tiles.iter().filter(|tile| tile.workspace == workspace),
+            from,
+            direction,
+        )
+    {
+        return Some(local);
+    }
+    let origin_bounds = from_display
+        .or_else(|| home_workspace.and_then(|workspace| workspace_bounds(tiles, workspace)))
+        .unwrap_or(from);
+    cross_workspace_neighbor(tiles, from, origin_bounds, home_workspace, direction)
+}
+
 fn cross_workspace_neighbor(
     tiles: &[NavigationTile],
     from_tile: Rect,

@@ -13,6 +13,8 @@ mod menu;
 #[cfg(test)]
 pub(crate) mod motion_tests;
 mod pill;
+#[cfg(test)]
+mod scrub_tests;
 mod stage;
 #[cfg(test)]
 mod tests;
@@ -29,13 +31,13 @@ use rune::{
 };
 use spaceman::{
     WorkspaceId,
-    app::{UiHudDisplay, UiHudEvent, UiHudToast},
+    app::{UiHudDisplay, UiHudEvent, UiHudScrub, UiHudToast},
     config::{HudPosition, HudStyle},
 };
 
 use flow::FRESH_MS;
 #[cfg(test)]
-use flow::{HOLD_MS, RESUME_HOLD_MS, TOAST_HOLD_MS};
+use flow::{HOLD_MS, RESUME_HOLD_MS, SCRUB_DISMISS_MS, TOAST_HOLD_MS};
 pub use flow::{HudFlow, HudTick, HudTransition, LEAVE_MS};
 pub use icons::{MARKER_INSET, MARKER_RADIUS};
 pub use menu::HudSink;
@@ -371,6 +373,97 @@ impl HudDriver {
         }
     }
 
+    /// Updates the HUD for an interactive trackpad scrub (`[labs] swipe_scrub`, #831).
+    pub fn scrub(&self, scrub: UiHudScrub) {
+        let reduce_motion = reduce_motion();
+        let connected = display_ids();
+        let Ok(mut panels) = self.panels.lock() else {
+            return;
+        };
+        match scrub {
+            UiHudScrub::Active {
+                row,
+                position,
+                selected,
+            } => {
+                let (icons, names) = panels.metadata_for_row(&row);
+                let (target, display) = match connected.get(&row.id).copied() {
+                    Some(id) => (native(id), Some(id)),
+                    None => (DisplayTarget::Primary, None),
+                };
+                let rows = vec![(row.clone(), target.clone(), display)];
+                panels.assign(&rows);
+                let Some(panel) = panels
+                    .panels
+                    .iter()
+                    .find(|panel| panel.display.as_deref() == Some(row.id.as_str()))
+                else {
+                    return;
+                };
+                panel.handle.update_if(move |overlay, tx| {
+                    if overlay.display != display || display.is_none() {
+                        if let Some(handle) = &overlay.handle {
+                            handle.set_display(target);
+                        }
+                        overlay.display = display;
+                    }
+                    let now_ms = overlay.now_ms();
+                    let handle = overlay.handle.clone();
+                    match overlay.flow.scrub_update(row, position, selected, now_ms) {
+                        HudTransition::Ignored => return false,
+                        HudTransition::Show if overlay.primed => {
+                            if let Some(handle) = handle {
+                                handle.fade_in(REVEAL_FADE);
+                            }
+                        }
+                        HudTransition::Show => {
+                            overlay.primed = true;
+                            if let Some(handle) = handle {
+                                handle.fade_in(FIRST_FADE);
+                            }
+                        }
+                        HudTransition::Update => {}
+                    }
+                    overlay.icons.extend(icons);
+                    overlay.names.extend(names);
+                    overlay.reduce_motion = reduce_motion;
+                    overlay.schedule_wake(now_ms, tx);
+                    true
+                });
+            }
+            UiHudScrub::Commit { display_id, target } => {
+                for panel in &panels.panels {
+                    let matches_display = panel.display.as_deref() == Some(display_id.as_str());
+                    panel.handle.update_if(move |overlay, tx| {
+                        if !matches_display && !overlay.flow.is_scrubbing() {
+                            return false;
+                        }
+                        let now_ms = overlay.now_ms();
+                        let changed = overlay.flow.scrub_commit(target, now_ms);
+                        overlay.reduce_motion = reduce_motion;
+                        overlay.schedule_wake(now_ms, tx);
+                        changed
+                    });
+                }
+            }
+            UiHudScrub::Cancel { display_id } => {
+                for panel in &panels.panels {
+                    let matches_display = panel.display.as_deref() == Some(display_id.as_str());
+                    panel.handle.update_if(move |overlay, tx| {
+                        if !matches_display && !overlay.flow.is_scrubbing() {
+                            return false;
+                        }
+                        let now_ms = overlay.now_ms();
+                        let changed = overlay.flow.scrub_cancel(now_ms);
+                        overlay.reduce_motion = reduce_motion;
+                        overlay.schedule_wake(now_ms, tx);
+                        changed
+                    });
+                }
+            }
+        }
+    }
+
     /// Shows a brief non-activating status toast (~2.5 s) on the primary display, even when
     /// the Workspace HUD is turned off.
     pub fn trigger_toast(&self, toast: UiHudToast) {
@@ -494,6 +587,18 @@ impl Panels {
                     .filter_map(|tile| tile.bundle.as_ref());
                 tiles.chain(&workspace.floating)
             });
+        self.apps.icons_and_names(bundles)
+    }
+
+    /// Every app in one scrubbed display row: its cached icon and display name.
+    fn metadata_for_row(&mut self, row: &UiHudDisplay) -> (Icons, HashMap<String, String>) {
+        let bundles = row.workspaces.iter().flat_map(|workspace| {
+            let tiles = workspace
+                .tiles
+                .iter()
+                .filter_map(|tile| tile.bundle.as_ref());
+            tiles.chain(&workspace.floating)
+        });
         self.apps.icons_and_names(bundles)
     }
 

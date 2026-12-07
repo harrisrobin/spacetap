@@ -102,8 +102,7 @@ pub const WORKSPACE_ACTIONS: &[Action] = &[
     ),
 ];
 
-/// The Workspace Steps Lab's shortcuts, listed while `[labs] workspace_steps` is on. None has
-/// a built-in chord.
+/// Workspace step shortcuts; none has a built-in chord.
 pub const WORKSPACE_STEP_ACTIONS: &[Action] = &[
     action(
         "switch-next",

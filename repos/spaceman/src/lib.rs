@@ -1,3 +1,5 @@
+#[allow(unsafe_code)]
+pub mod agent_log;
 #[cfg(target_os = "macos")]
 pub mod app;
 pub mod config;

@@ -288,11 +288,7 @@ impl<S: CommandTabSwitch> SymbolicHotKeyGuard<S> {
 fn log(message: &str) {
     let now = crate::config::now();
     let line = format!("[{}.{:03}] {message}\n", now.as_secs(), now.subsec_millis());
-    // stderr has no fallback sink when the disk is full.
-    drop(io::Write::write_all(
-        &mut io::stderr().lock(),
-        line.as_bytes(),
-    ));
+    crate::agent_log::write_line(&line);
 }
 
 impl<S: CommandTabSwitch> Drop for SymbolicHotKeyGuard<S> {

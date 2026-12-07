@@ -24,35 +24,53 @@ pub(super) fn apply_element(
             outcome: ApplyOutcome::Applied,
         };
     }
-    let plan = write_plan(before, target, settings);
-    let mut write = write_frame(
-        plan,
+    let (write, actual) = apply_frame_with(
+        before,
+        target,
+        settings,
         || set_size(window, target),
         || set_position(window, target),
+        || window_frame(window),
     );
-    let mut actual = window_frame(window);
-    if plan != WritePlan::SizeMoveSize && drifted(actual, target, settings.frame_tolerance) {
-        // The app answered the single resize by moving the window off its
-        // spot (an anchor it keeps, a frame it re-asserts); write the frame
-        // the long way, as every window was written before #797.
-        write = write_frame(
-            WritePlan::SizeMoveSize,
-            || set_size(window, target),
-            || set_position(window, target),
-        );
-        actual = window_frame(window);
-    }
-    if write.written() && arrived_short(before, target, actual, settings) {
-        // By the readback the app has seen its new screen; size it again.
-        let _: AXError = set_size(window, target);
-        actual = window_frame(window);
-    }
     ApplyResult {
         window: id.clone(),
         target,
         actual,
         outcome: frame_outcome(write, target, actual, settings.frame_tolerance),
     }
+}
+
+pub(super) fn apply_frame_with(
+    before: Option<Rect>,
+    target: Rect,
+    settings: &Settings,
+    mut set_size: impl FnMut() -> AXError,
+    mut set_position: impl FnMut() -> AXError,
+    mut read_frame: impl FnMut() -> Option<Rect>,
+) -> (FrameWrite, Option<Rect>) {
+    let plan = write_plan(before, target, settings);
+    let mut write = write_frame(plan, &mut set_size, &mut set_position);
+    let mut actual = read_frame();
+    if plan != WritePlan::SizeMoveSize && drifted(actual, target, settings.frame_tolerance) {
+        // The app answered the single resize by moving the window off its
+        // spot (an anchor it keeps, a frame it re-asserts); write the frame
+        // the long way, as every window was written before #797.
+        write = write_frame(WritePlan::SizeMoveSize, &mut set_size, &mut set_position);
+        actual = read_frame();
+    }
+    if write.written() && arrived_short(before, target, actual, settings) {
+        // By the readback the app has seen its new screen; size it again.
+        let _: AXError = set_size();
+        actual = read_frame();
+    }
+    if write.moved && drifted(actual, target, settings.frame_tolerance) {
+        // The trailing resize still pulled the window back to an app anchor
+        // (such as Little Arc's bottom-right corner); place it at the tile's
+        // origin without resizing again, as `set_restore_frame` does (#705).
+        write.moved = set_position() == AXError::Success;
+        actual = read_frame();
+    }
+    (write, actual)
 }
 
 /// Which parts of a tile frame write the window accepted.
@@ -395,5 +413,59 @@ mod tests {
         assert!(!drifted(None, target, tolerance));
         let anchored = Rect { x: 1660, ..short };
         assert!(drifted(Some(anchored), target, tolerance));
+    }
+
+    /// #705: Arc's Little Arc under a `tile` rule keeps its own size and
+    /// re-asserts its bottom-right anchor whenever resized; a final
+    /// `set_position` without another resize places it at its tile's origin.
+    #[test]
+    fn a_window_whose_resize_reanchors_it_is_moved_into_its_tile_last() {
+        use super::{ApplyOutcome, apply_frame_with, frame_outcome};
+
+        let target = right_half();
+        let corner = Rect {
+            x: 1660,
+            y: 800,
+            width: 900,
+            height: 640,
+        };
+        let current = RefCell::new(corner);
+        let calls = RefCell::new(Vec::new());
+        let (write, actual) = apply_frame_with(
+            Some(corner),
+            target,
+            &settings(),
+            || {
+                calls.borrow_mut().push("size");
+                // The app keeps its size and snaps back to its corner on resize.
+                *current.borrow_mut() = corner;
+                AXError::Success
+            },
+            || {
+                calls.borrow_mut().push("position");
+                let mut frame = current.borrow_mut();
+                frame.x = target.x;
+                frame.y = target.y;
+                AXError::Success
+            },
+            || Some(*current.borrow()),
+        );
+
+        assert_eq!(
+            *calls.borrow(),
+            ["position", "size", "size", "position", "size", "position"]
+        );
+        assert_eq!(
+            actual,
+            Some(Rect {
+                x: target.x,
+                y: target.y,
+                ..corner
+            })
+        );
+        assert_eq!(
+            frame_outcome(write, target, actual, settings().frame_tolerance),
+            ApplyOutcome::Constrained
+        );
     }
 }

@@ -7,7 +7,7 @@
 
 use super::super::*;
 
-const RULE: &str = "version = 1\n[settings]\nlayout = 'columns'\n[labs]\nroute_all_windows = true\n[[rules]]\nbundle_id = 'com.example.AppA'\naction = 'route'\nworkspace = 5\nwindows = 'all'\n[[workspaces]]\nworkspace = 5\nmonitor = 'Left'\n[[workspaces]]\nworkspace = 8\nmonitor = 'Right'\n";
+const RULE: &str = "version = 1\n[settings]\nlayout = 'columns'\n[[rules]]\nbundle_id = 'com.example.AppA'\naction = 'route'\nworkspace = 5\nwindows = 'all'\n[[workspaces]]\nworkspace = 5\nmonitor = 'Left'\n[[workspaces]]\nworkspace = 8\nmonitor = 'Right'\n";
 
 fn three_portrait_landscape_displays() -> macos::DisplayOutputs {
     macos::DisplayOutputs::new(vec![

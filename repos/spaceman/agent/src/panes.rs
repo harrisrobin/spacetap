@@ -8,7 +8,7 @@ pub(crate) mod workspaces;
 
 use rune::{El, Icon};
 use spaceman::{
-    app::{UiLaunchAtLogin, UiUpdateStatus},
+    app::{UPDATE_FAILED_PREFIX, UiLaunchAtLogin, UiSecureInput, UiUpdateStatus},
     config::{LabFeature, LabsConfig},
 };
 
@@ -115,7 +115,7 @@ impl Pane {
             Pane::General => general::pane(ui, p),
             Pane::Layout => layout::pane(ui, p),
             Pane::Rules => map::pane(ui, p, layer),
-            Pane::Workspaces => workspaces::pane(ui, p),
+            Pane::Workspaces => workspaces::pane(ui, p, layer),
             Pane::Shortcuts => shortcuts::pane(ui, p),
             Pane::Activity => activity::pane(ui, p),
             Pane::Labs => labs::pane(ui, p),
@@ -208,6 +208,35 @@ pub(crate) const SCENES: &[Scene] = &[
             };
         }
     }),
+    // A release this copy must download: the sidebar offers it, General explains why.
+    ("general-update-download", |ui| {
+        reset_fixture(ui, Pane::General);
+        if let Some(agent) = &mut ui.agent {
+            agent.update = UiUpdateStatus::Download {
+                version: "0.3.3".into(),
+            };
+        }
+    }),
+    // Another channel's release: Review switch lands on General's confirmation.
+    ("general-update-switch", |ui| {
+        reset_fixture(ui, Pane::General);
+        if let Some(agent) = &mut ui.agent {
+            agent.update = UiUpdateStatus::Switch {
+                channel: "dev".into(),
+                version: "0.3.3".into(),
+            };
+        }
+    }),
+    // An install that failed: the sidebar keeps the reason and opens its details in General.
+    ("general-update-install-failed", |ui| {
+        reset_fixture(ui, Pane::General);
+        if let Some(agent) = &mut ui.agent {
+            agent.update = UiUpdateStatus::Failed;
+            agent.last_error = Some(format!(
+                "{UPDATE_FAILED_PREFIX}could not replace the app bundle"
+            ));
+        }
+    }),
     ("layout", |ui| reset_fixture(ui, Pane::Layout)),
     // Gaps, uneven edges for a custom bar, and a width cap that brings in the ultrawide.
     ("layout-spaced", |ui| {
@@ -225,6 +254,28 @@ pub(crate) const SCENES: &[Scene] = &[
         });
     }),
     ("workspaces", |ui| reset_fixture(ui, Pane::Workspaces)),
+    ("workspaces-launch", |ui| {
+        reset_fixture(ui, Pane::Workspaces);
+        ui.edit(|doc| {
+            doc.set_launch(spaceman::WorkspaceId::ONE, Some("com.brave.Browser"));
+            doc.set_launch(
+                spaceman::WorkspaceId::TWO,
+                Some("com.tinyspeck.slackmacgap"),
+            );
+        });
+        ui.open_launch_menu(spaceman::WorkspaceId::FOUR);
+    }),
+    ("workspaces-per-display", |ui| {
+        reset_fixture(ui, Pane::Workspaces);
+        ui.edit(|doc| {
+            doc.set_per_display_workspaces(true);
+            doc.set_launch(spaceman::WorkspaceId::ONE, Some("com.brave.Browser"));
+            doc.set_launch(
+                spaceman::WorkspaceId::TWO,
+                Some("com.tinyspeck.slackmacgap"),
+            );
+        });
+    }),
     // A third monitor: workspace 9 assigned to it, its segment in every row's picker.
     ("workspaces-three-displays", |ui| {
         reset_fixture(ui, Pane::Workspaces);
@@ -255,20 +306,24 @@ pub(crate) const SCENES: &[Scene] = &[
         ui.edit(|doc| doc.set_monitor(nine, Some(workspaces::THIRD_FIXTURE_ID)));
     }),
     ("shortcuts", |ui| reset_fixture(ui, Pane::Shortcuts)),
-    // With `[labs] swipe_switch` on, the swipe row becomes a switch, here turned off.
+    // Workspace swipe turned off: Swipe distance hides below it.
     ("shortcuts-swipe-off", |ui| {
         reset_fixture(ui, Pane::Shortcuts);
-        ui.edit(|doc| {
-            doc.set_lab(LabFeature::SwipeSwitch, true);
-            doc.set_trackpad_swipe(false);
-        });
+        ui.edit(|doc| doc.set_trackpad_swipe(false));
+    }),
+    // A custom `trackpad_swipe_threshold` in `config.toml` leaves the presets unselected.
+    ("shortcuts-swipe-custom", |ui| {
+        reset_fixture(ui, Pane::Shortcuts);
+        if let Ok(custom) = spaceman::swipe::SwipeThreshold::check(4) {
+            ui.edit(|doc| doc.set_trackpad_swipe_threshold(custom));
+        }
     }),
     ("labs", |ui| reset_fixture(ui, Pane::Labs)),
-    // Physical display order on and highlighted, as `spaceman://labs/physical-displays` opens it.
-    ("labs-physical-displays", |ui| {
+    // Window overlay on and highlighted, as `spaceman://labs/window-overlay` opens it.
+    ("labs-window-overlay", |ui| {
         reset_fixture(ui, Pane::Labs);
-        ui.edit(|doc| doc.set_lab(spaceman::config::LabFeature::PhysicalDisplays, true));
-        ui.highlight_lab = Some(labs::slug(spaceman::config::LabFeature::PhysicalDisplays));
+        ui.edit(|doc| doc.set_lab(LabFeature::WindowOverlay, true));
+        ui.highlight_lab = Some(labs::slug(LabFeature::WindowOverlay));
     }),
     ("shortcuts-recording", |ui| {
         reset_fixture(ui, Pane::Shortcuts);
@@ -281,5 +336,12 @@ pub(crate) const SCENES: &[Scene] = &[
     ("shortcuts-custom", |ui| {
         reset_fixture(ui, Pane::Shortcuts);
         shortcuts::fixture_custom(ui);
+    }),
+    // Live Secure Input held by 1Password: the Modifier header names the holding app.
+    ("shortcuts-secure-input", |ui| {
+        reset_fixture(ui, Pane::Shortcuts);
+        if let Some(agent) = &mut ui.agent {
+            agent.secure_input = Some(UiSecureInput::App("1Password".into()));
+        }
     }),
 ];

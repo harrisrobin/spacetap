@@ -195,9 +195,10 @@ fn ink(view: &StageView<'_>, stage: &StageLayout) -> El {
 /// A desk's own Liquid Glass capsule; an empty one is a target in itself.
 fn desk_glass(view: &StageView<'_>, card: &CardLayout) -> El {
     let ws = card.workspace;
+    let wk = ws.unique_key();
     let [sx, sy, sw, sh] = card.screen;
     let mut desk = look::glass(
-        el().key(format!("desk-{ws}"))
+        el().key(format!("desk-{wk}"))
             .absolute(sx, sy)
             .size(sw, sh)
             .opacity(if view.dims(ws) { 0.38 } else { 1.0 })
@@ -228,6 +229,7 @@ fn desk_glass(view: &StageView<'_>, card: &CardLayout) -> El {
 /// drag's highlight, and an empty desk's quiet numeral.
 fn desk_ink(view: &StageView<'_>, card: &CardLayout) -> Vec<El> {
     let ws = card.workspace;
+    let wk = ws.unique_key();
     let pal = view.pal;
     let [sx, sy, sw, sh] = card.screen;
     let opacity = if view.dims(ws) { 0.38 } else { 1.0 };
@@ -236,7 +238,7 @@ fn desk_ink(view: &StageView<'_>, card: &CardLayout) -> Vec<El> {
     let mut out = Vec::new();
     if hot || lit {
         let mut light = el()
-            .key(format!("desk-light-{ws}"))
+            .key(format!("desk-light-{wk}"))
             .absolute(sx, sy)
             .size(sw, sh)
             .radius(look::DESK_RADIUS)
@@ -253,7 +255,7 @@ fn desk_ink(view: &StageView<'_>, card: &CardLayout) -> Vec<El> {
     if matches!(card.content, CardContent::Empty) {
         out.push(
             row()
-                .key(format!("desk-empty-{ws}"))
+                .key(format!("desk-empty-{wk}"))
                 .absolute(sx, sy)
                 .size(sw, sh)
                 .center()
@@ -261,7 +263,7 @@ fn desk_ink(view: &StageView<'_>, card: &CardLayout) -> Vec<El> {
                 .a11y_hidden()
                 .child(
                     text(ws.to_string())
-                        .key(format!("desk-empty-num-{ws}"))
+                        .key(format!("desk-empty-num-{wk}"))
                         .font(look::empty_numeral_style())
                         .color(pal.empty_numeral()),
                 ),
@@ -278,6 +280,7 @@ fn badge(view: &StageView<'_>, card: &CardLayout) -> Option<El> {
         return None;
     }
     let ws = card.workspace;
+    let wk = ws.unique_key();
     let label = ws.to_string();
     let active = view.holds_selection(ws);
     let (fill, ink) = view.pal.badge(active);
@@ -290,7 +293,7 @@ fn badge(view: &StageView<'_>, card: &CardLayout) -> Option<El> {
     let (x, y) = card.badge_origin();
     Some(
         row()
-            .key(format!("desk-badge-{ws}"))
+            .key(format!("desk-badge-{wk}"))
             .absolute(x, y)
             .size(width, look::BADGE_D)
             .radius(look::BADGE_R)
@@ -300,7 +303,7 @@ fn badge(view: &StageView<'_>, card: &CardLayout) -> Option<El> {
             .a11y_hidden()
             .child(
                 text(label)
-                    .key(format!("desk-badge-num-{ws}"))
+                    .key(format!("desk-badge-num-{wk}"))
                     .font(style)
                     .color(ink),
             ),
@@ -406,7 +409,8 @@ fn focus_ring(view: &StageView<'_>, ring: RingTarget, selection: UiSwitcherSelec
     let key = if view.still {
         format!(
             "switcher-ring-{}-{:?}",
-            selection.workspace, selection.target
+            selection.workspace.unique_key(),
+            selection.target
         )
     } else {
         "switcher-focus-ring".to_owned()

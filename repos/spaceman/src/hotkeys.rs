@@ -14,7 +14,9 @@ pub(crate) use table::HotkeyTable;
 use crate::{
     Direction, DisplayTarget, ResizeDirection, WorkspaceId,
     app::{Action, WorkerAction},
-    keyboard_layout::{LayoutFingerprint, LayoutSnapshot, LogicalKey, SemanticKey},
+    keyboard_layout::{
+        LayoutFingerprint, LayoutSnapshot, LogicalKey, OPTION_LAYER_PUNCTUATION, SemanticKey,
+    },
     scratchpad::ScratchpadCommand,
     shortcuts::{self, Binding, Command, Shortcuts},
 };
@@ -25,12 +27,6 @@ pub(crate) const COMMAND_KEY: u32 = 1 << 8;
 pub(crate) const SHIFT_KEY: u32 = 1 << 9;
 pub(crate) const OPTION_KEY: u32 = 1 << 11;
 pub(crate) const CONTROL_KEY: u32 = 1 << 12;
-
-/// ASCII punctuation a European layout often types only through Option (`@` and `[ ] | { }` on
-/// German QWERTZ's L and number row, `|` on French AZERTY's Option+Shift+L). A built-in shortcut
-/// on plain Option never takes a chord that is the layout's only way to type one of these: a
-/// global hotkey always takes its key, so the character could never be typed at all (#783).
-const OPTION_LAYER_PUNCTUATION: [char; 8] = ['@', '[', ']', '{', '}', '|', '\\', '~'];
 
 /// Whether Secure Event Input stops a hotkey with these Carbon modifiers: WindowServer skips
 /// every chord without ⌘ or ⌃ while any process holds it, and the key reaches the focused app.
@@ -144,7 +140,7 @@ impl HotkeyPlan {
         // `[shortcuts]` bindings claim their chords first, so a built-in shortcut on the same
         // chord quietly gives way instead of colliding.
         for binding in &shortcuts.bindings {
-            plan.push_binding(binding, enabled, shortcuts.workspace_steps);
+            plan.push_binding(binding, enabled);
         }
         if shortcuts.defaults {
             push_defaults(&mut plan, enabled, carbon_modifiers(shortcuts.modifier));
@@ -410,7 +406,7 @@ impl<'a> PlanBuilder<'a> {
 
     /// Claims a `[shortcuts]` binding's chord: registers its command, or for `none` only
     /// reserves the chord so no built-in shortcut takes it.
-    fn push_binding(&mut self, binding: &Binding, enabled: &[WorkspaceId], workspace_steps: bool) {
+    fn push_binding(&mut self, binding: &Binding, enabled: &[WorkspaceId]) {
         let source = &binding.source;
         let candidates = match self.layout.candidates(logical_key(binding.chord.key)) {
             Ok(candidates) => candidates,
@@ -446,13 +442,6 @@ impl<'a> PlanBuilder<'a> {
                 .insert(chord, format!("{source} (unavailable)"));
             self.warnings.push(format!(
                 "skipped shortcut {source}: workspace {workspace} is not enabled on a managed display"
-            ));
-            return;
-        }
-        if command.is_workspace_step() && !workspace_steps {
-            self.occupied.insert(chord, format!("{source} (Lab off)"));
-            self.warnings.push(format!(
-                "skipped shortcut {source}: next and prev workspace steps need [labs] workspace_steps = true"
             ));
             return;
         }
@@ -1087,25 +1076,13 @@ mod tests {
     }
 
     #[test]
-    fn workspace_step_bindings_register_only_with_their_lab_on() {
+    fn workspace_step_bindings_register_by_default() {
         let enabled = WorkspaceId::numbered().collect::<Vec<_>>();
         let next = WorkerAction::StepWorkspace(crate::WorkspaceStep::Next);
-        let off = shortcuts(true, r#""ctrl+alt+h" = "switch next""#);
-        let plan = HotkeyPlan::from_layout(&enabled, &off, &layout()).unwrap();
-        assert!(registration(&plan, &next).is_empty());
-        assert!(
-            plan.warnings
-                .iter()
-                .any(|warning| warning.contains("workspace_steps")),
-            "{:?}",
-            plan.warnings
-        );
-        let on = Shortcuts {
-            workspace_steps: true,
-            ..off
-        };
-        let plan = HotkeyPlan::from_layout(&enabled, &on, &layout()).unwrap();
+        let bindings = shortcuts(true, r#""ctrl+alt+h" = "switch next""#);
+        let plan = HotkeyPlan::from_layout(&enabled, &bindings, &layout()).unwrap();
         assert_eq!(registration(&plan, &next).len(), 1);
+        assert!(plan.warnings.is_empty(), "{:?}", plan.warnings);
     }
 
     #[test]
