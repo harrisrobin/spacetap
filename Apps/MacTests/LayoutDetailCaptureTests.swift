@@ -1,4 +1,5 @@
 import Foundation
+import SpaceTapCore
 import Testing
 @testable import SpaceTapCompanion
 
@@ -23,7 +24,8 @@ func unresolvedTileKeepsItsPosition() throws {
     let workspace = snapshot.displays[0].workspaces[0]
     #expect(workspace.tileDetailsAvailable)
     #expect(workspace.tiles.map(\.appName) == ["Window unavailable", "Neighbor"])
-    #expect(workspace.tiles.map(\.windowID) == [nil, 202])
+    #expect(workspace.tiles.map(\.slotID) == [11, 12])
+    #expect(workspace.tiles[0].app == nil)
     #expect(workspace.tiles[0].frame == .init(x: 0, y: 0, width: 0.5, height: 1))
     #expect(workspace.tiles[1].frame == .init(x: 0.5, y: 0, width: 0.5, height: 1))
 }
@@ -40,8 +42,7 @@ func reusedPIDIsUnavailable() throws {
 
     let tile = snapshot.displays[0].workspaces[0].tiles[0]
     #expect(tile.appName == "Window unavailable")
-    #expect(tile.bundleIdentifier == nil)
-    #expect(tile.windowID == nil)
+    #expect(tile.app == nil)
 }
 
 @Test("empty and floating-only workspaces are verified as having no tiled windows")

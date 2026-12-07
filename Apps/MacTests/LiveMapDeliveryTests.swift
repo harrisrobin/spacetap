@@ -1,0 +1,198 @@
+import Foundation
+import SpaceTapCore
+import Testing
+@testable import SpaceTapCompanion
+
+@MainActor
+@Test("a new watch reads the map at once and an unchanged map is never resent")
+func newWatchReadsMapAndSendsItOnce() async throws {
+    let source = TestHealthSource()
+    let clock = TestHealthClock()
+    let reader = TestMapReader()
+    let health = SpacemanHealthPresentation(source: source, clock: clock, mapReader: reader)
+    defer { health.remoteAccessRevoked(observerID: "ipad") }
+
+    let first = await health.remoteHealthRequested(requestID: 1, observerID: "ipad", heldMap: nil)
+    #expect(first.mapUpdate == nil)
+    await reader.waitForRead(count: 1)
+    #expect(await reader.sharedLiveStates == [false])
+
+    await reader.finishRead(with: testMap(onScreen: "1"))
+    await waitForFinishedMapReads(1, in: health)
+    let second = await health.remoteHealthRequested(requestID: 2, observerID: "ipad", heldMap: nil)
+    let delivered = try #require(second.mapUpdate)
+    #expect(delivered.map == testMap(onScreen: "1"))
+    #expect(delivered.version.sessionID == second.sessionID)
+
+    let third = await health.remoteHealthRequested(requestID: 3, observerID: "ipad", heldMap: delivered.version)
+    #expect(third.mapUpdate == nil)
+}
+
+@MainActor
+@Test("the map is reread with each health check and its revision moves only when it changes")
+func mapRevisionFollowsContent() async throws {
+    let source = TestHealthSource()
+    let clock = TestHealthClock()
+    let reader = TestMapReader()
+    let health = SpacemanHealthPresentation(source: source, clock: clock, mapReader: reader)
+    defer { health.remoteAccessRevoked(observerID: "ipad") }
+
+    _ = await health.remoteHealthRequested(requestID: 1, observerID: "ipad", heldMap: nil)
+    await reader.waitForRead(count: 1)
+    await clock.waitForTicker()
+    await reader.finishRead(with: testMap(onScreen: "1"))
+    await waitForFinishedMapReads(1, in: health)
+    let held = try #require(await health.remoteHealthRequested(requestID: 2, observerID: "ipad", heldMap: nil).mapUpdate)
+
+    // The scheduled health check shares its live state with the next map read.
+    await source.waitForWorkspaceProbe(count: 1)
+    await source.completeHealthProbe()
+    await reader.waitForRead(count: 2)
+    #expect(await reader.sharedLiveStates == [false, true])
+    await reader.finishRead(with: testMap(onScreen: "1"))
+    await waitForFinishedMapReads(2, in: health)
+    let unchanged = await health.remoteHealthRequested(requestID: 3, observerID: "ipad", heldMap: held.version)
+    #expect(unchanged.mapUpdate == nil)
+
+    // A workspace switch on the Mac keyboard reaches the next reply.
+    await clock.advance(to: .milliseconds(1_500))
+    await source.waitForWorkspaceProbe(count: 2)
+    await source.completeHealthProbe()
+    await reader.waitForRead(count: 3)
+    await reader.finishRead(with: testMap(onScreen: "2"))
+    await waitForFinishedMapReads(3, in: health)
+    let switched = try #require(
+        await health.remoteHealthRequested(requestID: 4, observerID: "ipad", heldMap: held.version).mapUpdate
+    )
+    #expect(switched.map == testMap(onScreen: "2"))
+    #expect(switched.version != held.version)
+}
+
+@MainActor
+@Test("map reads stop when the last iPad stops asking and never run for the Mac's own surfaces")
+func mapReadsFollowRemoteDemandOnly() async {
+    let source = TestHealthSource()
+    let clock = TestHealthClock()
+    let reader = TestMapReader()
+    let health = SpacemanHealthPresentation(source: source, clock: clock, mapReader: reader)
+    defer { health.surfaceClosed(.menu) }
+
+    health.surfaceOpened(.menu)
+    await source.waitForWorkspaceProbe(count: 1)
+    await source.completeHealthProbe()
+    await waitForHealthStatus("Workspace state current", from: health)
+    await expectNoFurtherMapReads(reader, beyond: 0)
+
+    _ = await health.remoteHealthRequested(requestID: 1, observerID: "ipad", heldMap: nil)
+    await reader.waitForRead(count: 1)
+    await reader.finishRead(with: testMap(onScreen: "1"))
+    await clock.waitForTicker(count: 2)
+
+    await clock.advance(to: .milliseconds(1_500))
+    await source.waitForWorkspaceProbe(count: 2)
+    await source.completeHealthProbe()
+    await reader.waitForRead(count: 2)
+    await reader.finishRead(with: testMap(onScreen: "1"))
+
+    await clock.advance(to: .milliseconds(4_500))
+    await source.waitForWorkspaceProbe(count: 3)
+    await source.completeHealthProbe()
+    await reader.waitForRead(count: 3)
+    await reader.finishRead(with: testMap(onScreen: "1"))
+    await waitForFinishedMapReads(3, in: health)
+
+    // Six seconds after the iPad's last request, only the menu is watching.
+    await clock.advance(to: .seconds(6))
+    await clock.advance(to: .milliseconds(7_500))
+    await source.waitForWorkspaceProbe(count: 4)
+    await source.completeHealthProbe()
+    await expectNoFurtherMapReads(reader, beyond: 3)
+}
+
+@MainActor
+@Test("a stalled map read does not hold up a health reply")
+func stalledMapReadDoesNotDelayReply() async throws {
+    let source = TestHealthSource()
+    let clock = TestHealthClock()
+    let reader = TestMapReader()
+    let health = SpacemanHealthPresentation(source: source, clock: clock, mapReader: reader)
+    defer { health.remoteAccessRevoked(observerID: "ipad") }
+
+    _ = await health.remoteHealthRequested(requestID: 1, observerID: "ipad", heldMap: nil)
+    await reader.waitForRead(count: 1)
+    await clock.waitForTicker()
+    await source.waitForWorkspaceProbe(count: 1)
+    await source.completeHealthProbe()
+    await waitForHealthStatus("Workspace state current", from: health)
+    await reader.finishRead(with: testMap(onScreen: "1"))
+    await waitForFinishedMapReads(1, in: health)
+
+    // The next map read never answers.
+    await clock.advance(to: .milliseconds(1_500))
+    await source.waitForWorkspaceProbe(count: 2)
+    await source.completeHealthProbe()
+    await reader.waitForRead(count: 2)
+
+    let immediate = await health.remoteHealthRequested(requestID: 2, observerID: "ipad", heldMap: nil)
+    #expect(immediate.mapUpdate?.map == testMap(onScreen: "1"))
+
+    // A reply that waits for the imminent health check is released by that
+    // check, not by the stalled map read.
+    await clock.advance(to: .milliseconds(4_250))
+    let waiting = Task { await health.remoteHealthRequested(requestID: 3, observerID: "ipad", heldMap: nil) }
+    await clock.waitForSleeper(deadline: .milliseconds(5_250))
+    await clock.advance(to: .milliseconds(4_500))
+    await source.waitForWorkspaceProbe(count: 3)
+    await source.completeHealthProbe()
+    let reply = await waiting.value
+    #expect(reply.workspace == .observed(remainingMilliseconds: 6_250))
+    #expect(reply.mapUpdate?.map == testMap(onScreen: "1"))
+    #expect(await reader.readCount == 2)
+}
+
+@MainActor
+@Test("a second iPad starts its own read and keeps reads going when the first leaves")
+func twoIPadsWatchIndependently() async throws {
+    let source = TestHealthSource()
+    let clock = TestHealthClock()
+    let reader = TestMapReader()
+    let health = SpacemanHealthPresentation(source: source, clock: clock, mapReader: reader)
+    defer { health.remoteAccessRevoked(observerID: "ipad-2") }
+
+    _ = await health.remoteHealthRequested(requestID: 1, observerID: "ipad-1", heldMap: nil)
+    await reader.waitForRead(count: 1)
+    await clock.waitForTicker()
+    await reader.finishRead(with: testMap(onScreen: "1"))
+    await waitForFinishedMapReads(1, in: health)
+
+    let second = await health.remoteHealthRequested(requestID: 1, observerID: "ipad-2", heldMap: nil)
+    #expect(second.mapUpdate?.map == testMap(onScreen: "1"))
+    await reader.waitForRead(count: 2)
+    #expect(await reader.sharedLiveStates == [false, false])
+    await reader.finishRead(with: testMap(onScreen: "1"))
+    await source.waitForWorkspaceProbe(count: 1)
+    await source.completeHealthProbe()
+    await reader.waitForRead(count: 3)
+    await reader.finishRead(with: testMap(onScreen: "1"))
+    await waitForFinishedMapReads(3, in: health)
+
+    // Only the second iPad keeps asking; the first falls silent at zero.
+    for (index, instant) in [Duration.seconds(3), .seconds(6), .seconds(9)].enumerated() {
+        await clock.advance(to: instant - .milliseconds(1_500))
+        await source.waitForWorkspaceProbe(count: index + 2)
+        await source.completeHealthProbe()
+        await reader.waitForRead(count: index + 4)
+        await reader.finishRead(with: testMap(onScreen: index == 2 ? "2" : "1"))
+        await waitForFinishedMapReads(index + 4, in: health)
+        await clock.advance(to: instant)
+        _ = await health.remoteHealthRequested(requestID: UInt64(index + 2), observerID: "ipad-2", heldMap: nil)
+    }
+    let latest = await health.remoteHealthRequested(requestID: 9, observerID: "ipad-2", heldMap: nil)
+    #expect(latest.mapUpdate?.map == testMap(onScreen: "2"))
+}
+
+/// A read that should not happen can only be ruled out after a moment's grace.
+private func expectNoFurtherMapReads(_ reader: TestMapReader, beyond count: Int) async {
+    try? await Task.sleep(for: .milliseconds(100))
+    #expect(await reader.readCount == count)
+}

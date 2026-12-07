@@ -17,13 +17,33 @@ public struct RemoteHealthReply: Codable, Equatable, Sendable {
     public let sessionID: UUID
     public let workspace: WorkspaceEvidence
     public let mode: ModeEvidence
+    /// The whole live map, present only when the Mac's current version differs
+    /// from the one the request said the iPad holds.
+    public let mapUpdate: LiveMapUpdate?
 
-    public init(requestID: UInt64, sessionID: UUID, workspace: WorkspaceEvidence, mode: ModeEvidence) {
+    public init(
+        requestID: UInt64,
+        sessionID: UUID,
+        workspace: WorkspaceEvidence,
+        mode: ModeEvidence,
+        mapUpdate: LiveMapUpdate? = nil
+    ) {
         self.requestID = requestID
         self.sessionID = sessionID
         self.workspace = workspace
         self.mode = mode
+        self.mapUpdate = mapUpdate
     }
+
+    public func withoutMapUpdate() -> Self {
+        .init(requestID: requestID, sessionID: sessionID, workspace: workspace, mode: mode)
+    }
+}
+
+/// What the paired iPad panel shows below its status.
+public enum LiveMapPresentation: Equatable, Sendable {
+    case hidden
+    case shown(WorkspaceMap)
 }
 
 public struct RemoteHealthState: Sendable {
@@ -37,10 +57,21 @@ public struct RemoteHealthState: Sendable {
     private var workspace: TimedWorkspace = .checking
     private var mode: TimedMode = .unknown
     private let linkFreshness: Duration
+    public private(set) var heldMap: LiveMapUpdate?
 
-    public init(macName: String, linkFreshness: Duration = .seconds(6)) {
+    /// `heldMap` carries the live map across a panel reopen within one launch.
+    public init(macName: String, linkFreshness: Duration = .seconds(6), heldMap: LiveMapUpdate? = nil) {
         self.macName = macName
         self.linkFreshness = linkFreshness
+        self.heldMap = heldMap
+    }
+
+    /// The version to name in the next health request.
+    public var heldMapVersion: SnapshotVersion? { heldMap?.version }
+
+    public func map(at now: Duration) -> LiveMapPresentation {
+        guard let heldMap else { return .hidden }
+        return .shown(heldMap.map)
     }
 
     public mutating func received(
@@ -73,6 +104,9 @@ public struct RemoteHealthState: Sendable {
         case .unknown: .unknown
         case let .automatic(milliseconds): .automatic(expiresAt: evidenceAnchor + .milliseconds(max(0, milliseconds)))
         case let .report(name, milliseconds): .report(name: name, expiresAt: evidenceAnchor + .milliseconds(max(0, milliseconds)))
+        }
+        if let update = reply.mapUpdate, update.version.sessionID == reply.sessionID {
+            heldMap = update
         }
     }
 

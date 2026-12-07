@@ -1,4 +1,5 @@
 import Foundation
+import SpaceTapCore
 import Testing
 @testable import SpaceTapCompanion
 
@@ -29,8 +30,9 @@ func failedRefreshPresentation() {
 
 @Test("fullscreen presentation keeps every stacked tile inspectable")
 func fullscreenPresentation() {
-    let first = WorkspaceMapTile(slotID: 11, windowID: 1, appName: "Notes", bundleIdentifier: nil, frame: .init(x: 0, y: 0, width: 1, height: 1), isFocused: false)
-    let second = WorkspaceMapTile(slotID: 12, windowID: 2, appName: "Notes", bundleIdentifier: nil, frame: .init(x: 0, y: 0, width: 1, height: 1), isFocused: false)
+    let notes = WorkspaceMapApp(name: "Notes", bundleIdentifier: nil)
+    let first = WorkspaceMapTile(slotID: 11, app: notes, frame: .init(x: 0, y: 0, width: 1, height: 1), isFocused: false)
+    let second = WorkspaceMapTile(slotID: 12, app: notes, frame: .init(x: 0, y: 0, width: 1, height: 1), isFocused: false)
     #expect([first, second].map(WorkspaceMapPresentation.fullscreenTileLabel) == ["Notes · Slot 11", "Notes · Slot 12"])
 }
 

@@ -1,4 +1,5 @@
 import Foundation
+import SpaceTapCore
 import Testing
 @testable import SpaceTapCompanion
 
@@ -42,7 +43,7 @@ func hiddenNestedSplit() throws {
     #expect(snapshot.displays.map(\.name) == ["Studio", "Built-in"])
     #expect(snapshot.displays[0].workspaces.map(\.label) == ["3", "1"])
     let tiles = snapshot.displays[0].workspaces[0].tiles
-    #expect(tiles.map(\.windowID) == [101, 202, 303])
+    #expect(tiles.map(\.slotID) == [41, 42, 43])
     #expect(tiles.map(\.appName) == ["Notes", "Notes", "Mail"])
     #expect(tiles[0].frame == .init(x: 0, y: 0, width: 2.0 / 3.0, height: 1))
     #expect(tiles[1].frame == .init(x: 2.0 / 3.0, y: 0, width: 1.0 / 3.0, height: 0.25))
@@ -235,7 +236,6 @@ func duplicateSavedPhysicalWindowsAreIgnoredForLiveSlots() throws {
 
     let tile = try WorkspaceMapCapture().capture(input).displays[0].workspaces[0].tiles[0]
     #expect(tile.slotID == nil)
-    #expect(tile.appName == "Editor")
-    #expect(tile.windowID == 9)
+    #expect(tile.app == WorkspaceMapApp(name: "Editor", bundleIdentifier: "editor"))
     #expect(tile.isFocused)
 }

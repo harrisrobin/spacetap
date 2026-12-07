@@ -16,7 +16,9 @@ final class RemoteHealthController {
     private let nowProvider: @Sendable () -> Duration
     private let sleepUntil: @Sendable (Duration) async throws -> Void
     private var explicitStatus: String?
+    private var publishedMap: LiveMapPresentation = .hidden
     var statusDidChange: (String) -> Void
+    var mapDidChange: (LiveMapPresentation) -> Void = { _ in }
     var credentialWasRejected: () -> Void
     var identityChanged: () -> Void
 
@@ -66,7 +68,9 @@ final class RemoteHealthController {
         stop()
         generation += 1
         let currentGeneration = generation
-        state = RemoteHealthState(macName: pairing.macName)
+        // The live map survives backgrounding within a launch; the link and
+        // evidence start over and must be verified by a fresh reply.
+        state = RemoteHealthState(macName: pairing.macName, heldMap: state.heldMap)
         explicitStatus = nil
         state.connectionStarted(at: now)
         publishAndScheduleDeadline(generation: currentGeneration)
@@ -95,11 +99,14 @@ final class RemoteHealthController {
         nextRequestID += 1
         requestTask = Task { [weak self, pairing] in
             defer { self?.requestFinished(generation: generation) }
+            guard let self, self.generation == generation else { return }
             let request = PairingWireRequest.health(
-                deviceID: pairing.deviceID, credential: pairing.credential, requestID: requestID
+                deviceID: pairing.deviceID,
+                credential: pairing.credential,
+                requestID: requestID,
+                heldMap: self.state.heldMapVersion
             )
             do {
-                guard let self, self.generation == generation else { return }
                 let result = try await self.recovery.requestResolved(
                     request,
                     preferred: self.resolvedEndpoint,
@@ -111,16 +118,16 @@ final class RemoteHealthController {
                 self.resolvedEndpoint = result.endpoint
                 self.receive(result.response, evidenceAnchor: result.sentAt, generation: generation)
             } catch PairingTransportError.localNetworkDenied {
-                guard let self, self.generation == generation else { return }
+                guard self.generation == generation else { return }
                 let status = "Local Network access denied · Enable Space Tap in Settings"
                 self.explicitStatus = status
                 self.statusDidChange(status)
             } catch PairingTransportError.invalidPeerIdentity {
-                guard let self, self.generation == generation else { return }
+                guard self.generation == generation else { return }
                 self.stop()
                 self.identityChanged()
             } catch PairingTransportError.connectionFailed {
-                guard let self, self.generation == generation else { return }
+                guard self.generation == generation else { return }
                 self.state.connectionFailed()
                 self.publishAndScheduleDeadline(generation: generation)
             } catch {
@@ -152,6 +159,11 @@ final class RemoteHealthController {
     private func publishAndScheduleDeadline(generation: Int) {
         let instant = now
         statusDidChange(explicitStatus ?? state.label(at: instant))
+        let map = state.map(at: instant)
+        if map != publishedMap {
+            publishedMap = map
+            mapDidChange(map)
+        }
         deadlineTask?.cancel()
         guard let deadline = state.nextDeadline(after: instant) else { return }
         deadlineTask = Task { [weak self] in

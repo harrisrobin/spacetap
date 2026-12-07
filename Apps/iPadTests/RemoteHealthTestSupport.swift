@@ -1,0 +1,242 @@
+import Foundation
+import SpaceTapCore
+import Testing
+@testable import SpaceTap
+
+@MainActor
+func makeController(
+    clock: TestRemoteHealthClock,
+    sender: any PairingRequestSending,
+    recorder: StatusRecorder,
+    maps: MapRecorder? = nil,
+    discovery: any PairingPeerDiscovering = EmptyDiscovery()
+) -> RemoteHealthController {
+    let controller = RemoteHealthController(
+        pairing: .init(
+            macID: "mac-1", macName: "MacBook", host: "mac.local", port: 7842,
+            fingerprint: "fingerprint", deviceID: "ipad-1", credential: .init(value: "credential")
+        ),
+        sender: sender,
+        discovery: discovery,
+        now: { clock.now },
+        sleepUntil: { try await clock.sleep(until: $0) },
+        statusDidChange: { recorder.record($0) },
+        credentialWasRejected: {},
+        identityChanged: {}
+    )
+    if let maps { controller.mapDidChange = { maps.record($0) } }
+    return controller
+}
+
+func healthResponse(
+    requestID: UInt64,
+    remainingMilliseconds: Int64 = 6_000,
+    sessionID: UUID = UUID(),
+    mapUpdate: LiveMapUpdate? = nil
+) -> PairingWireResponse {
+    .health(macID: "mac-1", macName: "MacBook", reply: .init(
+        requestID: requestID, sessionID: sessionID,
+        workspace: .observed(remainingMilliseconds: remainingMilliseconds),
+        mode: .automatic(remainingMilliseconds: remainingMilliseconds),
+        mapUpdate: mapUpdate
+    ))
+}
+
+/// Records the map the panel shows, rendered as the rows a person reads.
+@MainActor
+final class MapRecorder {
+    private(set) var values: [LiveMapPresentation] = []
+    private var waiters: [(UUID, (LiveMapPresentation) -> Bool, CheckedContinuation<Void, Never>)] = []
+
+    var last: LiveMapPresentation { values.last ?? .hidden }
+
+    var lastRows: [String] {
+        guard case let .shown(map) = last else { return [] }
+        return LiveMapRows(map: map).renderedLines
+    }
+
+    func record(_ value: LiveMapPresentation) {
+        values.append(value)
+        let ready = waiters.filter { $0.1(value) }
+        waiters.removeAll { $0.1(value) }
+        ready.forEach { $0.2.resume() }
+    }
+
+    func waitFor(_ predicate: @escaping (LiveMapPresentation) -> Bool) async {
+        if let last = values.last, predicate(last) { return }
+        await withCheckedContinuation { waiters.append((UUID(), predicate, $0)) }
+    }
+
+    func waitForRows(_ rows: [String]) async {
+        await waitFor { value in
+            guard case let .shown(map) = value else { return false }
+            return LiveMapRows(map: map).renderedLines == rows
+        }
+    }
+}
+
+extension LiveMapRows {
+    /// One line per display and per workspace row, as the panel reads.
+    var renderedLines: [String] {
+        sections.flatMap { section in
+            [section.title] + section.rows.map { row in
+                let tiles = row.tiles.map(\.initial).joined(separator: " ")
+                return tiles.isEmpty ? row.heading : "\(row.heading): \(tiles)"
+            }
+        }
+    }
+}
+
+@MainActor
+final class StatusRecorder {
+    var values: [String] = []
+    var last: String? { values.last }
+    private var waiters: [(String, CheckedContinuation<Void, Never>)] = []
+
+    func record(_ value: String) {
+        values.append(value)
+        let ready = waiters.filter { $0.0 == value }
+        waiters.removeAll { $0.0 == value }
+        ready.forEach { $0.1.resume() }
+    }
+
+    func waitFor(_ value: String, count: Int = 1) async {
+        if values.count(where: { $0 == value }) >= count { return }
+        await withCheckedContinuation { waiters.append((value, $0)) }
+    }
+}
+
+struct EmptyDiscovery: PairingPeerDiscovering {
+    func endpoints(timeout: Duration) async throws -> [PairingConnectionEndpoint] { [] }
+}
+
+actor ControlledHealthSender: PairingRequestSending {
+    private let cancelsRequests: Bool
+    private(set) var requestCount = 0
+    private(set) var requests: [PairingWireRequest] = []
+    private var cancellationCount = 0
+    private var continuations: [Int: CheckedContinuation<PairingWireResponse, Error>] = [:]
+    private var requestWaiters: [(Int, CheckedContinuation<Void, Never>)] = []
+    private var cancellationWaiters: [(Int, CheckedContinuation<Void, Never>)] = []
+
+    init(cancelsRequests: Bool = true) {
+        self.cancelsRequests = cancelsRequests
+    }
+
+    func request(
+        _ request: PairingWireRequest,
+        endpoint: PairingConnectionEndpoint,
+        pinnedFingerprint: String
+    ) async throws -> PairingWireResponse {
+        requestCount += 1
+        requests.append(request)
+        let index = requestCount
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation {
+                continuations[index] = $0
+                releaseWaiters()
+            }
+        } onCancel: {
+            Task { await self.handleCancellation(index) }
+        }
+    }
+
+    func waitForRequests(_ expected: Int) async {
+        guard requestCount < expected else { return }
+        await withCheckedContinuation { requestWaiters.append((expected, $0)) }
+    }
+
+    func waitForCancellations(_ expected: Int) async {
+        guard cancellationCount < expected else { return }
+        await withCheckedContinuation { cancellationWaiters.append((expected, $0)) }
+    }
+
+    func succeedRequest(_ index: Int, response: PairingWireResponse) {
+        continuations.removeValue(forKey: index)?.resume(returning: response)
+    }
+
+    func failRequest(_ index: Int, with error: Error) {
+        continuations.removeValue(forKey: index)?.resume(throwing: error)
+    }
+
+    private func handleCancellation(_ index: Int) {
+        guard cancelsRequests else { return }
+        guard let continuation = continuations.removeValue(forKey: index) else { return }
+        cancellationCount += 1
+        continuation.resume(throwing: CancellationError())
+        releaseWaiters()
+    }
+
+    private func releaseWaiters() {
+        let requestReady = requestWaiters.filter { requestCount >= $0.0 }
+        requestWaiters.removeAll { requestCount >= $0.0 }
+        requestReady.forEach { $0.1.resume() }
+        let cancellationReady = cancellationWaiters.filter { cancellationCount >= $0.0 }
+        cancellationWaiters.removeAll { cancellationCount >= $0.0 }
+        cancellationReady.forEach { $0.1.resume() }
+    }
+}
+
+nonisolated final class TestRemoteHealthClock: @unchecked Sendable {
+    private let lock = NSLock()
+    private var instant: Duration = .zero
+    private var sleepers: [(id: UUID, deadline: Duration, continuation: CheckedContinuation<Void, Error>)] = []
+    private var sleeperWaiters: [(Duration, CheckedContinuation<Void, Never>)] = []
+
+    var now: Duration { lock.withLock { instant } }
+
+    func sleep(until deadline: Duration) async throws {
+        let id = UUID()
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                let ready = lock.withLock { () -> [(Duration, CheckedContinuation<Void, Never>)] in
+                    if Task.isCancelled {
+                        continuation.resume(throwing: CancellationError())
+                        return []
+                    }
+                    guard instant < deadline else {
+                        continuation.resume()
+                        return []
+                    }
+                    sleepers.append((id, deadline, continuation))
+                    let ready = sleeperWaiters.filter { $0.0 == deadline }
+                    sleeperWaiters.removeAll { $0.0 == deadline }
+                    return ready
+                }
+                ready.forEach { $0.1.resume() }
+            }
+        } onCancel: {
+            cancelSleep(id: id)
+        }
+    }
+
+    func waitForSleep(at deadline: Duration) async {
+        if lock.withLock({ sleepers.contains { $0.deadline == deadline } }) { return }
+        await withCheckedContinuation { continuation in
+            let ready = lock.withLock {
+                if sleepers.contains(where: { $0.deadline == deadline }) { return true }
+                sleeperWaiters.append((deadline, continuation))
+                return false
+            }
+            if ready { continuation.resume() }
+        }
+    }
+
+    func advance(to newInstant: Duration) async {
+        let due = lock.withLock {
+            instant = newInstant
+            let due = sleepers.filter { $0.deadline <= newInstant }
+            sleepers.removeAll { $0.deadline <= newInstant }
+            return due
+        }
+        due.forEach { $0.continuation.resume() }
+    }
+
+    private func cancelSleep(id: UUID) {
+        let continuation: CheckedContinuation<Void, Error>? = lock.withLock {
+            guard let index = sleepers.firstIndex(where: { $0.id == id }) else { return nil }
+            return sleepers.remove(at: index).continuation
+        }
+        continuation?.resume(throwing: CancellationError())
+    }
+}

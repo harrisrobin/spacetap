@@ -24,7 +24,10 @@ private final class CompanionDelegate: NSObject, NSApplicationDelegate, NSMenuDe
     private var healthItem: NSMenuItem?
     private var pairing: MacPairingService?
     private var invitationWindow: (alert: NSAlert, encoded: String)?
-    private let health = SpacemanHealthPresentation(source: InstalledSpacemanHealthSource())
+    private let health = SpacemanHealthPresentation(
+        source: InstalledSpacemanHealthSource(),
+        mapReader: InstalledSpacemanMapReader()
+    )
     private lazy var workspaceMap = WorkspaceMapWindowController(
         source: InstalledSpacemanSnapshotSource(),
         health: health
@@ -32,8 +35,8 @@ private final class CompanionDelegate: NSObject, NSApplicationDelegate, NSMenuDe
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         do {
-            pairing = try MacPairingService { [health] requestID, observerID in
-                await health.remoteHealthRequested(requestID: requestID, observerID: observerID)
+            pairing = try MacPairingService { [health] requestID, observerID, heldMap in
+                await health.remoteHealthRequested(requestID: requestID, observerID: observerID, heldMap: heldMap)
             } accessRevoked: { [health] observerID in
                 health.remoteAccessRevoked(observerID: observerID)
             }

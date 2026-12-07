@@ -4,7 +4,7 @@ import Darwin
 import SystemConfiguration
 
 actor MacPairingService {
-    typealias HealthProvider = @MainActor @Sendable (UInt64, String) async -> RemoteHealthReply
+    typealias HealthProvider = @MainActor @Sendable (UInt64, String, SnapshotVersion?) async -> RemoteHealthReply
     struct Started: Sendable {
         let invitation: PairingInvitation
         let pairedDevices: [PairingDevice]
@@ -92,18 +92,18 @@ actor MacPairingService {
                 return await authority.authenticate(deviceID: deviceID, credential: credential)
                     ? .authenticated(macID: identity.macID, macName: macName)
                     : .rejected(.credentialRejected)
-            case let .health(deviceID, credential, requestID):
+            case let .health(deviceID, credential, requestID, heldMap):
                 guard deviceID.utf8.count <= 128, credential.value.utf8.count <= 128 else {
                     return .rejected(.invalidRequest)
                 }
                 guard await authority.authenticate(deviceID: deviceID, credential: credential) else {
                     return .rejected(.credentialRejected)
                 }
-                let reply = await healthProvider(requestID, deviceID)
+                let reply = await healthProvider(requestID, deviceID, heldMap)
                 guard await authority.authenticate(deviceID: deviceID, credential: credential) else {
                     return .rejected(.credentialRejected)
                 }
-                return .health(macID: identity.macID, macName: macName, reply: reply)
+                return Self.bounded(.health(macID: identity.macID, macName: macName, reply: reply))
             }
         }
         let startedPort = try await listener.start()
@@ -141,6 +141,15 @@ actor MacPairingService {
         // Prefer the Wi-Fi LAN when a dock, VPN or virtual bridge is also active.
         return preferred.first(where: { $0.wifi && hosts[$0.name] != nil }).flatMap { hosts[$0.name] }
             ?? preferred.compactMap { hosts[$0.name] }.first
+    }
+
+    /// A map too large for one reply is left out, so health still answers. The
+    /// iPad then keeps naming its older version and never reads **Ready** on it.
+    static func bounded(_ response: PairingWireResponse) -> PairingWireResponse {
+        guard case let .health(macID, macName, reply) = response, reply.mapUpdate != nil,
+              let size = try? JSONEncoder().encode(response).count,
+              size > PairingWireLimits.reply else { return response }
+        return .health(macID: macID, macName: macName, reply: reply.withoutMapUpdate())
     }
 
     private static func valid(device: PairingDevice, secret: String) -> Bool {

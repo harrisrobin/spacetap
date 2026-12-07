@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import SpaceTapCore
 import Testing
 @testable import SpaceTapCompanion
 
@@ -15,9 +16,7 @@ func healthChangesPreserveRenderedMap() async throws {
                     tileDetailsAvailable: true,
                     tiles: [.init(
                         slotID: 7,
-                        windowID: 42,
-                        appName: "Notes",
-                        bundleIdentifier: "com.apple.Notes",
+                        app: .init(name: "Notes", bundleIdentifier: "com.apple.Notes"),
                         frame: .init(x: 0, y: 0, width: 1, height: 1),
                         isFocused: true
                     )],

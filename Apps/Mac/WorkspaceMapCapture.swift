@@ -1,5 +1,6 @@
 import CoreFoundation
 import Foundation
+import SpaceTapCore
 
 public nonisolated struct SpacemanApplication: Sendable {
     public let pid: Int
@@ -40,45 +41,21 @@ public nonisolated struct SpacemanCaptureInput: Sendable {
     }
 }
 
+/// A **captured map**: a workspace map read once, with the time it was read.
 public nonisolated struct WorkspaceMapSnapshot: Equatable, Sendable {
     public let capturedAt: Date
-    public let displays: [WorkspaceMapDisplay]
-}
+    public let map: WorkspaceMap
 
-public nonisolated struct WorkspaceMapDisplay: Equatable, Sendable {
-    public let name: String
-    public let workspaces: [WorkspaceMapWorkspace]
-}
-
-public nonisolated struct WorkspaceMapWorkspace: Equatable, Sendable {
-    public let label: String
-    public let tileDetailsAvailable: Bool
-    public let tiles: [WorkspaceMapTile]
-    public let isOnScreen: Bool
-    public let isFullscreenLayout: Bool
-}
-
-public nonisolated struct WorkspaceMapTile: Equatable, Sendable {
-    public let slotID: UInt64?
-    public let windowID: UInt32?
-    public let appName: String
-    public let bundleIdentifier: String?
-    public let frame: WorkspaceMapFrame
-    public let isFocused: Bool
-}
-
-public nonisolated struct WorkspaceMapFrame: Equatable, Sendable {
-    public let x: Double
-    public let y: Double
-    public let width: Double
-    public let height: Double
-
-    public init(x: Double, y: Double, width: Double, height: Double) {
-        self.x = x
-        self.y = y
-        self.width = width
-        self.height = height
+    public init(capturedAt: Date, map: WorkspaceMap) {
+        self.capturedAt = capturedAt
+        self.map = map
     }
+
+    public init(capturedAt: Date, displays: [WorkspaceMapDisplay]) {
+        self.init(capturedAt: capturedAt, map: WorkspaceMap(displays: displays))
+    }
+
+    public var displays: [WorkspaceMapDisplay] { map.displays }
 }
 
 public nonisolated enum WorkspaceMapCaptureError: Error, Equatable {
@@ -194,9 +171,7 @@ public nonisolated struct WorkspaceMapCapture: Sendable {
                     : splitFrame
                 return WorkspaceMapTile(
                     slotID: slot.slotID,
-                    windowID: descriptor == nil ? nil : slot.windowID,
-                    appName: descriptor?.name ?? "Window unavailable",
-                    bundleIdentifier: descriptor?.bundleIdentifier,
+                    app: descriptor?.mapApp,
                     frame: frame,
                     isFocused: false
                 )
@@ -216,11 +191,11 @@ public nonisolated struct WorkspaceMapCapture: Sendable {
             guard let previous = binding["previous"] as? [String: Any],
                   PhysicalWindowIdentity(previous) != nil
             else { throw WorkspaceMapCaptureError.invalidInput("invalid unresolved slot") }
-            return SavedTile(slotID: slot, incarnation: nil, windowID: nil)
+            return SavedTile(slotID: slot, incarnation: nil)
         }
         guard state == "bound", let window = PhysicalWindowIdentity(binding)
         else { throw WorkspaceMapCaptureError.invalidInput("invalid bound slot") }
-        return SavedTile(slotID: slot, incarnation: window.app, windowID: window.windowID)
+        return SavedTile(slotID: slot, incarnation: window.app)
     }
 
     private func savedSlotIDs(
@@ -371,7 +346,6 @@ nonisolated struct AppIncarnation: Equatable, Hashable {
 private nonisolated struct SavedTile {
     let slotID: UInt64
     let incarnation: AppIncarnation?
-    let windowID: UInt32?
 }
 
 nonisolated func uint(_ raw: Any?) -> UInt64? {
@@ -395,6 +369,10 @@ nonisolated private extension Decimal {
         NSDecimalRound(&result, &value, 0, .plain)
         return result
     }
+}
+
+nonisolated extension SpacemanApplication {
+    var mapApp: WorkspaceMapApp { WorkspaceMapApp(name: name, bundleIdentifier: bundleIdentifier) }
 }
 
 nonisolated extension [SpacemanApplication] {

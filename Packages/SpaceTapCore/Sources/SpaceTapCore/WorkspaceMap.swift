@@ -1,0 +1,132 @@
+import Foundation
+
+/// The arrangement of workspaces by display, shared by the Mac companion and
+/// the paired iPad. It names apps but never carries window titles or process
+/// identifiers, so it can leave the Mac.
+public struct WorkspaceMap: Codable, Equatable, Sendable {
+    public let displays: [WorkspaceMapDisplay]
+
+    public init(displays: [WorkspaceMapDisplay]) {
+        self.displays = displays
+    }
+}
+
+public struct WorkspaceMapDisplay: Codable, Equatable, Sendable {
+    public let name: String
+    public let workspaces: [WorkspaceMapWorkspace]
+
+    public init(name: String, workspaces: [WorkspaceMapWorkspace]) {
+        self.name = name
+        self.workspaces = workspaces
+    }
+}
+
+public struct WorkspaceMapWorkspace: Codable, Equatable, Sendable {
+    public let label: String
+    /// False when the layout of a hidden workspace could not be read. Its
+    /// tiles are then unknown rather than absent.
+    public let tileDetailsAvailable: Bool
+    public let tiles: [WorkspaceMapTile]
+    public let isOnScreen: Bool
+    public let isFullscreenLayout: Bool
+
+    public init(
+        label: String,
+        tileDetailsAvailable: Bool,
+        tiles: [WorkspaceMapTile],
+        isOnScreen: Bool,
+        isFullscreenLayout: Bool
+    ) {
+        self.label = label
+        self.tileDetailsAvailable = tileDetailsAvailable
+        self.tiles = tiles
+        self.isOnScreen = isOnScreen
+        self.isFullscreenLayout = isFullscreenLayout
+    }
+}
+
+public struct WorkspaceMapTile: Codable, Equatable, Sendable {
+    public static let windowUnavailableName = "Window unavailable"
+
+    public let slotID: UInt64?
+    /// Nil when Spaceman cannot identify the tile's current window. The tile
+    /// keeps its position as **Window unavailable**.
+    public let app: WorkspaceMapApp?
+    /// Normalized to its display, 0...1 on both axes.
+    public let frame: WorkspaceMapFrame
+    /// True only when the Mac matched its focused window to this tile.
+    public let isFocused: Bool
+
+    public init(slotID: UInt64?, app: WorkspaceMapApp?, frame: WorkspaceMapFrame, isFocused: Bool) {
+        self.slotID = slotID
+        self.app = app
+        self.frame = frame
+        self.isFocused = isFocused
+    }
+
+    public var appName: String { app?.name ?? Self.windowUnavailableName }
+}
+
+public struct WorkspaceMapApp: Codable, Equatable, Sendable {
+    public let name: String
+    public let bundleIdentifier: String?
+
+    public init(name: String, bundleIdentifier: String?) {
+        self.name = name
+        self.bundleIdentifier = bundleIdentifier
+    }
+}
+
+public struct WorkspaceMapFrame: Codable, Equatable, Sendable {
+    public let x: Double
+    public let y: Double
+    public let width: Double
+    public let height: Double
+
+    public init(x: Double, y: Double, width: Double, height: Double) {
+        self.x = x
+        self.y = y
+        self.width = width
+        self.height = height
+    }
+}
+
+/// A **live map** the Mac sends with its version. Revisions are comparable only
+/// within the companion session that the version names.
+public struct LiveMapUpdate: Codable, Equatable, Sendable {
+    public let version: SnapshotVersion
+    public let map: WorkspaceMap
+
+    public init(version: SnapshotVersion, map: WorkspaceMap) {
+        self.version = version
+        self.map = map
+    }
+}
+
+public extension WorkspaceMapWorkspace {
+    /// Tiles top to bottom, then left to right. Tiles whose top edges sit
+    /// within a hair of each other share a row, so window gaps cannot reorder them.
+    var tilesInReadingOrder: [WorkspaceMapTile] {
+        let tolerance = 0.02
+        let byTop = tiles.enumerated().sorted { left, right in
+            left.element.frame.y == right.element.frame.y
+                ? left.offset < right.offset
+                : left.element.frame.y < right.element.frame.y
+        }
+        var rows: [[(offset: Int, element: WorkspaceMapTile)]] = []
+        for tile in byTop {
+            if let rowTop = rows.last?.first?.element.frame.y, tile.element.frame.y - rowTop <= tolerance {
+                rows[rows.count - 1].append(tile)
+            } else {
+                rows.append([tile])
+            }
+        }
+        return rows.flatMap { row in
+            row.sorted { left, right in
+                left.element.frame.x == right.element.frame.x
+                    ? left.offset < right.offset
+                    : left.element.frame.x < right.element.frame.x
+            }.map(\.element)
+        }
+    }
+}
