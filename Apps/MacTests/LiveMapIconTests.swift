@@ -77,3 +77,68 @@ func iconRequestsDoNotRenewDemand() async {
     await reader.waitForRead(count: 2)
     #expect(await reader.sharedLiveStates == [false, false])
 }
+
+/// A minimal app bundle in a temporary folder, with an optional declared icon.
+private func makeBundle(declaringIcon: Bool) throws -> URL {
+    let bundle = FileManager.default.temporaryDirectory.appending(path: "icon-key-\(UUID().uuidString)/Test.app")
+    let resources = bundle.appending(path: "Contents/Resources")
+    try FileManager.default.createDirectory(at: resources, withIntermediateDirectories: true)
+    var info: [String: Any] = ["CFBundleIdentifier": "org.spacetap.tests.icon"]
+    if declaringIcon {
+        info["CFBundleIconFile"] = "AppIcon"
+        try Data("icns".utf8).write(to: resources.appending(path: "AppIcon.icns"))
+    }
+    try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0)
+        .write(to: bundle.appending(path: "Contents/Info.plist"))
+    try stamp(bundle.appending(path: "Contents/Info.plist"), seconds: 1_000)
+    if declaringIcon { try stamp(resources.appending(path: "AppIcon.icns"), seconds: 1_000) }
+    return bundle
+}
+
+private func stamp(_ file: URL, seconds: TimeInterval) throws {
+    try FileManager.default.setAttributes(
+        [.modificationDate: Date(timeIntervalSince1970: seconds)], ofItemAtPath: file.path
+    )
+}
+
+@Test("an app that declares no icon of its own gets no icon key, so the iPad shows its initial")
+func noDeclaredIconMeansNoKey() throws {
+    let bundle = try makeBundle(declaringIcon: false)
+    defer { try? FileManager.default.removeItem(at: bundle.deletingLastPathComponent()) }
+    #expect(AppIconKey.key(forBundleAt: bundle) == nil)
+}
+
+@Test("the icon key changes when the app's own icon file changes")
+func iconKeyFollowsDeclaredIcon() throws {
+    let bundle = try makeBundle(declaringIcon: true)
+    defer { try? FileManager.default.removeItem(at: bundle.deletingLastPathComponent()) }
+    let original = try #require(AppIconKey.key(forBundleAt: bundle))
+    #expect(AppIconKey.key(forBundleAt: bundle) == original)
+
+    try stamp(bundle.appending(path: "Contents/Resources/AppIcon.icns"), seconds: 2_000)
+    let updated = try #require(AppIconKey.key(forBundleAt: bundle))
+    #expect(updated != original)
+}
+
+@Test("setting and changing a custom icon on the app bundle changes its icon key")
+func iconKeyFollowsCustomIcon() throws {
+    let bundle = try makeBundle(declaringIcon: true)
+    defer { try? FileManager.default.removeItem(at: bundle.deletingLastPathComponent()) }
+    let original = try #require(AppIconKey.key(forBundleAt: bundle))
+
+    let custom = bundle.appending(path: "Icon\r")
+    try Data().write(to: custom)
+    try stamp(custom, seconds: 3_000)
+    let customized = try #require(AppIconKey.key(forBundleAt: bundle))
+    #expect(customized != original)
+
+    try stamp(custom, seconds: 4_000)
+    #expect(AppIconKey.key(forBundleAt: bundle) != customized)
+
+    // A custom icon gives even an app with no icon of its own a key.
+    let plain = try makeBundle(declaringIcon: false)
+    defer { try? FileManager.default.removeItem(at: plain.deletingLastPathComponent()) }
+    try Data().write(to: plain.appending(path: "Icon\r"))
+    #expect(AppIconKey.key(forBundleAt: plain) != nil)
+}
+

@@ -400,3 +400,86 @@ func sameLabelOnTwoDisplays() throws {
     #expect(studioOne.tileViews == studioTiles)
     #expect(view.cell(forWorkspace: "1", onDisplay: "display-b")?.tileViews.map(\.tile.isFocused) == [true])
 }
+
+@MainActor
+@Test("a focus change moves the outline without replacing any tile view")
+func focusChangeKeepsTileViews() throws {
+    let (window, view) = try hostedMapView(width: 600)
+    defer { window.isHidden = true }
+    func map(focus: Int) -> WorkspaceMap {
+        WorkspaceMap(displays: [.init(name: "Studio", workspaces: [
+            .init(label: "1", tileDetailsAvailable: true, tiles: [
+                tile("Notes", slot: 1, x: 0, y: 0, width: 0.5, height: 1, focused: focus == 0),
+                tile("Mail", slot: 2, x: 0.5, y: 0, width: 0.5, height: 1, focused: focus == 1),
+            ], isOnScreen: true, isFullscreenLayout: false),
+        ])])
+    }
+
+    view.show(LiveMapRows(map: map(focus: 0)))
+    view.layoutIfNeeded()
+    let row = try #require(view.cell(forWorkspace: "1"))
+    let before = row.tileViews
+    #expect(before.map(\.tile.isFocused) == [true, false])
+
+    view.show(LiveMapRows(map: map(focus: 1)))
+    view.layoutIfNeeded()
+    let after = try #require(view.cell(forWorkspace: "1")).tileViews
+    #expect(after.count == 2)
+    #expect(zip(before, after).allSatisfy { $0 === $1 })
+    #expect(after.map(\.tile.isFocused) == [false, true])
+    #expect(after.map(\.accessibilityLabel) == [
+        "Workspace 1, Notes, 1 of 2, left",
+        "Workspace 1, Mail, 2 of 2, right, focused",
+    ])
+}
+
+@MainActor
+@Test("when the map dims or recovers, every row says so to VoiceOver, including rows prepared off screen")
+func dimmingReachesEveryRow() async throws {
+    let scene = try #require(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+    let window = UIWindow(windowScene: scene)
+    window.frame = CGRect(x: 0, y: 0, width: 320, height: 300)
+    let host = UIViewController()
+    let view = LiveMapView(frame: host.view.bounds)
+    view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+    host.view.addSubview(view)
+    window.rootViewController = host
+    window.isHidden = false
+    defer { window.isHidden = true }
+    let tall = WorkspaceMap(displays: [.init(name: "Studio", workspaces: (1...10).map { number in
+        .init(label: "\(number)", tileDetailsAvailable: true,
+              tiles: [tile("App", slot: UInt64(number), x: 0, y: 0, width: 1, height: 1)],
+              isOnScreen: number == 1, isFullscreenLayout: false)
+    })])
+    view.show(LiveMapRows(map: tall))
+    window.layoutIfNeeded()
+    // Scroll in steps and let the collection view prepare rows ahead of the
+    // visible ones, as it does while someone scrolls.
+    for offset in stride(from: 0.0, through: 150, by: 30) {
+        view.collectionView.contentOffset.y = offset
+        window.layoutIfNeeded()
+        try await Task.sleep(for: .milliseconds(30))
+    }
+
+    func prepared() -> [LiveMapRowCell] {
+        view.collectionView.subviews.compactMap { $0 as? LiveMapRowCell }.filter { !$0.isHidden }
+    }
+    func spoken() -> [String?] { prepared().map(\.headingAccessibilityValue) }
+    view.isDimmed = true
+    window.layoutIfNeeded()
+    #expect(!spoken().isEmpty)
+    #expect(spoken().allSatisfy { $0 == "Out of date" })
+
+    // Rows that come into view, prepared before or after the change, read the same.
+    let bottom = view.collectionView.contentSize.height - view.collectionView.bounds.height
+    for offset in stride(from: 150.0, through: bottom, by: 40) {
+        view.collectionView.contentOffset.y = offset
+        window.layoutIfNeeded()
+        #expect(view.collectionView.visibleCells.compactMap { ($0 as? LiveMapRowCell)?.headingAccessibilityValue }
+            .allSatisfy { $0 == "Out of date" })
+    }
+
+    view.isDimmed = false
+    window.layoutIfNeeded()
+    #expect(spoken().allSatisfy { $0 == nil })
+}

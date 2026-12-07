@@ -18,7 +18,10 @@ final class LiveMapView: UIView {
         didSet {
             guard isDimmed != oldValue else { return }
             collectionView.alpha = isDimmed ? 0.35 : 1
-            for case let cell as LiveMapRowCell in collectionView.visibleCells { cell.isDimmed = isDimmed }
+            // Every row, including rows prepared off screen, reads the new state.
+            var snapshot = dataSource.snapshot()
+            snapshot.reconfigureItems(snapshot.itemIdentifiers)
+            dataSource.apply(snapshot, animatingDifferences: false)
         }
     }
 
@@ -170,19 +173,27 @@ final class LiveMapRowCell: UICollectionViewListCell {
     }
 
     var headingText: String? { heading.text }
+    var headingAccessibilityValue: String? { heading.accessibilityValue }
     var detailText: String? { detail.isHidden ? nil : detail.text }
     /// Whether the tiles are wider than the row and scroll sideways.
     var tilesScroll: Bool { strip.contentSize.width > strip.bounds.width + 0.5 }
     var tileViews: [LiveMapTileView] { tiles.arrangedSubviews.compactMap { $0 as? LiveMapTileView } }
 
+    /// Updates the row in place. Tile views are kept and updated, so a focus
+    /// change moves the outline without replacing any tile.
     func configure(_ row: LiveMapRows.Row, icon: (String) -> UIImage? = { _ in nil }) {
         heading.text = row.heading
-        tiles.arrangedSubviews.forEach { $0.removeFromSuperview() }
-        for tile in row.tiles {
-            let view = LiveMapTileView(tile, icon: tile.iconKey.flatMap(icon))
-            view.accessibilityValue = isDimmed ? "Out of date" : nil
-            tiles.addArrangedSubview(view)
+        let existing = tileViews
+        for (index, tile) in row.tiles.enumerated() {
+            let image = tile.iconKey.flatMap(icon)
+            if index < existing.count {
+                existing[index].update(tile, icon: image)
+            } else {
+                tiles.addArrangedSubview(LiveMapTileView(tile, icon: image))
+            }
         }
+        for extra in existing.dropFirst(row.tiles.count) { extra.removeFromSuperview() }
+        tileViews.forEach { $0.accessibilityValue = isDimmed ? "Out of date" : nil }
         strip.isHidden = row.tiles.isEmpty
         detail.text = row.detail
         detail.isHidden = row.detail == nil
@@ -190,14 +201,14 @@ final class LiveMapRowCell: UICollectionViewListCell {
 }
 
 final class LiveMapTileView: UIView {
-    let tile: LiveMapRows.Tile
+    private(set) var tile: LiveMapRows.Tile
     private let initial = UILabel()
     private let iconView = UIImageView()
     private let placeholderBorder = CAShapeLayer()
     private var side: NSLayoutConstraint!
 
     /// Whether the tile shows the app's icon rather than its initial.
-    var showsIcon: Bool { iconView.image != nil }
+    var showsIcon: Bool { !iconView.isHidden && iconView.image != nil }
 
     init(_ tile: LiveMapRows.Tile, icon: UIImage? = nil) {
         self.tile = tile
@@ -206,37 +217,18 @@ final class LiveMapTileView: UIView {
         layer.cornerRadius = 8
         layer.cornerCurve = .continuous
 
-        initial.text = tile.initial
         initial.font = .preferredFont(forTextStyle: .title3)
         initial.adjustsFontForContentSizeCategory = true
         initial.textAlignment = .center
         initial.translatesAutoresizingMaskIntoConstraints = false
         addSubview(initial)
-
-        if tile.initial != nil, let icon {
-            iconView.image = icon
-            iconView.contentMode = .scaleAspectFit
-            iconView.translatesAutoresizingMaskIntoConstraints = false
-            initial.isHidden = true
-            addSubview(iconView)
-            NSLayoutConstraint.activate([
-                iconView.leadingAnchor.constraint(equalTo: leadingAnchor),
-                iconView.trailingAnchor.constraint(equalTo: trailingAnchor),
-                iconView.topAnchor.constraint(equalTo: topAnchor),
-                iconView.bottomAnchor.constraint(equalTo: bottomAnchor),
-            ])
-        } else if tile.initial == nil {
-            // A window Spaceman cannot identify keeps its place as a neutral outline.
-            placeholderBorder.fillColor = nil
-            placeholderBorder.lineWidth = 1.5
-            placeholderBorder.lineDashPattern = [4, 3]
-            layer.addSublayer(placeholderBorder)
-        } else {
-            backgroundColor = .secondarySystemFill
-        }
-        if tile.isFocused {
-            layer.borderWidth = 3
-        }
+        iconView.contentMode = .scaleAspectFit
+        iconView.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(iconView)
+        placeholderBorder.fillColor = nil
+        placeholderBorder.lineWidth = 1.5
+        placeholderBorder.lineDashPattern = [4, 3]
+        layer.addSublayer(placeholderBorder)
 
         side = widthAnchor.constraint(equalToConstant: Self.side(for: traitCollection))
         NSLayoutConstraint.activate([
@@ -244,12 +236,15 @@ final class LiveMapTileView: UIView {
             heightAnchor.constraint(equalTo: widthAnchor),
             initial.centerXAnchor.constraint(equalTo: centerXAnchor),
             initial.centerYAnchor.constraint(equalTo: centerYAnchor),
+            iconView.leadingAnchor.constraint(equalTo: leadingAnchor),
+            iconView.trailingAnchor.constraint(equalTo: trailingAnchor),
+            iconView.topAnchor.constraint(equalTo: topAnchor),
+            iconView.bottomAnchor.constraint(equalTo: bottomAnchor),
         ])
 
         isAccessibilityElement = true
-        accessibilityLabel = tile.accessibilityLabel
         accessibilityTraits = .image
-        updateColors()
+        update(tile, icon: icon)
         registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (view: LiveMapTileView, _) in
             view.side.constant = Self.side(for: view.traitCollection)
         }
@@ -260,6 +255,22 @@ final class LiveMapTileView: UIView {
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { nil }
+
+    /// Shows another tile, or the same one with new focus or a new icon, in this view.
+    func update(_ tile: LiveMapRows.Tile, icon: UIImage?) {
+        self.tile = tile
+        initial.text = tile.initial
+        let showIcon = tile.initial != nil && icon != nil
+        iconView.image = showIcon ? icon : nil
+        iconView.isHidden = !showIcon
+        initial.isHidden = showIcon
+        // A window Spaceman cannot identify keeps its place as a neutral outline.
+        placeholderBorder.isHidden = tile.initial != nil
+        backgroundColor = tile.initial != nil && !showIcon ? .secondarySystemFill : nil
+        layer.borderWidth = tile.isFocused ? 3 : 0
+        accessibilityLabel = tile.accessibilityLabel
+        updateColors()
+    }
 
     override func layoutSubviews() {
         super.layoutSubviews()

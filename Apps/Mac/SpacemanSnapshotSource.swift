@@ -74,8 +74,7 @@ nonisolated struct InstalledSpacemanMapReader: LiveMapReading {
         // Keys read each bundle's Info.plist date, so work them out off the main thread.
         var iconSources: [String: URL] = [:]
         let applications = running.map { application, bundle -> SpacemanApplication in
-            guard let bundle else { return application }
-            let key = AppIconKey.key(forBundleAt: bundle)
+            guard let bundle, let key = AppIconKey.key(forBundleAt: bundle) else { return application }
             iconSources[key] = bundle
             return SpacemanApplication(
                 pid: application.pid,
