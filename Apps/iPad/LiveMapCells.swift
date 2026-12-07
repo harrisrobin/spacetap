@@ -265,7 +265,7 @@ final class WorkspaceCardCell: UICollectionViewCell {
     override func layoutSubviews() {
         super.layoutSubviews()
         guard let layout = cardLayout, let card else { return }
-        headerControl.frame = layout.headerFrame
+        headerControl.place(in: layout.headerFrame)
         diagram.frame = layout.diagramFrame
         windowListButton.frame = diagram.bounds
         for tile in card.tiles {
@@ -343,7 +343,7 @@ final class EmptyLineCell: UICollectionViewCell {
         let frames = Self.frames(word: LiveMapCards.empty, labels: labels.map(\.label), width: bounds.width, traits: traitCollection).frames
         guard let first = frames.first else { return }
         word.frame = first
-        for (label, frame) in zip(labels, frames.dropFirst()) { controlsByID[label.id]?.frame = frame }
+        for (label, frame) in zip(labels, frames.dropFirst()) { controlsByID[label.id]?.place(in: frame) }
     }
 
     /// Lays the word and each label's target out in rows of 44 points,

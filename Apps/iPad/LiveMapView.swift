@@ -166,7 +166,7 @@ final class LiveMapView: UIView {
         // A press never lands on something that moved.
         if let pressedControl, let pressedFrame {
             collectionView.layoutIfNeeded()
-            if pressedControl.window == nil || pressedControl.convert(pressedControl.bounds, to: collectionView) != pressedFrame {
+            if pressedControl.window == nil || placement(of: pressedControl) != pressedFrame {
                 cancelPress()
             }
         }
@@ -223,6 +223,14 @@ final class LiveMapView: UIView {
         for id in dataSource.snapshot().sectionIdentifiers {
             heading(forDisplay: id)?.configure(title: groupTitles[id] ?? "", dimmed: isDimmed)
         }
+    }
+
+    /// Where a control sits in the map, whatever its press transform: its
+    /// centre in the collection view and its untransformed size.
+    private func placement(of control: UIView) -> CGRect {
+        let centre = control.superview?.convert(control.center, to: collectionView) ?? control.center
+        return CGRect(x: centre.x - control.bounds.width / 2, y: centre.y - control.bounds.height / 2,
+                      width: control.bounds.width, height: control.bounds.height)
     }
 
     private func cancelPress() {
@@ -337,7 +345,7 @@ extension LiveMapView: LiveMapPressHandling {
         pressedTarget = target
         pressedControl = control
         pressedApp = (control as? LiveMapTileView)?.tile.appName
-        pressedFrame = control.convert(control.bounds, to: collectionView)
+        pressedFrame = placement(of: control)
     }
 
     func pressEnded(on target: TapTarget, inside: Bool) {

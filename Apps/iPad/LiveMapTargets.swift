@@ -67,6 +67,14 @@ class LiveMapTargetControl: UIControl {
         updateAccessibility()
     }
 
+    /// Puts the control in a rectangle of its superview. A press scales the
+    /// control, and `frame` is undefined under a transform, so this sets the
+    /// bounds and centre: a layout pass during a press never resizes it.
+    func place(in rect: CGRect) {
+        bounds.size = rect.size
+        center = CGPoint(x: rect.midX, y: rect.midY)
+    }
+
     /// Ends a press without sending anything.
     func cancelPress() {
         if isTracking { cancelTracking(with: nil) }
@@ -298,8 +306,7 @@ final class LiveMapTileView: LiveMapTargetControl {
     }
 
     func applyLayout(frame: CGRect, iconSide: CGFloat, showsName: Bool, cornerRadius: CGFloat) {
-        bounds.size = frame.size
-        center = CGPoint(x: frame.midX, y: frame.midY)
+        place(in: frame)
         self.iconSide = iconSide
         self.showsName = showsName
         layer.cornerRadius = cornerRadius
