@@ -124,7 +124,7 @@ extension SpacemanHealthPresentation {
             return .notReady
         }
         guard let tapCommands, let tapObserver, readyForTaps(at: now) else { return .notReady }
-        guard let plan = plan(for: tap) else { return .targetChanged }
+        guard let plan = plan(for: tap, at: now) else { return .targetChanged }
 
         // Spaceman's state just before the command: its last error, and what
         // "a different workspace" means for the previous workspace.
@@ -174,7 +174,7 @@ extension SpacemanHealthPresentation {
     }
 
     /// The command for a target that still stands, or nil when it changed.
-    private func plan(for tap: TapRequest) -> TapPlan? {
+    private func plan(for tap: TapRequest, at now: Duration) -> TapPlan? {
         guard let held = tap.heldMap, held.sessionID == sessionID, let current = currentMap?.map else { return nil }
         switch tap.target {
         case let .workspace(display, label):
@@ -185,6 +185,19 @@ extension SpacemanHealthPresentation {
             case let .window(window): .switchTargetWindow(workspace: label, window: window.windowID)
             }
             return TapPlan(command: command, confirmation: .onScreen(display: display, label: label))
+        case let .tile(display, label, slotID):
+            // The window the iPad was shown behind this tile must still be there.
+            let key = LiveMapTileKey(row: .init(display: display, label: label), slotID: slotID)
+            guard current.workspace(display: display, label: label)?.acceptsTaps == true,
+                  let remembered = rememberedWindows[held.revision],
+                  remembered.replacedAt.map({ now < $0 + .seconds(10) }) ?? true,
+                  let window = remembered.windows[key],
+                  currentEvidence.windows[key] == window
+            else { return nil }
+            return TapPlan(
+                command: .switchTargetWindow(workspace: label, window: window.windowID),
+                confirmation: .focused(display: display, label: label, window: window)
+            )
         }
     }
 
@@ -230,6 +243,8 @@ private struct TapPlan {
     enum Confirmation {
         /// The workspace is on screen on its display.
         case onScreen(display: String, label: String)
+        /// The same, and that window has focus.
+        case focused(display: String, label: String, window: PhysicalWindowIdentity)
     }
 
     let command: SpacemanTapCommand
@@ -239,6 +254,9 @@ private struct TapPlan {
         switch confirmation {
         case let .onScreen(display, label):
             read.map.workspace(display: display, label: label)?.isOnScreen == true
+        case let .focused(display, label, window):
+            read.map.workspace(display: display, label: label)?.isOnScreen == true
+                && read.evidence.focusedWindow == window
         }
     }
 }

@@ -17,6 +17,8 @@ final class LiveMapView: UIView {
     private(set) var taps = TapAvailability()
     /// The target under a finger, until the press ends or a map update cancels it.
     private(set) var pressedTarget: TapTarget?
+    /// The tile under the finger as it looked when the press began.
+    private var pressedTile: LiveMapRows.Tile?
 
     /// A dimmed map stays in view for context while its accuracy is in doubt.
     /// VoiceOver hears the same doubt on every row.
@@ -34,7 +36,7 @@ final class LiveMapView: UIView {
     override init(frame: CGRect) {
         var configuration = UICollectionLayoutListConfiguration(appearance: .insetGrouped)
         configuration.headerMode = .supplementary
-        collectionView = UICollectionView(
+        collectionView = TargetCollectionView(
             frame: .zero,
             collectionViewLayout: UICollectionViewCompositionalLayout.list(using: configuration)
         )
@@ -94,7 +96,7 @@ final class LiveMapView: UIView {
             previous[id].flatMap { $0 == row ? nil : id }
         }
         // A press survives an update elsewhere, but never lands on a replacement.
-        if let pressedTarget, !(rows?.offers(pressedTarget) ?? false) {
+        if let pressedTarget, !(rows?.offers(pressedTarget, as: pressedTile) ?? false) {
             cancelPress()
         }
         snapshot.reconfigureItems(changed)
@@ -144,6 +146,7 @@ final class LiveMapView: UIView {
 extension LiveMapView: LiveMapPressHandling {
     func pressBegan(on target: TapTarget) {
         pressedTarget = target
+        pressedTile = rows?.rows.lazy.flatMap(\.tiles).first { $0.target == target }
     }
 
     func pressEnded(on target: TapTarget, inside: Bool) {
@@ -154,6 +157,16 @@ extension LiveMapView: LiveMapPressHandling {
     }
 }
 
+/// Scrolls even when a finger lands on a target: a drag cancels the press,
+/// as UIKit does for plain views but not, by default, for controls.
+final class TargetScrollView: UIScrollView {
+    override func touchesShouldCancel(in view: UIView) -> Bool { true }
+}
+
+final class TargetCollectionView: UICollectionView {
+    override func touchesShouldCancel(in view: UIView) -> Bool { true }
+}
+
 @MainActor
 protocol LiveMapPressHandling: AnyObject {
     func pressBegan(on target: TapTarget)
@@ -161,9 +174,14 @@ protocol LiveMapPressHandling: AnyObject {
 }
 
 extension LiveMapRows {
-    /// Whether these rows still offer the target.
-    func offers(_ target: TapTarget) -> Bool {
-        rows.contains { $0.target == target }
+    /// Whether these rows still offer the target: the same row heading, or a
+    /// tile in the same place showing the same app.
+    func offers(_ target: TapTarget, as tile: Tile?) -> Bool {
+        if case .tile = target {
+            guard let tile else { return false }
+            return rows.lazy.flatMap(\.tiles).contains { $0.target == target && $0.appName == tile.appName }
+        }
+        return rows.contains { $0.target == target }
     }
 }
 
@@ -267,7 +285,7 @@ final class LiveMapRowCell: UICollectionViewListCell {
     let headingControl = LiveMapHeadingControl()
     private var heading: UILabel { headingControl.label }
     private let detail = UILabel()
-    private let strip = UIScrollView()
+    private let strip = TargetScrollView()
     private let tiles = UIStackView()
     private let stack = UIStackView()
 
@@ -325,10 +343,12 @@ final class LiveMapRowCell: UICollectionViewListCell {
     var headingText: String? { heading.text }
     var headingAccessibilityValue: String? { headingControl.accessibilityValue }
     /// The heading and every tile that can take a press.
-    var targetControls: [LiveMapTargetControl] { [headingControl] }
+    var targetControls: [LiveMapTargetControl] { [headingControl] + tileViews }
     var detailText: String? { detail.isHidden ? nil : detail.text }
     /// Whether the tiles are wider than the row and scroll sideways.
     var tilesScroll: Bool { strip.contentSize.width > strip.bounds.width + 0.5 }
+    /// The row's sideways strip of tiles.
+    var tileStrip: UIScrollView { strip }
     var tileViews: [LiveMapTileView] { tiles.arrangedSubviews.compactMap { $0 as? LiveMapTileView } }
 
     /// Updates the row in place. Tile views are kept and updated, so a focus
@@ -344,13 +364,24 @@ final class LiveMapRowCell: UICollectionViewListCell {
         let existing = tileViews
         for (index, tile) in row.tiles.enumerated() {
             let image = tile.iconKey.flatMap(icon)
+            let view: LiveMapTileView
             if index < existing.count {
-                existing[index].update(tile, icon: image)
+                view = existing[index]
+                // A different tile in this place never inherits a press.
+                if view.tile.target != tile.target || view.tile.appName != tile.appName, view.isTracking {
+                    view.cancelTracking(with: nil)
+                }
+                view.update(tile, icon: image)
             } else {
-                tiles.addArrangedSubview(LiveMapTileView(tile, icon: image))
+                view = LiveMapTileView(tile, icon: image)
+                tiles.addArrangedSubview(view)
             }
+            view.setTarget(tile.target, taps: taps, presses: presses)
         }
-        for extra in existing.dropFirst(row.tiles.count) { extra.removeFromSuperview() }
+        for extra in existing.dropFirst(row.tiles.count) {
+            if extra.isTracking { extra.cancelTracking(with: nil) }
+            extra.removeFromSuperview()
+        }
         tileViews.forEach { $0.accessibilityValue = isDimmed ? "Out of date" : nil }
         strip.isHidden = row.tiles.isEmpty
         detail.text = row.detail
@@ -358,7 +389,7 @@ final class LiveMapRowCell: UICollectionViewListCell {
     }
 }
 
-final class LiveMapTileView: UIView {
+final class LiveMapTileView: LiveMapTargetControl {
     private(set) var tile: LiveMapRows.Tile
     private let initial = UILabel()
     private let iconView = UIImageView()
@@ -372,8 +403,6 @@ final class LiveMapTileView: UIView {
         self.tile = tile
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
-        layer.cornerRadius = 8
-        layer.cornerCurve = .continuous
 
         initial.font = .preferredFont(forTextStyle: .title3)
         initial.adjustsFontForContentSizeCategory = true
@@ -400,8 +429,9 @@ final class LiveMapTileView: UIView {
             iconView.bottomAnchor.constraint(equalTo: bottomAnchor),
         ])
 
+        initial.isUserInteractionEnabled = false
+        iconView.isUserInteractionEnabled = false
         isAccessibilityElement = true
-        accessibilityTraits = .image
         update(tile, icon: icon)
         registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (view: LiveMapTileView, _) in
             view.side.constant = Self.side(for: view.traitCollection)
@@ -411,9 +441,6 @@ final class LiveMapTileView: UIView {
         }
     }
 
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { nil }
-
     /// Shows another tile, or the same one with new focus or a new icon, in this view.
     func update(_ tile: LiveMapRows.Tile, icon: UIImage?) {
         self.tile = tile
@@ -422,13 +449,28 @@ final class LiveMapTileView: UIView {
         iconView.image = showIcon ? icon : nil
         iconView.isHidden = !showIcon
         initial.isHidden = showIcon
+        self.showsIconImage = showIcon
         // A window Spaceman cannot identify keeps its place as a neutral outline.
         placeholderBorder.isHidden = tile.initial != nil
-        backgroundColor = tile.initial != nil && !showIcon ? .secondarySystemFill : nil
         layer.borderWidth = tile.isFocused ? 3 : 0
         accessibilityLabel = tile.accessibilityLabel
+        updateAppearance()
         updateColors()
     }
+
+    private var showsIconImage = false
+
+    override var restingBackground: UIColor? {
+        tile.initial != nil && !showsIconImage ? .secondarySystemFill : nil
+    }
+
+    override func updateAccessibility() {
+        var traits: UIAccessibilityTraits = tapTarget == nil ? [.image] : [.button]
+        if tapTarget != nil, !isEnabled { traits.insert(.notEnabled) }
+        accessibilityTraits = traits
+    }
+
+    override var isEnabled: Bool { didSet { updateAccessibility() } }
 
     override func layoutSubviews() {
         super.layoutSubviews()
@@ -445,11 +487,13 @@ final class LiveMapTileView: UIView {
     }
 
     private func updateColors() {
+        guard placeholderBorder.superlayer != nil else { return }
         placeholderBorder.strokeColor = UIColor.tertiaryLabel.resolvedColor(with: traitCollection).cgColor
         layer.borderColor = tintColor.resolvedColor(with: traitCollection).cgColor
     }
 
     private static func side(for traits: UITraitCollection) -> CGFloat {
-        UIFontMetrics(forTextStyle: .body).scaledValue(for: 40, compatibleWith: traits)
+        // Never under 44 points, so every tile is a comfortable target.
+        UIFontMetrics(forTextStyle: .body).scaledValue(for: 44, compatibleWith: traits)
     }
 }

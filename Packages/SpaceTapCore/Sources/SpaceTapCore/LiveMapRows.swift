@@ -35,6 +35,9 @@ public struct LiveMapRows: Equatable, Sendable {
         public let iconKey: String?
         public let isFocused: Bool
         public let accessibilityLabel: String
+        /// What a tap on the tile asks for; nil for a **Window unavailable**
+        /// tile, a tile with no slot, or a tile in a **view only** row.
+        public let target: TapTarget?
     }
 
     public static let onScreen = "On screen"
@@ -84,7 +87,7 @@ public struct LiveMapRows: Equatable, Sendable {
             title: "Workspace \(workspace.label)",
             markers: markers,
             tiles: ordered.enumerated().map { index, tile in
-                Self.tile(tile, at: index, of: ordered.count, in: workspace)
+                Self.tile(tile, at: index, of: ordered.count, in: workspace, displayID: displayID)
             },
             detail: ordered.isEmpty
                 ? (workspace.tileDetailsAvailable ? noTiledWindows : tileDetailsUnavailable)
@@ -97,7 +100,8 @@ public struct LiveMapRows: Equatable, Sendable {
         _ tile: WorkspaceMapTile,
         at index: Int,
         of count: Int,
-        in workspace: WorkspaceMapWorkspace
+        in workspace: WorkspaceMapWorkspace,
+        displayID: String
     ) -> Tile {
         var spoken = ["Workspace \(workspace.label)", tile.appName, "\(index + 1) of \(count)"]
         spoken.append(region(of: tile.frame))
@@ -107,7 +111,10 @@ public struct LiveMapRows: Equatable, Sendable {
             appName: tile.appName,
             iconKey: tile.app?.iconKey,
             isFocused: tile.isFocused,
-            accessibilityLabel: spoken.joined(separator: ", ")
+            accessibilityLabel: spoken.joined(separator: ", "),
+            target: workspace.acceptsTaps && tile.app != nil
+                ? tile.slotID.map { .tile(display: displayID, label: workspace.label, slotID: $0) }
+                : nil
         )
     }
 

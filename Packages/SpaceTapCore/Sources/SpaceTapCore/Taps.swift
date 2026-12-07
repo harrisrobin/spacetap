@@ -5,6 +5,9 @@ import Foundation
 public enum TapTarget: Codable, Hashable, Sendable {
     /// A workspace row's heading: switch to that workspace with its remembered focus.
     case workspace(display: String, label: String)
+    /// One tile: show its workspace and focus that exact window. The slot only
+    /// tells tiles apart; the Mac finds the window behind it.
+    case tile(display: String, label: String, slotID: UInt64)
 }
 
 /// How a tap ended, as the Mac saw it.
@@ -42,7 +45,7 @@ public struct TapRequest: Codable, Equatable, Sendable {
     /// Short enough identities that a tap always fits the request limit.
     public var isWellFormed: Bool {
         switch target {
-        case let .workspace(display, label):
+        case let .workspace(display, label), let .tile(display, label, _):
             !display.isEmpty && display.utf8.count <= 128 && !label.isEmpty && label.utf8.count <= 8
         }
     }

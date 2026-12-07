@@ -304,3 +304,135 @@ func unansweredTapIsUnconfirmedThenReconciled() async throws {
     try? await Task.sleep(for: .milliseconds(50))
     #expect(panel.status.last == "MacBook · Switch unconfirmed")
 }
+
+/// Workspace 1 on screen with Notes, Notes and Mail; hidden Workspace 2 with
+/// Safari and a window Spaceman cannot identify.
+private func tileMap(onScreen: String = "1", focusSlot: UInt64? = nil, secondApp: String = "Notes", crowded: Bool = false) -> WorkspaceMap {
+    func tile(_ slot: UInt64?, _ app: String?, x: Double, width: Double = 1.0 / 3.0) -> WorkspaceMapTile {
+        .init(slotID: slot, app: app.map { .init(name: $0, iconKey: nil) },
+              frame: .init(x: x, y: 0, width: width, height: 1), isFocused: slot != nil && slot == focusSlot)
+    }
+    let extra = crowded ? (0..<10).map { tile(UInt64(30 + $0), "App \($0)", x: 0.9 + Double($0) / 100, width: 0.01) } : []
+    return WorkspaceMap(displays: [.init(id: "display-main", name: "Studio", workspaces: [
+        .init(label: "1", tileDetailsAvailable: true, tiles: [
+            tile(11, "Notes", x: 0), tile(12, secondApp, x: 1.0 / 3.0), tile(13, "Mail", x: 2.0 / 3.0, width: crowded ? 0.2 : 1.0 / 3.0),
+        ] + extra, isOnScreen: onScreen == "1", isFullscreenLayout: false),
+        .init(label: "2", tileDetailsAvailable: true, tiles: [
+            tile(21, "Safari", x: 0, width: 0.5), tile(22, nil, x: 0.5, width: 0.5),
+        ], isOnScreen: onScreen == "2", isFullscreenLayout: false),
+    ])])
+}
+
+private func tileUpdate(_ revision: UInt64, _ map: WorkspaceMap) -> LiveMapUpdate {
+    .init(version: .init(sessionID: session, revision: revision), map: map)
+}
+
+@MainActor
+@Test("a tile press sends one tap naming that tile, and its focus outline shows from the reply", .timeLimit(.minutes(1)))
+func tileTapFromPanel() async throws {
+    let panel = try await TapPanel.ready(tileUpdate(1, tileMap()))
+    defer { panel.close() }
+    let tiles = try #require(panel.view.cell(forWorkspace: "2")).tileViews
+    #expect(tiles[0].isEnabled)
+    #expect(tiles[0].bounds.width >= 44 && tiles[0].bounds.height >= 44)
+    #expect(tiles[0].accessibilityTraits.contains(.button))
+
+    panel.press(tiles[0])
+    #expect(tiles[0].isPending)
+    await panel.sender.waitForRequests(2)
+    #expect(await panel.sender.tap(inRequest: 2)?.target == .tile(display: "display-main", label: "2", slotID: 21))
+
+    await panel.sender.succeedRequest(2, response: tapReply(
+        requestID: 2, outcome: .confirmed, tileUpdate(2, tileMap(onScreen: "2", focusSlot: 21))
+    ))
+    await panelCondition { panel.view.cell(forWorkspace: "2")?.tileViews.first?.tile.isFocused == true }
+    #expect(panel.view.cell(forWorkspace: "2")?.headingText == "Workspace 2 · On screen")
+}
+
+@MainActor
+@Test("a Window unavailable tile and a tile in a view-only row are never targets; their row headings behave as before", .timeLimit(.minutes(1)))
+func unavailableTilesAreNotTargets() async throws {
+    var map = tileMap()
+    map = WorkspaceMap(displays: map.displays + [.init(id: "display-side", name: "Side", workspaces: [
+        .init(label: "1", tileDetailsAvailable: true, tiles: [
+            .init(slotID: 51, app: nil, frame: .init(x: 0, y: 0, width: 1, height: 1), isFocused: false),
+        ], isOnScreen: true, isFullscreenLayout: false, acceptsTaps: false),
+    ])])
+    let panel = try await TapPanel.ready(tileUpdate(1, map))
+    defer { panel.close() }
+    let unavailable = try #require(panel.view.cell(forWorkspace: "2")).tileViews[1]
+    #expect(!unavailable.isEnabled)
+    #expect(unavailable.accessibilityTraits.contains(.image))
+    #expect(try panel.heading("2").isEnabled)
+    let viewOnly = try #require(panel.view.cell(forWorkspace: "1", onDisplay: "display-side")).tileViews[0]
+    #expect(!viewOnly.isEnabled)
+    panel.press(unavailable)
+    panel.press(viewOnly)
+    #expect(await panel.sender.taps.isEmpty)
+}
+
+@MainActor
+@Test("two windows of one app are two separate targets", .timeLimit(.minutes(1)))
+func sameAppTilesAreSeparateTargets() async throws {
+    let panel = try await TapPanel.ready(tileUpdate(1, tileMap()))
+    defer { panel.close() }
+    let tiles = try #require(panel.view.cell(forWorkspace: "1")).tileViews
+    #expect(tiles[0].tile.appName == tiles[1].tile.appName)
+    #expect(tiles[0].tapTarget != tiles[1].tapTarget)
+    #expect(tiles[0].accessibilityLabel != tiles[1].accessibilityLabel)
+}
+
+@MainActor
+@Test("an update that changes the tile under a finger cancels the press; an update elsewhere does not", .timeLimit(.minutes(1)))
+func pressAcrossMapUpdate() async throws {
+    let panel = try await TapPanel.ready(tileUpdate(1, tileMap()))
+    defer { panel.close() }
+
+    // Focus moves elsewhere in the map while a finger is on the second Notes tile.
+    let second = try #require(panel.view.cell(forWorkspace: "1")).tileViews[1]
+    second.sendActions(for: .touchDown)
+    await panel.clock.advance(to: .seconds(3))
+    await panel.sender.waitForRequests(2)
+    await panel.sender.succeedRequest(2, response: verifiedResponse(requestID: 2, tileUpdate(2, tileMap(focusSlot: 11))))
+    await panelCondition { panel.view.cell(forWorkspace: "1")?.tileViews.first?.tile.isFocused == true }
+    #expect(panel.view.cell(forWorkspace: "1")?.tileViews[1] === second)
+    second.sendActions(for: .touchUpInside)
+    await panel.sender.waitForRequests(3)
+    #expect(await panel.sender.tap(inRequest: 3)?.target == .tile(display: "display-main", label: "1", slotID: 12))
+    await panel.sender.succeedRequest(3, response: tapReply(requestID: 3, outcome: .confirmed, tileUpdate(3, tileMap(focusSlot: 12))))
+    await panelCondition { try! panel.heading("1").isEnabled }
+
+    // Now another app takes that place while the finger is down: the press is cancelled.
+    let replaced = try #require(panel.view.cell(forWorkspace: "1")).tileViews[1]
+    replaced.sendActions(for: .touchDown)
+    await panel.clock.advance(to: .seconds(6))
+    await panel.sender.waitForRequests(4)
+    await panel.sender.succeedRequest(4, response: verifiedResponse(requestID: 4, tileUpdate(4, tileMap(focusSlot: 12, secondApp: "Terminal"))))
+    await panelCondition { panel.view.cell(forWorkspace: "1")?.tileViews[1].tile.appName == "Terminal" }
+    replaced.sendActions(for: .touchUpInside)
+    try? await Task.sleep(for: .milliseconds(50))
+    #expect(await panel.sender.taps.count == 1)
+}
+
+@MainActor
+@Test("a crowded row still scrolls sideways, and after scrolling the tile under the finger is the one pressed", .timeLimit(.minutes(1)))
+func scrolledRowReachesTileUnderFinger() async throws {
+    let panel = try await TapPanel.ready(tileUpdate(1, tileMap(crowded: true)))
+    defer { panel.close() }
+    panel.window.frame.size.width = 320
+    panel.window.layoutIfNeeded()
+    let row = try #require(panel.view.cell(forWorkspace: "1"))
+    row.layoutIfNeeded()
+    #expect(row.tilesScroll)
+
+    let strip = row.tileStrip
+    strip.contentOffset.x = strip.contentSize.width - strip.bounds.width
+    strip.layoutIfNeeded()
+    let last = try #require(row.tileViews.last)
+    let centre = last.convert(CGPoint(x: last.bounds.midX, y: last.bounds.midY), to: strip)
+    let hit = strip.hitTest(centre, with: nil)
+    #expect(hit === last)
+    panel.press(try #require(hit as? LiveMapTileView))
+    await panel.sender.waitForRequests(2)
+    #expect(await panel.sender.tap(inRequest: 2)?.target == last.tapTarget)
+}
