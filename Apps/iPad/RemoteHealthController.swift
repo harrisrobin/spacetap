@@ -2,12 +2,6 @@ import Foundation
 import SpaceTapCore
 import UIKit
 
-/// Which map targets the panel may offer, and the one waiting for its answer.
-struct TapAvailability: Equatable {
-    var enabled = false
-    var pending: TapTarget?
-}
-
 @MainActor
 final class RemoteHealthController {
     private let pairing: SavedPairing
@@ -25,7 +19,7 @@ final class RemoteHealthController {
     private var resolvedEndpoint: PairingConnectionEndpoint
     private let nowProvider: @Sendable () -> Duration
     private let sleepUntil: @Sendable (Duration) async throws -> Void
-    private var explicitStatus: String?
+    private var explicitStatus: RemoteStatus?
     private var publishedMap: LiveMapPresentation = .hidden
     private let icons: AppIconCache?
     private var iconsAskedThisActivation: Set<String> = []
@@ -36,7 +30,8 @@ final class RemoteHealthController {
     private var publishedTaps = TapAvailability()
     /// How long the iPad waits for a tap's answer before calling it unconfirmed.
     private let tapWait: Duration
-    var statusDidChange: (String) -> Void
+    /// The status to show; its label is what VoiceOver reads.
+    var statusDidChange: (RemoteStatus) -> Void
     var tapsDidChange: (TapAvailability) -> Void = { _ in }
     /// Speaks an outcome label to VoiceOver when it appears.
     var announce: (String) -> Void = { UIAccessibility.post(notification: .announcement, argument: $0) }
@@ -48,7 +43,7 @@ final class RemoteHealthController {
     convenience init(
         pairing: SavedPairing,
         icons: AppIconCache?,
-        statusDidChange: @escaping (String) -> Void,
+        statusDidChange: @escaping (RemoteStatus) -> Void,
         credentialWasRejected: @escaping () -> Void,
         identityChanged: @escaping () -> Void
     ) {
@@ -75,7 +70,7 @@ final class RemoteHealthController {
         icons: AppIconCache? = nil,
         attemptTimeout: Duration = .seconds(2),
         tapWait: Duration = .seconds(4),
-        statusDidChange: @escaping (String) -> Void,
+        statusDidChange: @escaping (RemoteStatus) -> Void,
         credentialWasRejected: @escaping () -> Void,
         identityChanged: @escaping () -> Void
     ) {
@@ -164,7 +159,7 @@ final class RemoteHealthController {
                 self.receive(result.response, evidenceAnchor: result.sentAt, generation: generation)
             } catch PairingTransportError.localNetworkDenied {
                 guard self.generation == generation else { return }
-                let status = "Local Network access denied · Enable Space Tap in Settings"
+                let status = RemoteStatus(macName: nil, words: "Local Network access denied · Enable Space Tap in Settings", tone: .attention)
                 self.explicitStatus = status
                 self.statusDidChange(status)
             } catch PairingTransportError.invalidPeerIdentity {
@@ -292,7 +287,7 @@ final class RemoteHealthController {
 
     private func publishAndScheduleDeadline(generation: Int) {
         let instant = now
-        statusDidChange(explicitStatus ?? state.label(at: instant))
+        statusDidChange(explicitStatus ?? state.status(at: instant))
         let map = state.map(at: instant)
         if map != publishedMap {
             publishedMap = map

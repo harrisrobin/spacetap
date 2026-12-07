@@ -64,7 +64,7 @@ struct TapPanel {
         controller.mapDidChange = { presentation in
             switch presentation {
             case .hidden: view.show(nil)
-            case let .shown(map), let .dimmed(map): view.show(LiveMapRows(map: map))
+            case let .shown(map), let .dimmed(map): view.show(LiveMapCards(map: map))
             }
             view.layoutIfNeeded()
         }
@@ -88,8 +88,14 @@ struct TapPanel {
         )
     }
 
-    func heading(_ label: String, on display: String = "display-main") throws -> LiveMapHeadingControl {
-        try #require(view.cell(forWorkspace: label, onDisplay: display)).headingControl
+    /// The control that selects a workspace: its card's header, or its label on the empty line.
+    func heading(_ label: String, on display: String = "display-main") throws -> LiveMapTargetControl {
+        try #require(view.workspaceTarget(label, onDisplay: display))
+    }
+
+    /// Whether the workspace's card shows it on screen.
+    func isOnScreen(_ label: String, on display: String = "display-main") -> Bool {
+        view.card(forWorkspace: label, onDisplay: display)?.card?.isOnScreen == true
     }
 
     /// A finger down and up on a control, as UIKit reports it.
@@ -137,40 +143,43 @@ extension ControlledHealthSender {
 }
 
 @MainActor
-@Test("at Ready, a row heading highlights at once, sends one tap, and shows the new marker from the tap's own reply", .timeLimit(.minutes(1)))
+@Test("at Ready, an empty-line label highlights at once, sends one tap, and shows the new marker from the tap's own reply", .timeLimit(.minutes(1)))
 func rowTapFromPanel() async throws {
     let panel = try await TapPanel.ready()
     defer { panel.close() }
     let two = try panel.heading("2")
-    #expect(two.isEnabled)
-    #expect(two.bounds.height >= 44)
+    #expect(two.isAvailable)
+    #expect(two.bounds.height >= 44 && two.bounds.width >= 44)
     #expect(two.accessibilityTraits.contains(.button))
 
     panel.press(two)
     #expect(try panel.heading("2").isPending)
-    #expect(try !panel.heading("1").isEnabled)
-    #expect(try !panel.heading("2").isEnabled)
+    #expect(try !panel.heading("1").isAvailable)
+    #expect(try !panel.heading("2").isAvailable)
     await panel.sender.waitForRequests(2)
     let tap = try #require(await panel.sender.tap(inRequest: 2))
     #expect(tap.target == .workspace(display: "display-main", label: "2"))
     #expect(tap.heldMap == tapUpdate(1, onScreen: "1").version)
 
     await panel.sender.succeedRequest(2, response: tapReply(requestID: 2, outcome: .confirmed, tapUpdate(2, onScreen: "2")))
-    await panelCondition { panel.view.cell(forWorkspace: "2")?.headingText == "Workspace 2 · On screen" }
+    await panelCondition { panel.isOnScreen("2") }
     #expect(panel.status.last == "MacBook · Ready")
     #expect(try !panel.heading("2").isPending)
-    #expect(try panel.heading("1").isEnabled)
+    #expect(try panel.heading("1").isAvailable)
     #expect(await panel.sender.taps.count == 1)
 }
 
 @MainActor
-@Test("empty rows and rows whose tile details are unavailable take a tap the same way", .timeLimit(.minutes(1)))
+@Test("an empty-line label and a card whose tile details are unavailable take a tap the same way", .timeLimit(.minutes(1)))
 func emptyAndUnknownRowsTakeTaps() async throws {
     let panel = try await TapPanel.ready()
     defer { panel.close() }
-    #expect(panel.view.cell(forWorkspace: "3")?.detailText == "Tile details unavailable")
-    #expect(try panel.heading("2").isEnabled)
-    #expect(try panel.heading("3").isEnabled)
+    #expect(panel.view.card(forWorkspace: "3")?.spokenDetail == "Tile details unavailable")
+    // An empty workspace that is not on screen is a button on the empty line.
+    #expect(panel.view.card(forWorkspace: "2") == nil)
+    #expect(panel.view.emptyLabel(forWorkspace: "2")?.accessibilityTraits.contains(.button) == true)
+    #expect(try panel.heading("2").isAvailable)
+    #expect(try panel.heading("3").isAvailable)
     panel.press(try panel.heading("3"))
     await panel.sender.waitForRequests(2)
     #expect(await panel.sender.tap(inRequest: 2)?.target == .workspace(display: "display-main", label: "3"))
@@ -186,8 +195,8 @@ func targetsNeedReady() async throws {
     await panel.sender.waitForRequests(2)
     await panel.clock.advance(to: .seconds(6))
     await panel.status.waitFor("MacBook · Mac not responding")
-    #expect(try !panel.heading("1").isEnabled)
-    #expect(try !panel.heading("2").isEnabled)
+    #expect(try !panel.heading("1").isAvailable)
+    #expect(try !panel.heading("2").isAvailable)
     panel.press(try panel.heading("2"))
     #expect(await panel.sender.taps.isEmpty)
 
@@ -199,17 +208,17 @@ func targetsNeedReady() async throws {
         map: .verified(version: tapUpdate(1, onScreen: "1").version, remainingMilliseconds: 6_000)
     )))
     await panel.status.waitFor("MacBook · Spaceman paused")
-    #expect(try !panel.heading("2").isEnabled)
+    #expect(try !panel.heading("2").isAvailable)
 }
 
 @MainActor
-@Test("view-only rows show the marker, take no press and say so to VoiceOver", .timeLimit(.minutes(1)))
+@Test("view-only cards show the marker, take no press and say so to VoiceOver", .timeLimit(.minutes(1)))
 func viewOnlyRowsAreDisabled() async throws {
     let panel = try await TapPanel.ready(tapUpdate(1, onScreen: "1", withSide: true))
     defer { panel.close() }
     let side = try panel.heading("1", on: "display-side")
-    #expect(!side.isEnabled)
-    #expect(side.accessibilityLabel == "Workspace 1 · On screen · View only")
+    #expect(!side.isAvailable)
+    #expect(side.accessibilityLabel == "Workspace 1, On screen, View only")
     #expect(side.accessibilityTraits.contains(.notEnabled))
     #expect(!side.accessibilityTraits.contains(.button))
     panel.press(side)
@@ -234,7 +243,7 @@ func unansweredTapAsksForHealth() async throws {
     await panel.sender.waitForRequests(4)
     #expect(await panel.sender.tap(inRequest: 4) == nil)
     #expect(try !panel.heading("2").isPending)
-    #expect(try panel.heading("2").isEnabled)
+    #expect(try panel.heading("2").isAvailable)
     #expect(await panel.sender.taps.count == 1)
 }
 
@@ -266,8 +275,8 @@ func outcomeLabelsOnThePanel() async throws {
         await panel.sender.succeedRequest(2, response: tapReply(requestID: 2, outcome: outcome, tapUpdate(1, onScreen: "1"), sending: false))
         await panel.status.waitFor(label)
         #expect(panel.announcements.values == [label])
-        #expect(try panel.heading("2").isEnabled)
-        #expect(panel.view.cell(forWorkspace: "1")?.headingText == "Workspace 1 · On screen")
+        #expect(try panel.heading("2").isAvailable)
+        #expect(panel.isOnScreen("1"))
 
         await panel.clock.advance(to: .milliseconds(4_999))
         #expect(panel.status.last == label)
@@ -284,7 +293,7 @@ func confirmedTapIsQuiet() async throws {
     panel.press(try panel.heading("2"))
     await panel.sender.waitForRequests(2)
     await panel.sender.succeedRequest(2, response: tapReply(requestID: 2, outcome: .confirmed, tapUpdate(2, onScreen: "2")))
-    await panelCondition { panel.view.cell(forWorkspace: "2")?.headingText == "Workspace 2 · On screen" }
+    await panelCondition { panel.isOnScreen("2") }
     #expect(panel.status.values.allSatisfy { !$0.contains("Switch") && !$0.contains("Target") })
     #expect(panel.announcements.values.isEmpty)
 }
@@ -304,7 +313,7 @@ func unansweredTapIsUnconfirmedThenReconciled() async throws {
     // The health check that went out meanwhile finds the switch did happen.
     await panel.sender.waitForRequests(3)
     await panel.sender.succeedRequest(3, response: verifiedResponse(requestID: 3, tapUpdate(2, onScreen: "2")))
-    await panelCondition { panel.view.cell(forWorkspace: "2")?.headingText == "Workspace 2 · On screen" }
+    await panelCondition { panel.isOnScreen("2") }
     #expect(await panel.sender.taps.count == 1)
     // A late answer to the abandoned tap changes nothing.
     await panel.sender.succeedRequest(2, response: tapReply(requestID: 2, outcome: .switchFailed, tapUpdate(1, onScreen: "1")))
@@ -339,8 +348,8 @@ private func tileUpdate(_ revision: UInt64, _ map: WorkspaceMap) -> LiveMapUpdat
 func tileTapFromPanel() async throws {
     let panel = try await TapPanel.ready(tileUpdate(1, tileMap()))
     defer { panel.close() }
-    let tiles = try #require(panel.view.cell(forWorkspace: "2")).tileViews
-    #expect(tiles[0].isEnabled)
+    let tiles = try #require(panel.view.card(forWorkspace: "2")).tileViews
+    #expect(tiles[0].isAvailable)
     #expect(tiles[0].bounds.width >= 44 && tiles[0].bounds.height >= 44)
     #expect(tiles[0].accessibilityTraits.contains(.button))
 
@@ -352,8 +361,8 @@ func tileTapFromPanel() async throws {
     await panel.sender.succeedRequest(2, response: tapReply(
         requestID: 2, outcome: .confirmed, tileUpdate(2, tileMap(onScreen: "2", focusSlot: 21))
     ))
-    await panelCondition { panel.view.cell(forWorkspace: "2")?.tileViews.first?.tile.isFocused == true }
-    #expect(panel.view.cell(forWorkspace: "2")?.headingText == "Workspace 2 · On screen")
+    await panelCondition { panel.view.card(forWorkspace: "2")?.tileViews.first?.tile.isFocused == true }
+    #expect(panel.isOnScreen("2"))
 }
 
 @MainActor
@@ -367,12 +376,12 @@ func unavailableTilesAreNotTargets() async throws {
     ])])
     let panel = try await TapPanel.ready(tileUpdate(1, map))
     defer { panel.close() }
-    let unavailable = try #require(panel.view.cell(forWorkspace: "2")).tileViews[1]
-    #expect(!unavailable.isEnabled)
+    let unavailable = try #require(panel.view.card(forWorkspace: "2")).tileViews[1]
+    #expect(!unavailable.isAvailable)
     #expect(unavailable.accessibilityTraits.contains(.image))
-    #expect(try panel.heading("2").isEnabled)
-    let viewOnly = try #require(panel.view.cell(forWorkspace: "1", onDisplay: "display-side")).tileViews[0]
-    #expect(!viewOnly.isEnabled)
+    #expect(try panel.heading("2").isAvailable)
+    let viewOnly = try #require(panel.view.card(forWorkspace: "1", onDisplay: "display-side")).tileViews[0]
+    #expect(!viewOnly.isAvailable)
     panel.press(unavailable)
     panel.press(viewOnly)
     #expect(await panel.sender.taps.isEmpty)
@@ -383,7 +392,7 @@ func unavailableTilesAreNotTargets() async throws {
 func sameAppTilesAreSeparateTargets() async throws {
     let panel = try await TapPanel.ready(tileUpdate(1, tileMap()))
     defer { panel.close() }
-    let tiles = try #require(panel.view.cell(forWorkspace: "1")).tileViews
+    let tiles = try #require(panel.view.card(forWorkspace: "1")).tileViews
     #expect(tiles[0].tile.appName == tiles[1].tile.appName)
     #expect(tiles[0].tapTarget != tiles[1].tapTarget)
     #expect(tiles[0].accessibilityLabel != tiles[1].accessibilityLabel)
@@ -396,52 +405,98 @@ func pressAcrossMapUpdate() async throws {
     defer { panel.close() }
 
     // Focus moves elsewhere in the map while a finger is on the second Notes tile.
-    let second = try #require(panel.view.cell(forWorkspace: "1")).tileViews[1]
+    let second = try #require(panel.view.card(forWorkspace: "1")).tileViews[1]
     second.sendActions(for: .touchDown)
     await panel.clock.advance(to: .seconds(3))
     await panel.sender.waitForRequests(2)
     await panel.sender.succeedRequest(2, response: verifiedResponse(requestID: 2, tileUpdate(2, tileMap(focusSlot: 11))))
-    await panelCondition { panel.view.cell(forWorkspace: "1")?.tileViews.first?.tile.isFocused == true }
-    #expect(panel.view.cell(forWorkspace: "1")?.tileViews[1] === second)
+    await panelCondition { panel.view.card(forWorkspace: "1")?.tileViews.first?.tile.isFocused == true }
+    #expect(panel.view.card(forWorkspace: "1")?.tileViews[1] === second)
     second.sendActions(for: .touchUpInside)
     await panel.sender.waitForRequests(3)
     #expect(await panel.sender.tap(inRequest: 3)?.target == .tile(display: "display-main", label: "1", slotID: 12))
     await panel.sender.succeedRequest(3, response: tapReply(requestID: 3, outcome: .confirmed, tileUpdate(3, tileMap(focusSlot: 12))))
-    await panelCondition { try! panel.heading("1").isEnabled }
+    await panelCondition { try! panel.heading("1").isAvailable }
 
     // Now another app takes that place while the finger is down: the press is cancelled.
-    let replaced = try #require(panel.view.cell(forWorkspace: "1")).tileViews[1]
+    let replaced = try #require(panel.view.card(forWorkspace: "1")).tileViews[1]
     replaced.sendActions(for: .touchDown)
     await panel.clock.advance(to: .seconds(6))
     await panel.sender.waitForRequests(4)
     await panel.sender.succeedRequest(4, response: verifiedResponse(requestID: 4, tileUpdate(4, tileMap(focusSlot: 12, secondApp: "Terminal"))))
-    await panelCondition { panel.view.cell(forWorkspace: "1")?.tileViews[1].tile.appName == "Terminal" }
+    await panelCondition { panel.view.card(forWorkspace: "1")?.tileViews[1].tile.appName == "Terminal" }
     replaced.sendActions(for: .touchUpInside)
     try? await Task.sleep(for: .milliseconds(50))
     #expect(await panel.sender.taps.count == 1)
 }
 
 @MainActor
-@Test("a crowded row still scrolls sideways, and after scrolling the tile under the finger is the one pressed", .timeLimit(.minutes(1)))
-func scrolledRowReachesTileUnderFinger() async throws {
+@Test("a crowded card's tiles are no targets; its diagram opens a window list whose entries send the same tap as their tiles", .timeLimit(.minutes(1)))
+func crowdedCardOpensWindowList() async throws {
     let panel = try await TapPanel.ready(tileUpdate(1, tileMap(crowded: true)))
     defer { panel.close() }
-    panel.window.frame.size.width = 320
-    panel.window.layoutIfNeeded()
-    let row = try #require(panel.view.cell(forWorkspace: "1"))
-    row.layoutIfNeeded()
-    #expect(row.tilesScroll)
+    let card = try #require(panel.view.card(forWorkspace: "1"))
+    #expect(card.isCrowded)
+    #expect(card.tileViews.allSatisfy { $0.tapTarget == nil })
+    #expect(card.windowListIsAvailable)
+    let button = card.windowListButton
+    #expect(button.bounds.width >= 44 && button.bounds.height >= 44)
+    #expect(button.accessibilityLabel == "Workspace 1, 13 windows")
+    #expect(button.accessibilityTraits.contains(.button))
+    #expect(card.headerControl.tapTarget == .workspace(display: "display-main", label: "1"))
 
-    let strip = row.tileStrip
-    strip.contentOffset.x = strip.contentSize.width - strip.bounds.width
-    strip.layoutIfNeeded()
-    let last = try #require(row.tileViews.last)
-    let centre = last.convert(CGPoint(x: last.bounds.midX, y: last.bounds.midY), to: strip)
-    let hit = strip.hitTest(centre, with: nil)
-    #expect(hit === last)
-    panel.press(try #require(hit as? LiveMapTileView))
+    // Every identified window in reading order, with its icon, app name and position.
+    let menu = try #require(button.menu)
+    let entries = menu.children.compactMap { $0 as? UIAction }
+    #expect(entries.count == 13)
+    #expect(entries.prefix(3).map(\.title) == ["Notes", "Notes", "Mail"])
+    #expect(entries.first?.subtitle == "left")
+
+    // Choosing one sends the same tap its tile would.
+    panel.view.chooseFromWindowList(.tile(display: "display-main", label: "1", slotID: 12), app: "Notes")
     await panel.sender.waitForRequests(2)
-    #expect(await panel.sender.tap(inRequest: 2)?.target == last.tapTarget)
+    #expect(await panel.sender.tap(inRequest: 2)?.target == .tile(display: "display-main", label: "1", slotID: 12))
+    // While it is pending the list is refused like every other target.
+    #expect(!card.windowListIsAvailable)
+    panel.view.chooseFromWindowList(.tile(display: "display-main", label: "1", slotID: 11), app: "Notes")
+    await panel.sender.succeedRequest(2, response: tapReply(
+        requestID: 2, outcome: .confirmed, tileUpdate(2, tileMap(focusSlot: 12, crowded: true))
+    ))
+    await panelCondition { card.windowListIsAvailable }
+    #expect(await panel.sender.taps.count == 1)
+}
+
+@MainActor
+@Test("a card stops being crowded as soon as its tiles fit again, and a view-only crowded card opens nothing")
+func crowdingFollowsWidthAndWindows() throws {
+    let (window, view) = try hostedMapView(width: 375)
+    defer { window.isHidden = true }
+    // Four side by side windows crowd a 150 point diagram and fit a 235 point one.
+    let four = WorkspaceMap(displays: [.init(id: "display-main", name: "Studio", size: .init(width: 2560, height: 1410), workspaces: [
+        .init(label: "1", tileDetailsAvailable: true, tiles: (0..<4).map { index in
+            .init(slotID: UInt64(index + 1), app: .init(name: "App \(index)", iconKey: nil),
+                  frame: .init(x: Double(index) / 4, y: 0, width: 0.25, height: 1), isFocused: false)
+        }, isOnScreen: true, isFullscreenLayout: false),
+        .init(label: "2", tileDetailsAvailable: true, tiles: (0..<4).map { index in
+            .init(slotID: UInt64(index + 11), app: .init(name: "App \(index)", iconKey: nil),
+                  frame: .init(x: Double(index) / 4, y: 0, width: 0.25, height: 1), isFocused: false)
+        }, isOnScreen: false, isFullscreenLayout: false, acceptsTaps: false),
+    ])])
+    view.show(LiveMapCards(map: four))
+    view.showTaps(.init(enabled: true))
+    window.layoutIfNeeded()
+    #expect(view.card(forWorkspace: "1")?.isCrowded == true)
+    #expect(view.card(forWorkspace: "1")?.windowListIsAvailable == true)
+    #expect(view.card(forWorkspace: "2")?.isCrowded == true)
+    #expect(view.card(forWorkspace: "2")?.windowListButton.isHidden == true)
+
+    window.frame.size.width = 1194
+    window.layoutIfNeeded()
+    view.layoutIfNeeded()
+    let wide = try #require(view.card(forWorkspace: "1"))
+    #expect(!wide.isCrowded)
+    #expect(wide.windowListButton.isHidden)
+    #expect(wide.tileViews.allSatisfy { $0.tapTarget != nil && $0.bounds.width >= 44 })
 }
 
 @MainActor
@@ -455,7 +510,7 @@ func previousWorkspaceFromPanel() async throws {
     panel.previous.sendActions(for: .touchUpInside)
     #expect(panel.previous.isSelected)
     #expect(!panel.previous.isEnabled)
-    #expect(try !panel.heading("2").isEnabled)
+    #expect(try !panel.heading("2").isAvailable)
     await panel.sender.waitForRequests(2)
     #expect(await panel.sender.tap(inRequest: 2)?.target == .previousWorkspace)
     panel.previous.sendActions(for: .touchUpInside)
@@ -474,7 +529,7 @@ func previousWorkspaceFromPanel() async throws {
 }
 
 @MainActor
-@Test("in the narrowest panel with the largest text, Previous Workspace stays in the header, readable and at least 44 points")
+@Test("Previous Workspace stays in the top bar at every width: the arrow alone when compact or at accessibility sizes, the capsule otherwise")
 func previousWorkspaceInNarrowPanel() throws {
     let scene = try #require(UIApplication.shared.connectedScenes.first as? UIWindowScene)
     let window = UIWindow(windowScene: scene)
@@ -484,7 +539,7 @@ func previousWorkspaceInNarrowPanel() throws {
     window.rootViewController = panel
     window.isHidden = false
     defer { window.isHidden = true }
-    panel.statusLabel.text = "MacBook · Switch unconfirmed"
+    panel.showStatus(.init(macName: "MacBook", words: "Switch unconfirmed", tone: .attention))
     panel.showMap(.shown(tapMap(onScreen: "1")))
     panel.showTaps(.init(enabled: true, pending: nil))
     window.layoutIfNeeded()
@@ -493,26 +548,30 @@ func previousWorkspaceInNarrowPanel() throws {
     #expect(!button.isHidden)
     #expect(button.isEnabled)
     let frame = button.convert(button.bounds, to: window)
-    let status = panel.statusLabel.convert(panel.statusLabel.bounds, to: window)
+    let status = panel.statusControl.convert(panel.statusControl.bounds, to: window)
     let map = panel.liveMap.convert(panel.liveMap.bounds, to: window)
-    #expect(frame.height >= 44)
+    #expect(frame.height >= 44 && frame.width >= 44)
     #expect(frame.minX >= 0 && frame.maxX <= window.bounds.maxX)
-    #expect(status.maxY <= frame.minY)
+    #expect(status.maxX <= frame.minX)
     #expect(frame.maxY <= map.minY)
-    // The largest text keeps the symbol in the header and the title one press away.
+    #expect(button.showsArrowOnly)
+    #expect(button.configuration?.title == nil)
+    // The arrow keeps its name for VoiceOver and the title one press away.
     #expect(button.accessibilityLabel == "Previous Workspace")
     #expect(button.showsLargeContentViewer)
     #expect(button.largeContentTitle == "Previous Workspace")
-    #expect(map.height > 0)
-    #expect(panel.liveMap.cell(forWorkspace: "1") != nil)
+    #expect(panel.liveMap.card(forWorkspace: "1") != nil)
 
-    // At a default size the title shows in full.
+    // At a regular width and a default size the capsule shows “Previous”.
+    window.frame.size.width = 834
     window.traitOverrides.preferredContentSizeCategory = .large
     window.layoutIfNeeded()
     button.updateConfiguration()
     window.layoutIfNeeded()
-    #expect(button.configuration?.title == "Previous Workspace")
+    #expect(!button.showsArrowOnly)
+    #expect(button.configuration?.title == "Previous")
     #expect(button.titleLabel?.isTruncated != true)
+    #expect(button.accessibilityLabel == "Previous Workspace")
 }
 
 private extension UILabel {
@@ -546,6 +605,6 @@ func slowTapKeepsTheLinkFresh() async throws {
 
     // The tap's answer comes after that poll's, and still lands.
     await panel.sender.succeedRequest(2, response: tapReply(requestID: 2, outcome: .confirmed, tapUpdate(2, onScreen: "2")))
-    await panelCondition { panel.view.cell(forWorkspace: "2")?.headingText == "Workspace 2 · On screen" }
+    await panelCondition { panel.isOnScreen("2") }
     #expect(panel.status.values.dropFirst(sinceReady).allSatisfy { $0 == "MacBook · Ready" })
 }

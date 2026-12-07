@@ -58,7 +58,7 @@ func verifiedResponse(requestID: UInt64, _ update: LiveMapUpdate, sending: Bool 
     )
 }
 
-/// Records the map the panel shows, rendered as the rows a person reads.
+/// Records the map the panel shows, rendered as the cards a person reads.
 @MainActor
 final class MapRecorder {
     private(set) var values: [LiveMapPresentation] = []
@@ -69,7 +69,7 @@ final class MapRecorder {
     var lastRows: [String] {
         switch last {
         case .hidden: []
-        case let .shown(map), let .dimmed(map): LiveMapRows(map: map).transcript
+        case let .shown(map), let .dimmed(map): LiveMapCards(map: map).transcript
         }
     }
 
@@ -93,7 +93,7 @@ final class MapRecorder {
     func waitForRows(_ rows: [String]) async {
         await waitFor { value in
             guard case let .shown(map) = value else { return false }
-            return LiveMapRows(map: map).transcript == rows
+            return LiveMapCards(map: map).transcript == rows
         }
     }
 }
@@ -102,9 +102,13 @@ final class MapRecorder {
 final class StatusRecorder {
     var values: [String] = []
     var last: String? { values.last }
+    /// Each status as shown, with its words and tone.
+    private(set) var statuses: [RemoteStatus] = []
     private var waiters: [(String, CheckedContinuation<Void, Never>)] = []
 
-    func record(_ value: String) {
+    func record(_ status: RemoteStatus) {
+        statuses.append(status)
+        let value = status.label
         values.append(value)
         let ready = waiters.filter { $0.0 == value }
         waiters.removeAll { $0.0 == value }

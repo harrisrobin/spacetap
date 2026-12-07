@@ -71,11 +71,11 @@ func iconsReplaceInitials() async throws {
     let (window, view) = try hostedMapView(width: 600)
     defer { window.isHidden = true }
     view.icon = { icons.image(for: $0) }
-    let rows = LiveMapRows(map: iconMap().map)
+    let cards = LiveMapCards(map: iconMap().map)
 
-    view.show(rows)
+    view.show(cards)
     view.layoutIfNeeded()
-    #expect(try #require(view.cell(forWorkspace: "1")).tileViews.map(\.showsIcon) == [false, false, false, false])
+    #expect(try #require(view.card(forWorkspace: "1")).tileViews.map(\.showsIcon) == [false, false, false, false])
 
     controller.start()
     await sender.waitForRequests(1)
@@ -87,9 +87,9 @@ func iconsReplaceInitials() async throws {
     view.layoutIfNeeded()
     // Both Notes windows show its icon; Mail keeps its initial; the unavailable
     // window keeps its neutral placeholder.
-    let row = try #require(view.cell(forWorkspace: "1"))
-    #expect(row.tileViews.map(\.showsIcon) == [true, true, false, false])
-    #expect(row.tileViews.map(\.tile.initial) == ["N", "N", "M", nil])
+    let card = try #require(view.card(forWorkspace: "1"))
+    #expect(card.tileViews.map(\.showsIcon) == [true, true, false, false])
+    #expect(card.tileViews.map(\.tile.initial) == ["N", "N", "M", nil])
 
     // Further heartbeats in the same activation ask for nothing again.
     await clock.advance(to: .seconds(3))

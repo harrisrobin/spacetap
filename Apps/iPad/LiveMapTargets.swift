@@ -1,0 +1,416 @@
+import SpaceTapCore
+import UIKit
+
+/// Which map targets the panel may offer, and the one waiting for its answer.
+struct TapAvailability: Equatable {
+    var enabled = false
+    var pending: TapTarget?
+}
+
+@MainActor
+protocol LiveMapPressHandling: AnyObject {
+    func pressBegan(on target: TapTarget, control: LiveMapTargetControl)
+    func pressEnded(on target: TapTarget, inside: Bool)
+    /// A finger landed on a target while taps cannot work: nothing is sent.
+    func pressRefused()
+}
+
+/// Something on the map a person can press: a card header, a tile or an
+/// empty-line label. It is at least 44 points, answers on touch down, and
+/// keeps its pending look until its tap's answer.
+class LiveMapTargetControl: UIControl {
+    private(set) var tapTarget: TapTarget?
+    private weak var presses: (any LiveMapPressHandling)?
+    var motion: PanelMotion?
+    /// The target takes a tap right now: the status is **Ready** and no tap is pending.
+    private(set) var isAvailable = false
+    private(set) var isPending = false
+    /// A finger is down on this target and it will send a tap if lifted inside.
+    private(set) var isPressed = false
+    /// Another target's tap is slow to answer: this one fades back.
+    var isWaiting = false {
+        didSet {
+            guard isWaiting != oldValue else { return }
+            let alpha = isWaiting && !isPending ? PanelTheme.waitingAlpha : 1
+            if let motion, window != nil {
+                motion.fade(duration: PanelTheme.Duration.waitingFade) { self.alpha = alpha }
+            } else {
+                self.alpha = alpha
+            }
+        }
+    }
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        addAction(UIAction { [weak self] _ in self?.touchedDown() }, for: .touchDown)
+        addAction(UIAction { [weak self] _ in self?.lifted(inside: true) }, for: .touchUpInside)
+        addAction(UIAction { [weak self] _ in self?.lifted(inside: false) }, for: [.touchUpOutside, .touchCancel])
+        isAccessibilityElement = true
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { nil }
+
+    func setTarget(_ target: TapTarget?, taps: TapAvailability, presses: (any LiveMapPressHandling)?) {
+        if target != tapTarget, isPressed { cancelPress() }
+        tapTarget = target
+        self.presses = presses
+        isPending = target != nil && target == taps.pending
+        isAvailable = target != nil && taps.enabled && taps.pending == nil
+        // While the status is not Ready a touch still arrives, so the status
+        // control can say why nothing happens. While a tap is pending every
+        // other target refuses presses at once.
+        isEnabled = target != nil && taps.pending == nil
+        if !isAvailable, isPressed { cancelPress() }
+        if isPending { alpha = 1 }
+        updateAppearance()
+        updateAccessibility()
+    }
+
+    /// Ends a press without sending anything.
+    func cancelPress() {
+        if isTracking { cancelTracking(with: nil) }
+        guard isPressed else { return }
+        isPressed = false
+        animatePress()
+    }
+
+    /// VoiceOver activation is one complete press.
+    override func accessibilityActivate() -> Bool {
+        guard let tapTarget, let presses else { return false }
+        guard isAvailable else {
+            if isEnabled { presses.pressRefused() }
+            return false
+        }
+        presses.pressBegan(on: tapTarget, control: self)
+        presses.pressEnded(on: tapTarget, inside: true)
+        return true
+    }
+
+    /// The colour at rest; subclasses give theirs.
+    var restingColor: UIColor? { nil }
+    var pressedColor: UIColor? { PanelTheme.tilePressed }
+    var pendingColor: UIColor? { PanelTheme.pendingTile }
+
+    func updateAppearance() {
+        backgroundColor = isPending ? pendingColor : (isPressed ? pressedColor : restingColor)
+        transform = isPressed && !(motion?.reduceMotion() ?? false)
+            ? CGAffineTransform(scaleX: PanelTheme.pressedScale, y: PanelTheme.pressedScale)
+            : .identity
+    }
+
+    func updateAccessibility() {}
+
+    private func touchedDown() {
+        guard let tapTarget else { return }
+        guard isAvailable else {
+            presses?.pressRefused()
+            return
+        }
+        isPressed = true
+        animatePress()
+        presses?.pressBegan(on: tapTarget, control: self)
+    }
+
+    private func lifted(inside: Bool) {
+        guard let tapTarget, isPressed else { return }
+        isPressed = false
+        animatePress()
+        presses?.pressEnded(on: tapTarget, inside: inside)
+    }
+
+    private func animatePress() {
+        guard let motion, window != nil else {
+            updateAppearance()
+            return
+        }
+        let duration = isPressed ? PanelTheme.Duration.pressDown : PanelTheme.Duration.pressUp
+        motion.move(duration: duration) { self.updateAppearance() }
+    }
+}
+
+/// A card's header: the workspace's label and markers. Pressing it switches
+/// to the workspace.
+final class LiveMapHeadingControl: LiveMapTargetControl {
+    let label = UILabel()
+    private let fullscreen = UIImageView(image: UIImage(systemName: "arrow.up.left.and.arrow.down.right"))
+    private let marker = UILabel()
+    private let dot = UIView()
+    private(set) var card: LiveMapCards.Card?
+    private var slim = false
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        layer.cornerCurve = .continuous
+        label.textColor = PanelTheme.text
+        label.adjustsFontForContentSizeCategory = true
+        label.numberOfLines = 1
+        fullscreen.tintColor = PanelTheme.secondaryText
+        fullscreen.contentMode = .scaleAspectFit
+        marker.adjustsFontForContentSizeCategory = true
+        dot.backgroundColor = PanelTheme.mint
+        dot.layer.cornerRadius = 4
+        for view in [label, fullscreen, marker, dot] as [UIView] {
+            view.isUserInteractionEnabled = false
+            addSubview(view)
+        }
+        updateFonts()
+        registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (control: LiveMapHeadingControl, _) in
+            control.updateFonts()
+        }
+    }
+
+    private func updateFonts() {
+        label.font = PanelTheme.workspaceLabelFont(traitCollection)
+        marker.font = PanelTheme.markerFont(traitCollection)
+        fullscreen.preferredSymbolConfiguration = .init(font: PanelTheme.markerFont(traitCollection))
+        setNeedsLayout()
+    }
+
+    func configure(_ card: LiveMapCards.Card, slim: Bool, cornerRadius: CGFloat) {
+        self.card = card
+        self.slim = slim
+        layer.cornerRadius = cornerRadius
+        label.text = card.label
+        fullscreen.isHidden = !card.isFullscreenLayout
+        if card.isOnScreen {
+            marker.text = LiveMapCards.onScreen
+            marker.textColor = PanelTheme.mint
+            marker.isHidden = slim
+            dot.isHidden = !slim
+        } else {
+            marker.text = LiveMapCards.viewOnly
+            marker.textColor = PanelTheme.tertiaryText
+            marker.isHidden = card.acceptsTaps || slim
+            dot.isHidden = true
+        }
+        updateAccessibility()
+        setNeedsLayout()
+    }
+
+    /// Whether the on-screen marker shows as words or as the dot.
+    var showsOnScreenWords: Bool { !marker.isHidden && card?.isOnScreen == true }
+    var showsOnScreenDot: Bool { !dot.isHidden }
+    var showsViewOnlyWords: Bool { !marker.isHidden && card?.isOnScreen == false }
+
+    override var restingColor: UIColor? { nil }
+    override var pressedColor: UIColor? { PanelTheme.headerPressed }
+    override var pendingColor: UIColor? { PanelTheme.pendingHeader }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let inset: CGFloat = 6
+        let labelSize = label.sizeThatFits(CGSize(width: bounds.width, height: bounds.height))
+        var x = inset
+        label.frame = CGRect(x: x, y: (bounds.height - labelSize.height) / 2, width: min(labelSize.width, bounds.width - 2 * inset), height: labelSize.height)
+        x = label.frame.maxX + 6
+        if !fullscreen.isHidden {
+            let side = marker.font.pointSize + 2
+            fullscreen.frame = CGRect(x: x, y: (bounds.height - side) / 2, width: side, height: side)
+            x = fullscreen.frame.maxX + 6
+        }
+        if !marker.isHidden {
+            let size = marker.sizeThatFits(bounds.size)
+            let width = min(size.width, max(0, bounds.width - inset + 2 - x))
+            marker.frame = CGRect(x: bounds.width - 4 - width, y: (bounds.height - size.height) / 2, width: width, height: size.height)
+        }
+        dot.frame = CGRect(x: bounds.width - 8 - 8, y: (bounds.height - 8) / 2, width: 8, height: 8)
+    }
+
+    /// The header's height for the current text size: at least 44 points.
+    static func height(for traits: UITraitCollection) -> CGFloat {
+        max(LiveMapLayout.minimumTarget, ceil(PanelTheme.workspaceLabelFont(traits).lineHeight + 16))
+    }
+
+    override func updateAccessibility() {
+        accessibilityLabel = card?.spokenHeader
+        var traits: UIAccessibilityTraits = tapTarget == nil ? [.staticText, .notEnabled] : [.button]
+        if tapTarget != nil, !isAvailable { traits.insert(.notEnabled) }
+        accessibilityTraits = traits
+    }
+}
+
+/// One tile on a card's diagram, at its window's real position. Pressing it
+/// selects that window.
+final class LiveMapTileView: LiveMapTargetControl {
+    private(set) var tile: LiveMapCards.Tile
+    private let initial = UILabel()
+    private let iconView = UIImageView()
+    private let name = UILabel()
+    private let placeholderBorder = CAShapeLayer()
+    private var isOnScreen = false
+    private var showsName = false
+    private var iconSide: CGFloat = 28
+
+    /// Whether the tile shows the app's icon rather than its initial.
+    var showsIcon: Bool { !iconView.isHidden && iconView.image != nil }
+    var showsNameLabel: Bool { !name.isHidden }
+    var iconFrame: CGRect { iconView.isHidden ? initial.frame : iconView.frame }
+
+    init(_ tile: LiveMapCards.Tile, icon: UIImage? = nil) {
+        self.tile = tile
+        super.init(frame: .zero)
+        layer.cornerCurve = .continuous
+        initial.textAlignment = .center
+        initial.adjustsFontForContentSizeCategory = true
+        iconView.contentMode = .scaleAspectFit
+        name.textAlignment = .center
+        name.lineBreakMode = .byTruncatingTail
+        name.adjustsFontForContentSizeCategory = true
+        for view in [initial, iconView, name] as [UIView] {
+            view.isUserInteractionEnabled = false
+            addSubview(view)
+        }
+        placeholderBorder.fillColor = nil
+        placeholderBorder.lineWidth = 1.5
+        placeholderBorder.lineDashPattern = [4, 3]
+        layer.addSublayer(placeholderBorder)
+        updateFonts()
+        update(tile, icon: icon, onScreen: false)
+        registerForTraitChanges([UITraitPreferredContentSizeCategory.self, UITraitAccessibilityContrast.self]) { (view: LiveMapTileView, _) in
+            view.updateFonts()
+            view.updateAppearance()
+        }
+    }
+
+    private func updateFonts() {
+        initial.font = PanelTheme.initialFont(traitCollection)
+        name.font = PanelTheme.tileNameFont(traitCollection)
+        setNeedsLayout()
+    }
+
+    /// Shows another tile, or the same one with new focus or a new icon, in this view.
+    func update(_ tile: LiveMapCards.Tile, icon: UIImage?, onScreen: Bool) {
+        if tile.id != self.tile.id || tile.appName != self.tile.appName { cancelPress() }
+        self.tile = tile
+        isOnScreen = onScreen
+        initial.text = tile.initial
+        let showIcon = tile.initial != nil && icon != nil
+        iconView.image = showIcon ? icon : nil
+        iconView.isHidden = !showIcon
+        initial.isHidden = showIcon || tile.initial == nil
+        name.text = tile.appName
+        // A window Spaceman cannot identify keeps its place as a dashed outline.
+        placeholderBorder.isHidden = !tile.isWindowUnavailable
+        accessibilityLabel = tile.accessibilityLabel
+        updateAppearance()
+        setNeedsLayout()
+    }
+
+    func applyLayout(frame: CGRect, iconSide: CGFloat, showsName: Bool, cornerRadius: CGFloat) {
+        bounds.size = frame.size
+        center = CGPoint(x: frame.midX, y: frame.midY)
+        self.iconSide = iconSide
+        self.showsName = showsName
+        layer.cornerRadius = cornerRadius
+        setNeedsLayout()
+    }
+
+    override var restingColor: UIColor? {
+        if tile.isWindowUnavailable { return nil }
+        if tile.isFocused { return PanelTheme.focusedTile }
+        return isOnScreen ? PanelTheme.onScreenTile : PanelTheme.tile
+    }
+
+    override func updateAppearance() {
+        super.updateAppearance()
+        let ring: UIColor? = isPending ? PanelTheme.pendingRing : (tile.isFocused ? PanelTheme.focusRing : nil)
+        layer.borderWidth = ring == nil ? 0 : 1.5
+        layer.borderColor = ring?.resolvedColor(with: traitCollection).cgColor
+        let nameColor: UIColor = tile.isFocused ? PanelTheme.text : (isOnScreen || isPending ? PanelTheme.onScreenTileName : PanelTheme.secondaryText)
+        name.textColor = nameColor
+        initial.textColor = nameColor
+        placeholderBorder.strokeColor = PanelTheme.glyph.resolvedColor(with: traitCollection).cgColor
+    }
+
+    override func updateAccessibility() {
+        var traits: UIAccessibilityTraits = tapTarget == nil ? [.image] : [.button]
+        if tapTarget != nil, !isAvailable { traits.insert(.notEnabled) }
+        accessibilityTraits = traits
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        placeholderBorder.frame = bounds
+        placeholderBorder.path = UIBezierPath(roundedRect: bounds.insetBy(dx: 0.75, dy: 0.75), cornerRadius: layer.cornerRadius).cgPath
+        name.isHidden = !showsName || tile.isWindowUnavailable
+        let nameHeight = name.isHidden ? 0 : ceil(name.font.lineHeight)
+        let gap: CGFloat = name.isHidden ? 0 : 5
+        let top = (bounds.height - iconSide - gap - nameHeight) / 2
+        let iconRect = CGRect(x: (bounds.width - iconSide) / 2, y: top, width: iconSide, height: iconSide)
+        iconView.frame = iconRect
+        initial.frame = iconRect
+        name.frame = CGRect(x: 5, y: iconRect.maxY + gap, width: max(0, bounds.width - 10), height: nameHeight)
+    }
+}
+
+/// A label on a display's **empty line**: a capsule button when the
+/// workspace takes taps, plain text when it is **view only**.
+final class LiveMapEmptyLabelControl: LiveMapTargetControl {
+    let label = UILabel()
+    private let capsule = UIView()
+    private(set) var emptyLabel: LiveMapCards.EmptyLabel
+
+    init(_ emptyLabel: LiveMapCards.EmptyLabel) {
+        self.emptyLabel = emptyLabel
+        super.init(frame: .zero)
+        capsule.isUserInteractionEnabled = false
+        capsule.layer.cornerCurve = .continuous
+        label.isUserInteractionEnabled = false
+        label.textAlignment = .center
+        label.adjustsFontForContentSizeCategory = true
+        addSubview(capsule)
+        addSubview(label)
+        update(emptyLabel)
+        registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (control: LiveMapEmptyLabelControl, _) in
+            control.label.font = PanelTheme.emptyLabelFont(control.traitCollection)
+            control.setNeedsLayout()
+        }
+    }
+
+    func update(_ emptyLabel: LiveMapCards.EmptyLabel) {
+        if emptyLabel.id != self.emptyLabel.id { cancelPress() }
+        self.emptyLabel = emptyLabel
+        label.font = PanelTheme.emptyLabelFont(traitCollection)
+        label.text = emptyLabel.label
+        label.textColor = emptyLabel.acceptsTaps ? PanelTheme.text : PanelTheme.tertiaryText
+        capsule.isHidden = !emptyLabel.acceptsTaps
+        updateAppearance()
+        updateAccessibility()
+    }
+
+    /// The capsule's size for a label, and the target around it.
+    static func sizes(for text: String, traits: UITraitCollection) -> (capsule: CGSize, target: CGSize) {
+        let font = PanelTheme.emptyLabelFont(traits)
+        let textSize = (text as NSString).size(withAttributes: [.font: font])
+        let capsule = CGSize(width: max(32, ceil(textSize.width) + 20), height: max(30, ceil(font.lineHeight) + 12))
+        return (capsule, CGSize(width: max(LiveMapLayout.minimumTarget, capsule.width + 6), height: max(LiveMapLayout.minimumTarget, capsule.height + 6)))
+    }
+
+    var capsuleFrame: CGRect { capsule.frame }
+
+    // The capsule carries the colours; the target around it stays clear.
+    override var restingColor: UIColor? { nil }
+    override var pressedColor: UIColor? { nil }
+    override var pendingColor: UIColor? { nil }
+
+    override func updateAppearance() {
+        super.updateAppearance()
+        capsule.backgroundColor = isPending ? PanelTheme.pendingHeader : (isPressed ? PanelTheme.tilePressed : PanelTheme.tile)
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let size = Self.sizes(for: emptyLabel.label, traits: traitCollection).capsule
+        capsule.frame = CGRect(x: (bounds.width - size.width) / 2, y: (bounds.height - size.height) / 2, width: size.width, height: size.height)
+        capsule.layer.cornerRadius = size.height / 2
+        label.frame = capsule.frame
+    }
+
+    override func updateAccessibility() {
+        accessibilityLabel = emptyLabel.acceptsTaps ? emptyLabel.title : "\(emptyLabel.title), \(LiveMapCards.viewOnly)"
+        var traits: UIAccessibilityTraits = emptyLabel.acceptsTaps ? [.button] : [.staticText, .notEnabled]
+        if tapTarget != nil, !isAvailable { traits.insert(.notEnabled) }
+        accessibilityTraits = traits
+    }
+}
