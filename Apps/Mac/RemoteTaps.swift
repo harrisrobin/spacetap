@@ -163,7 +163,9 @@ extension SpacemanHealthPresentation {
         if macLocked {
             return (.notReady, remoteReply(requestID: tap.requestID, heldMap: tap.heldMap, at: now))
         }
-        // A repeated tap never runs again.
+        // A repeated tap never runs again. This comes before the Ready and
+        // target checks on purpose: a repeat gets the first tap's outcome,
+        // not a verdict on a map the first tap has since changed.
         switch taps[observerID]?[tap.tapID] {
         case .running:
             return (.switchUnconfirmed, remoteReply(requestID: tap.requestID, heldMap: tap.heldMap, at: now))

@@ -26,6 +26,8 @@ Note these on the pull request with the results:
 - The workspace mode: whether `spaceman config show --json` reports
   `"per_display_workspaces": true`, and how many displays are connected
 - The commit under test (`git rev-parse HEAD`)
+- Roughly how long a confirmed tap takes, from press to the panel's new marker
+  (count seconds, or film the iPad and Mac together)
 
 Taps on a display other than the main one, with per-display workspaces on, need a
 Spaceman build that includes anomalyco/spaceman#909 (on Spaceman's `dev` branch,
@@ -67,9 +69,11 @@ waiting for a health check.
 4. **Tap a tile on another display.** With more than one display, tap a tile on a
    display other than the one with keyboard focus.
    *Expect* that display to show the tile's workspace with that window focused,
-   and the other display to stay as it was.
+   the other display to stay as it was, the focus outline on that tile at once,
+   and **MacBook · Ready**.
 5. **Focus change on the Mac keyboard.** Move focus with Spaceman's focus shortcut.
-   *Expect* the focus outline to follow within one health check.
+   *Expect* the focus outline to follow within one health check, and
+   **MacBook · Ready** throughout.
 6. **Keyboard switch, then Previous Workspace.** Switch workspaces with Spaceman's
    shortcut, then tap **Previous Workspace** in the header.
    *Expect* the Mac back on the workspace you left, the panel's marker following at
@@ -83,7 +87,8 @@ waiting for a health check.
    unlocking, the map returns and **MacBook · Ready** with it.
 9. **View-only rows**, where your mode has them (per-display workspaces on, a
    numbered workspace with no windows). Tap such a row's heading.
-   *Expect* nothing to happen and nothing to move on the Mac.
+   *Expect* nothing to happen and nothing to move on the Mac. The row keeps its
+   **View only** marker and the status stays **MacBook · Ready**.
 10. **Narrowest panel, largest text, VoiceOver.** Set the largest accessibility text
     size and turn on VoiceOver, with the panel at its narrowest.
     *Expect* the status above the map, **Previous Workspace** in the header as a
@@ -94,8 +99,9 @@ waiting for a health check.
     row heading: VoiceOver announces nothing for a confirmed tap.
 11. **The companion stays in the background.** Throughout, watch the Mac's
     frontmost app.
-    *Expect* the companion never to come to the front, and the Mac's focus to
-    change only as each tap asked.
+    *Expect* the companion never to come to the front, the Mac's focus to
+    change only as each tap asked, and **MacBook · Ready** after every
+    confirmed tap.
 
 ## Outcome labels you may see
 

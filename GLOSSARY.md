@@ -50,7 +50,7 @@ A request from the paired iPad to change what the Mac shows: select a workspace,
 
 **Confirmed tap**
 
-A **tap** whose result the Mac has seen in Spaceman’s own state: the workspace is on screen on its display and, for a tile, that tile has focus. Spaceman accepting the request is not confirmation.
+A **tap** whose result the Mac has seen in Spaceman’s own state: the workspace is on screen on its display and, for a tile, that tile has focus. For the **previous workspace**, a different workspace is on screen on some display, or focus sits in a different workspace than just before. Spaceman accepting the request is not confirmation.
 
 **Switch unconfirmed**
 
