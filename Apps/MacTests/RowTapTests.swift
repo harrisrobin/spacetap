@@ -93,11 +93,11 @@ func notReadySendsNothing() async throws {
 @MainActor
 @Test("a row that is gone, view only, or from another companion session is Target changed, with nothing sent", .timeLimit(.minutes(1)))
 func staleRowTargetsSendNothing() async throws {
-    let desk = try await TapDesk.ready(with: perDisplayTestMap(mainOnScreen: "1"))
+    let desk = try await TapDesk.ready(with: perDisplayTestMap(mainOnScreen: "1"), perDisplay: true)
     defer { desk.finish() }
 
     let gone = await desk.tap(.workspace(display: "display-main", label: "7")).value
-    let viewOnly = await desk.tap(.workspace(display: "display-side", label: "2")).value
+    let viewOnly = await desk.tap(.workspace(display: "display-side", label: "3")).value
     let otherSession = await desk.tap(
         .workspace(display: "display-main", label: "2"),
         held: SnapshotVersion(sessionID: UUID(), revision: desk.held.revision)
@@ -110,12 +110,12 @@ func staleRowTargetsSendNothing() async throws {
 }
 
 @MainActor
-@Test("with per-display workspaces on, the main display's row is reached by switch-target and confirmed on that display", .timeLimit(.minutes(1)))
-func perDisplayMainRowTap() async throws {
-    let desk = try await TapDesk.ready(with: perDisplayTestMap(mainOnScreen: "1"))
+@Test("with per-display workspaces on, a numbered row on any display is named through a window on it, never a bare number", .timeLimit(.minutes(1)))
+func perDisplayRowTapsNameAWindow() async throws {
+    let desk = try await TapDesk.ready(with: perDisplayTestMap(mainOnScreen: "1"), perDisplay: true)
     defer { desk.finish() }
 
-    let tap = desk.tap(.workspace(display: "display-main", label: "2"))
+    let main = desk.tap(.workspace(display: "display-main", label: "2"), requestID: 3)
     await desk.observer.waitForObservation(1)
     await desk.observer.answer(perDisplayTestMap(mainOnScreen: "1"))
     await desk.observer.waitForObservation(2)
@@ -123,8 +123,21 @@ func perDisplayMainRowTap() async throws {
     await desk.observer.answer(perDisplayTestMap(mainOnScreen: "1", sideOnScreen: "2"))
     await desk.observer.waitForObservation(3)
     await desk.observer.answer(perDisplayTestMap(mainOnScreen: "2", sideOnScreen: "2"))
-    #expect(await tap.value.0 == .confirmed)
-    #expect(await desk.commands.sent == [.switchTarget(workspace: "2")])
+    #expect(await main.value.0 == .confirmed)
+
+    let side = desk.tap(.workspace(display: "display-side", label: "2"), requestID: 4)
+    await desk.observer.waitForObservation(4)
+    await desk.observer.answer(perDisplayTestMap(mainOnScreen: "2"))
+    await desk.observer.waitForObservation(5)
+    await desk.observer.answer(perDisplayTestMap(mainOnScreen: "2", sideOnScreen: "2"))
+    #expect(await side.value.0 == .confirmed)
+
+    #expect(await desk.commands.sent == [
+        .switchTargetWindow(workspace: "2", window: 21),
+        .switchTargetWindow(workspace: "2", window: 61),
+    ])
+    #expect(SpacemanTapCommand.switchTargetWindow(workspace: "2", window: 61).arguments
+        == ["ctl", "switch-target", "2", "--window", "61"])
 }
 
 @MainActor

@@ -78,10 +78,22 @@ nonisolated struct LiveMapTileKey: Hashable, Sendable {
     let slotID: UInt64
 }
 
+/// How the Mac names a row's workspace to Spaceman.
+nonisolated enum LiveMapRowName: Hashable, Sendable {
+    /// The label alone names it: per-display workspaces are off, or it is a named workspace.
+    case label
+    /// A number alone would mean the focused display's workspace, so a window
+    /// on the row names it (anomalyco/spaceman#909).
+    case window(PhysicalWindowIdentity)
+}
+
 /// What the Mac knows about a map but never sends: the window behind each
-/// tile that has a slot, and the focused window.
+/// tile that has a slot, how each row that takes taps is named, and the
+/// focused window.
 nonisolated struct LiveMapEvidence: Equatable, Sendable {
     var windows: [LiveMapTileKey: PhysicalWindowIdentity] = [:]
+    /// Rows missing here are **view only**.
+    var rowNames: [LiveMapRowKey: LiveMapRowName] = [:]
     var focusedWindow: PhysicalWindowIdentity?
 }
 
@@ -164,17 +176,17 @@ public nonisolated struct WorkspaceMapCapture: Sendable {
                     : live.pool(for: display, in: pools).map { SavedWorkspaceSet(values: $0, allowsLegacy: false) }
                 return orderedIDs.compactMap { id in
                     if id.isNumbered {
-                        // `switch-target N` always names the main display's workspace N.
+                        // A number alone means the focused display's workspace N.
                         return row(
                             id, on: display, applications: applications, live: live, withinDisplay: true,
-                            saved: saved, acceptsTaps: display.identity == main.identity,
+                            saved: saved, namedByLabel: false,
                             displayID: opaque(display), evidence: &evidence
                         )
                     }
                     guard resolvedDisplay(for: id)?.identity == display.identity else { return nil }
                     return row(
                         id, on: display, applications: applications, live: live, withinDisplay: true,
-                        saved: mainSet, acceptsTaps: true,
+                        saved: mainSet, namedByLabel: true,
                         displayID: opaque(display), evidence: &evidence
                     )
                 }
@@ -192,7 +204,7 @@ public nonisolated struct WorkspaceMapCapture: Sendable {
                     guard resolvedDisplay(for: id)?.identity == display.identity else { return nil }
                     return row(
                         id, on: display, applications: applications, live: live, withinDisplay: false,
-                        saved: mainSet, acceptsTaps: true,
+                        saved: mainSet, namedByLabel: true,
                         displayID: opaque(display), evidence: &evidence
                     )
                 }
@@ -218,41 +230,64 @@ public nonisolated struct WorkspaceMapCapture: Sendable {
         live: LiveWorkspaceProjection,
         withinDisplay: Bool,
         saved: SavedWorkspaceSet?,
-        acceptsTaps: Bool,
+        namedByLabel: Bool,
         displayID: String,
         evidence: inout LiveMapEvidence
     ) -> WorkspaceMapWorkspace {
         let key = LiveMapRowKey(display: displayID, label: id.label)
         let index = id.index
-        if let visible = live.visibleWorkspace(id, on: display, withinDisplay: withinDisplay) {
-            let tiles = visible.tiles(
-                applications: applications,
-                savedSlotIDs: savedSlotIDs(index: index, in: saved)
-            )
-            for (tile, window) in tiles {
-                if let slot = tile.slotID, let window { evidence.windows[.init(row: key, slotID: slot)] = window }
-            }
-            return WorkspaceMapWorkspace(
-                label: id.label,
-                tileDetailsAvailable: true,
-                tiles: tiles.map(\.tile),
-                isOnScreen: true,
-                isFullscreenLayout: visible.isFullscreenLayout,
-                acceptsTaps: acceptsTaps
-            )
+        let visible = live.visibleWorkspace(id, on: display, withinDisplay: withinDisplay)
+        let pairs: [(tile: WorkspaceMapTile, window: PhysicalWindowIdentity?)]?
+        if let visible {
+            pairs = visible.tiles(applications: applications, savedSlotIDs: savedSlotIDs(index: index, in: saved))
+        } else {
+            pairs = workspaceDetail(index: index, in: saved, applications: applications)
         }
-        let detail = workspaceDetail(index: index, in: saved, applications: applications)
-        for (tile, window) in detail ?? [] {
+        for (tile, window) in pairs ?? [] {
             if let slot = tile.slotID, let window { evidence.windows[.init(row: key, slotID: slot)] = window }
         }
+        let name = rowName(
+            namedByLabel: namedByLabel, tiles: pairs ?? [],
+            focused: visible == nil ? nil : evidence.focusedWindow,
+            rememberedSlot: lastFocusedSlot(index: index, in: saved)
+        )
+        evidence.rowNames[key] = name
         return WorkspaceMapWorkspace(
             label: id.label,
-            tileDetailsAvailable: detail != nil,
-            tiles: detail?.map(\.tile) ?? [],
-            isOnScreen: false,
-            isFullscreenLayout: savedFullscreenLayout(index: index, in: saved),
-            acceptsTaps: acceptsTaps
+            tileDetailsAvailable: pairs != nil,
+            tiles: pairs?.map(\.tile) ?? [],
+            isOnScreen: visible != nil,
+            isFullscreenLayout: visible?.isFullscreenLayout ?? savedFullscreenLayout(index: index, in: saved),
+            acceptsTaps: name != nil
         )
+    }
+
+    /// The one rule for naming a row to Spaceman. A label when it is enough;
+    /// otherwise a window on the row: its focused tile, else the tile Spaceman
+    /// remembers as its focus, else its first identified tile in reading
+    /// order. Nil, **view only**, when there is no such window.
+    private func rowName(
+        namedByLabel: Bool,
+        tiles: [(tile: WorkspaceMapTile, window: PhysicalWindowIdentity?)],
+        focused: PhysicalWindowIdentity?,
+        rememberedSlot: UInt64?
+    ) -> LiveMapRowName? {
+        if namedByLabel { return .label }
+        let identified = tiles.filter { $0.tile.app != nil && $0.window != nil }
+        if let focused, identified.contains(where: { $0.window == focused }) { return .window(focused) }
+        if let rememberedSlot, let window = identified.first(where: { $0.tile.slotID == rememberedSlot })?.window {
+            return .window(window)
+        }
+        let reading = WorkspaceMapWorkspace(
+            label: "", tileDetailsAvailable: true, tiles: identified.map(\.tile), isOnScreen: false, isFullscreenLayout: false
+        ).tilesInReadingOrder
+        guard let first = reading.first else { return nil }
+        return identified.first { $0.tile == first }?.window.map(LiveMapRowName.window)
+    }
+
+    private func lastFocusedSlot(index: Int, in saved: SavedWorkspaceSet?) -> UInt64? {
+        guard let values = saved?.values["last_focused"] as? [Any], index < values.count else { return nil }
+        return uint(values[index])
     }
 
     private func workspaceDetail(

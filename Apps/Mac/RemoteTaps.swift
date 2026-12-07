@@ -3,12 +3,18 @@ import SpaceTapCore
 
 /// The only commands a tap can reach Spaceman with, each with fixed arguments.
 /// The iPad never supplies an argument: the Mac resolves its target to one of these.
+/// Never `--slot`: slot numbers repeat across displays.
 nonisolated enum SpacemanTapCommand: Equatable, Sendable {
+    /// A workspace its label alone names.
     case switchTarget(workspace: String)
+    /// The workspace holding this window-server window, on whichever display
+    /// holds it, with that window focused.
+    case switchTargetWindow(workspace: String, window: UInt32)
 
     var arguments: [String] {
         switch self {
         case let .switchTarget(workspace): ["ctl", "switch-target", workspace]
+        case let .switchTargetWindow(workspace, window): ["ctl", "switch-target", workspace, "--window", String(window)]
         }
     }
 }
@@ -172,8 +178,13 @@ extension SpacemanHealthPresentation {
         guard let held = tap.heldMap, held.sessionID == sessionID, let current = currentMap?.map else { return nil }
         switch tap.target {
         case let .workspace(display, label):
-            guard current.workspace(display: display, label: label)?.acceptsTaps == true else { return nil }
-            return TapPlan(command: .switchTarget(workspace: label), confirmation: .onScreen(display: display, label: label))
+            guard current.workspace(display: display, label: label)?.acceptsTaps == true,
+                  let name = currentEvidence.rowNames[.init(display: display, label: label)] else { return nil }
+            let command: SpacemanTapCommand = switch name {
+            case .label: .switchTarget(workspace: label)
+            case let .window(window): .switchTargetWindow(workspace: label, window: window.windowID)
+            }
+            return TapPlan(command: command, confirmation: .onScreen(display: display, label: label))
         }
     }
 

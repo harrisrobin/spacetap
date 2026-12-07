@@ -357,7 +357,7 @@ actor TestMapReader: LiveMapReading {
             return
         }
         continuations.removeFirst().resume(returning: LiveMapRead(
-            map: map, iconSources: iconSources, evidence: evidence ?? .init(windows: map.testWindows)
+            map: map, iconSources: iconSources, evidence: evidence ?? map.testEvidence()
         ))
     }
 

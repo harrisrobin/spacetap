@@ -265,6 +265,7 @@ enum PerDisplayFixtures {
           "selector":{"Preferred":"side-id"},
           "active":1,
           "previous":2,
+          "last_focused":[71,73],
           "layouts":[{"root":{"Leaf":71}},{"root":{"Split":{"axis":"horizontal","children":[{"weight":1,"node":{"Leaf":72}},{"weight":1,"node":{"Leaf":73}}]}}}],
           "slots":[
             [{"id":71,"weight":1,"binding":{"state":"bound","app":{"pid":700,"launched_at":70},"window_id":77}}],

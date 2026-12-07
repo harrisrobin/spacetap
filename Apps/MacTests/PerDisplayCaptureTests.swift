@@ -14,11 +14,11 @@ func bothDisplaysShowWorkspaceOne() throws {
     let lines = try transcript(PerDisplayFixtures.input(perDisplay: true))
     #expect(lines == ["Studio"] + [
         "Workspace 1 · On screen: M",
-        "Workspace 2: No tiled windows",
+        "Workspace 2 · View only: No tiled windows",
         "Workspace 3: T",
-    ] + (4...10).map { "Workspace \($0): No tiled windows" } + ["Side"] + [
-        "Workspace 1 · On screen · View only: [L]",
-        "Workspace 2 · View only: S S",
+    ] + (4...10).map { "Workspace \($0) · View only: No tiled windows" } + ["Side"] + [
+        "Workspace 1 · On screen: [L]",
+        "Workspace 2: S S",
     ] + (3...10).map { "Workspace \($0) · View only: No tiled windows" } + [
         "Workspace D: No tiled windows",
     ])
@@ -54,7 +54,7 @@ func displayWithoutSavedSet() throws {
         perDisplay: true, state: PerDisplayFixtures.state(withSidePool: false)
     ))
     let side = Array(lines.drop { $0 != "Side" })
-    #expect(side == ["Side", "Workspace 1 · On screen · View only: [L]"]
+    #expect(side == ["Side", "Workspace 1 · On screen: [L]"]
         + (2...10).map { "Workspace \($0) · View only: Tile details unavailable" }
         + ["Workspace D: No tiled windows"])
     // The main display keeps its own saved layouts.
@@ -94,17 +94,40 @@ func unpluggedDisplay() throws {
     let lines = try transcript(PerDisplayFixtures.input(
         perDisplay: true, displays: PerDisplayFixtures.mainOnly, live: PerDisplayFixtures.mainShowsThree
     ))
-    #expect(lines == ["Studio", "Workspace 1: M", "Workspace 2: No tiled windows", "Workspace 3 · On screen: T"]
-        + (4...10).map { "Workspace \($0): No tiled windows" }
+    #expect(lines == ["Studio", "Workspace 1: M", "Workspace 2 · View only: No tiled windows", "Workspace 3 · On screen: T"]
+        + (4...10).map { "Workspace \($0) · View only: No tiled windows" }
         + ["Workspace D: No tiled windows"])
 }
 
-@Test("view only applies to other displays' numbered rows; the main display's rows and named rows take taps")
-func viewOnlyRows() throws {
-    let on = try WorkspaceMapCapture().capture(PerDisplayFixtures.input(perDisplay: true))
-    #expect(on.displays[0].workspaces.allSatisfy { $0.acceptsTaps })
-    let side = on.displays[1].workspaces
-    #expect(side.filter(\.acceptsTaps).map(\.label) == ["D"])
+@Test("with the setting on, a numbered row on any display is named through a window on it, and is view only without one")
+func numberedRowsAreNamedThroughWindows() throws {
+    let (snapshot, evidence) = try WorkspaceMapCapture().captureWithEvidence(PerDisplayFixtures.input(perDisplay: true))
+    let main = snapshot.displays[0].id
+    let side = snapshot.displays[1].id
+    func name(_ display: String, _ label: String) -> LiveMapRowName? { evidence.rowNames[.init(display: display, label: label)] }
+
+    // The side display's on-screen row: its focused tile.
+    #expect(name(side, "1") == .window(PhysicalWindowIdentity(app: .init(pid: 700, launchedAt: 70), windowID: 77)))
+    // A hidden row: the tile Spaceman remembers as its focus, not the first in reading order.
+    #expect(name(side, "2") == .window(PhysicalWindowIdentity(app: .init(pid: 600, launchedAt: 60), windowID: 67)))
+    // The main display's on-screen row without focus or a remembered tile: its first identified tile.
+    #expect(name(main, "1") == .window(PhysicalWindowIdentity(app: .init(pid: 100, launchedAt: 10), windowID: 11)))
+    #expect(name(main, "3") == .window(PhysicalWindowIdentity(app: .init(pid: 300, launchedAt: 30), windowID: 33)))
+    // Empty numbered rows are view only on every display; a named row is named by its label.
+    #expect(name(main, "2") == nil)
+    #expect(name(side, "3") == nil)
+    #expect(name(side, "D") == .label)
+    #expect(snapshot.displays.flatMap(\.workspaces).filter { $0.acceptsTaps }.map(\.label) == ["1", "3", "1", "2", "D"])
+}
+
+@Test("with the setting off, every row is named by its label and none is view only")
+func settingOffNamesRowsByLabel() throws {
+    let (snapshot, evidence) = try WorkspaceMapCapture().captureWithEvidence(
+        PerDisplayFixtures.input(perDisplay: false, live: PerDisplayFixtures.mainOneSideSeven)
+    )
+    #expect(snapshot.displays.flatMap(\.workspaces).allSatisfy { $0.acceptsTaps })
+    #expect(Set(evidence.rowNames.values) == [.label])
+    #expect(evidence.rowNames.count == 11)
 }
 
 @Test("the map names apps but carries no window identities, titles or process identifiers")

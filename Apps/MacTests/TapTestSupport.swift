@@ -35,9 +35,13 @@ actor TestTapCommands: SpacemanTapCommanding {
 
 /// Spaceman's live state as a tap watches it, answered by the test one read at a time.
 actor TestTapObserver: TapObserving {
+    /// Whether numbered rows are named through a window, as with per-display workspaces on.
+    private let perDisplay: Bool
     private var continuations: [CheckedContinuation<TapObservation, Error>] = []
     private var waiters: [(Int, CheckedContinuation<Void, Never>)] = []
     private(set) var count = 0
+
+    init(perDisplay: Bool = false) { self.perDisplay = perDisplay }
 
     func observe() async throws -> TapObservation {
         try await withCheckedThrowingContinuation { continuation in
@@ -65,7 +69,9 @@ actor TestTapObserver: TapObserving {
             Issue.record("No tap observation is waiting")
             return
         }
-        let evidence = LiveMapEvidence(windows: windows ?? map.testWindows, focusedWindow: focused)
+        var evidence = map.testEvidence(perDisplay: perDisplay)
+        if let windows { evidence.windows = windows }
+        evidence.focusedWindow = focused
         continuations.removeFirst().resume(returning: .init(read: LiveMapRead(map: map, evidence: evidence), lastError: lastError))
     }
 }
@@ -90,18 +96,43 @@ nonisolated extension WorkspaceMap {
         }
         return windows
     }
+
+    /// The windows, and how each row that takes taps is named: through its
+    /// first window when per-display workspaces name numbered rows that way,
+    /// otherwise by its label.
+    func testEvidence(perDisplay: Bool = false) -> LiveMapEvidence {
+        var evidence = LiveMapEvidence(windows: testWindows)
+        for display in displays {
+            for workspace in display.workspaces where workspace.acceptsTaps {
+                let key = LiveMapRowKey(display: display.id, label: workspace.label)
+                if perDisplay, Int(workspace.label) != nil {
+                    guard let slot = workspace.tilesInReadingOrder.first(where: { $0.app != nil })?.slotID else { continue }
+                    evidence.rowNames[key] = .window(testWindow(UInt32(slot)))
+                } else {
+                    evidence.rowNames[key] = .label
+                }
+            }
+        }
+        return evidence
+    }
 }
 
-/// Two displays with per-display workspaces on: the main display's rows take
-/// taps, the side display's numbered rows are view only.
-func perDisplayTestMap(mainOnScreen: String, sideOnScreen: String = "1") -> WorkspaceMap {
-    WorkspaceMap(displays: [
+/// Two displays with per-display workspaces on. Rows with a window take taps
+/// through it; the empty Workspace 3 on each display is view only.
+nonisolated func perDisplayTestMap(mainOnScreen: String, sideOnScreen: String = "1") -> WorkspaceMap {
+    func tile(_ slot: UInt64, _ app: String, x: Double) -> WorkspaceMapTile {
+        .init(slotID: slot, app: .init(name: app, iconKey: nil), frame: .init(x: x, y: 0, width: 0.5, height: 1), isFocused: false)
+    }
+    let main: [String: [WorkspaceMapTile]] = ["1": [tile(11, "Mail", x: 0)], "2": [tile(21, "Notes", x: 0)], "3": []]
+    let side: [String: [WorkspaceMapTile]] = ["1": [tile(51, "Linear", x: 0)], "2": [tile(62, "Safari", x: 0.5), tile(61, "Safari", x: 0)], "3": []]
+    return WorkspaceMap(displays: [
         .init(id: "display-main", name: "Studio", workspaces: ["1", "2", "3"].map { label in
-            .init(label: label, tileDetailsAvailable: true, tiles: [], isOnScreen: label == mainOnScreen, isFullscreenLayout: false)
+            .init(label: label, tileDetailsAvailable: true, tiles: main[label]!, isOnScreen: label == mainOnScreen,
+                  isFullscreenLayout: false, acceptsTaps: !main[label]!.isEmpty)
         }),
         .init(id: "display-side", name: "Side", workspaces: ["1", "2", "3"].map { label in
-            .init(label: label, tileDetailsAvailable: true, tiles: [], isOnScreen: label == sideOnScreen,
-                  isFullscreenLayout: false, acceptsTaps: false)
+            .init(label: label, tileDetailsAvailable: true, tiles: side[label]!, isOnScreen: label == sideOnScreen,
+                  isFullscreenLayout: false, acceptsTaps: !side[label]!.isEmpty)
         }),
     ])
 }
@@ -118,20 +149,20 @@ struct TapDesk {
     let observer: TestTapObserver
     let held: SnapshotVersion
 
-    static func ready(with map: WorkspaceMap = testMap(onScreen: "1")) async throws -> TapDesk {
+    static func ready(with map: WorkspaceMap = testMap(onScreen: "1"), perDisplay: Bool = false) async throws -> TapDesk {
         let source = TestHealthSource()
         let clock = TestHealthClock()
         let reader = TestMapReader()
         let session = TestSessionSource()
         let commands = TestTapCommands()
-        let observer = TestTapObserver()
+        let observer = TestTapObserver(perDisplay: perDisplay)
         let health = SpacemanHealthPresentation(
             source: source, clock: clock, mapReader: reader, session: session,
             tapCommands: commands, tapObserver: observer
         )
         _ = await health.remoteHealthRequested(requestID: 1, observerID: "ipad")
         await reader.waitForRead(count: 1)
-        await reader.finishRead(with: map, evidence: .init(windows: map.testWindows))
+        await reader.finishRead(with: map, evidence: map.testEvidence(perDisplay: perDisplay))
         await waitForFinishedMapReads(1, in: health)
         await source.waitForWorkspaceProbe(count: 1)
         await source.completeHealthProbe()
