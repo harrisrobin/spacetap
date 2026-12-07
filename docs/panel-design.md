@@ -124,7 +124,7 @@ At 1194 points wide with a 2560 by 1410 display and a 1440 by 2530 display, the 
 
 ## Top bar
 
-- **Status control:** a capsule 44 points tall on the status surface: an 8 point dot with a soft halo, the Mac's name in secondary text, a separator, then the status words. Compact widths drop the Mac's name. The dot and words take the status's tone. While connecting the words are “Connecting…”; VoiceOver reads the whole status as before, “Connecting to MacBook…”.
+- **Status control:** a capsule 44 points tall on the status surface: an 8 point dot with a soft halo, the Mac's name in secondary text, a separator, then the status words. Compact widths drop the Mac's name. The dot and words take the status's tone. A long status wraps onto more lines and the capsule grows, so no word is cut off. While connecting the words are “Connecting…”; VoiceOver reads the whole status as before, “Connecting to MacBook…”.
 
 | Tone | Dot and words | Statuses |
 | --- | --- | --- |
