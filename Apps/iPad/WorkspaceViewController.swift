@@ -21,6 +21,7 @@ final class WorkspaceViewController: UIViewController {
     private var panelIsActive = false
     private var awaitingLocalNetworkPermission = false
     let liveMap = LiveMapView()
+    private let icons = AppIconCache()
     private var centeredLayout: [NSLayoutConstraint] = []
     private var mapLayout: [NSLayoutConstraint] = []
 
@@ -49,6 +50,7 @@ final class WorkspaceViewController: UIViewController {
         view.addSubview(stack)
         liveMap.translatesAutoresizingMaskIntoConstraints = false
         liveMap.isHidden = true
+        liveMap.icon = { [icons] key in icons.image(for: key) }
         view.addSubview(liveMap)
         let safeArea = view.safeAreaLayoutGuide
         NSLayoutConstraint.activate([
@@ -175,7 +177,7 @@ final class WorkspaceViewController: UIViewController {
         guard let pairing else { return }
         remoteHealth?.stop()
         showMap(.hidden)
-        remoteHealth = RemoteHealthController(pairing: pairing) { [weak self] label in
+        remoteHealth = RemoteHealthController(pairing: pairing, icons: icons) { [weak self] label in
             self?.statusLabel.text = label
         } credentialWasRejected: { [weak self] in
             self?.pairingWasRevoked()
@@ -183,6 +185,7 @@ final class WorkspaceViewController: UIViewController {
             self?.showPairingError("This Mac’s identity changed. Pair again with a new invitation.")
         }
         remoteHealth?.mapDidChange = { [weak self] map in self?.showMap(map) }
+        remoteHealth?.iconsDidArrive = { [weak self] keys in self?.liveMap.iconsArrived(keys) }
         if panelIsActive { remoteHealth?.start() }
     }
 
@@ -207,6 +210,7 @@ final class WorkspaceViewController: UIViewController {
         try? persistence.removePending()
         try? persistence.removePairing()
         remoteHealth = nil
+        icons.removeAll()
         showMap(.hidden)
         showPairingError("Access was revoked. Create a new invitation on the Mac.")
     }

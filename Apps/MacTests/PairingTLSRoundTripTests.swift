@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import SpaceTapCore
 import Testing
@@ -221,4 +222,39 @@ private extension WorkspaceMapWorkspace {
         .init(label: label, tileDetailsAvailable: tileDetailsAvailable, tiles: tiles,
               isOnScreen: isOnScreen, isFullscreenLayout: isFullscreenLayout)
     }
+}
+
+@MainActor
+@Test("an app icon crosses pinned TLS in one reply")
+func iconSizedReplyRoundTrip() async throws {
+    let service = "org.spacetap.tests.icon-identity.\(UUID().uuidString)"
+    defer { try? KeychainDataStore(service: service, useDataProtectionKeychain: false).removeAll() }
+    let identity = try MacTLSIdentityStore(service: service, useDataProtectionKeychain: false).loadOrCreate()
+    let renderer = WorkspaceAppIconRenderer()
+    let png = try #require(await renderer.png(
+        forBundleAt: URL(filePath: "/System/Applications/Calculator.app"), pixels: AppIconSize.pixels
+    ))
+    let listener = try PairingTLSListener(identity: identity.identity) { request in
+        guard case let .appIcon(_, _, iconKey) = request, iconKey == "icon-v1-calculator" else {
+            return .rejected(.iconUnavailable)
+        }
+        return .appIcon(macID: identity.macID, iconKey: iconKey, png: png)
+    }
+    let port = try await listener.start()
+    defer { listener.cancel() }
+
+    let response = try await PairingTLSClient().request(
+        .appIcon(deviceID: "ipad-1", credential: .init(value: "credential"), iconKey: "icon-v1-calculator"),
+        host: "127.0.0.1", port: port, pinnedFingerprint: identity.fingerprint
+    )
+    guard case let .appIcon(macID, iconKey, received) = response else {
+        Issue.record("Expected an icon reply")
+        return
+    }
+    #expect(macID == identity.macID)
+    #expect(iconKey == "icon-v1-calculator")
+    #expect(received == png)
+    let image = try #require(NSBitmapImageRep(data: received))
+    #expect(image.pixelsWide == AppIconSize.pixels)
+    #expect(image.pixelsHigh == AppIconSize.pixels)
 }

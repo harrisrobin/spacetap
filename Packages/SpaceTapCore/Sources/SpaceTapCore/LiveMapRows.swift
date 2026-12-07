@@ -25,6 +25,8 @@ public struct LiveMapRows: Equatable, Sendable {
         /// shows a neutral placeholder.
         public let initial: String?
         public let appName: String
+        /// The icon to show in place of the initial once the iPad has it.
+        public let iconKey: String?
         public let isFocused: Bool
         public let accessibilityLabel: String
     }
@@ -82,6 +84,7 @@ public struct LiveMapRows: Equatable, Sendable {
         return Tile(
             initial: tile.app.map { initial(of: $0.name) },
             appName: tile.appName,
+            iconKey: tile.app?.iconKey,
             isFocused: tile.isFocused,
             accessibilityLabel: spoken.joined(separator: ", ")
         )

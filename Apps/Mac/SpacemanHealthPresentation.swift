@@ -113,6 +113,8 @@ final class SpacemanHealthPresentation {
     private var mapReadReleasesReplyWaiters = false
     private var mapRevision: UInt64 = 0
     private var currentMap: LiveMapUpdate?
+    private var currentIconSources: [String: URL] = [:]
+    private let iconRenderer: any AppIconRendering
     private let mapFreshness: Duration
     private var mapReadAt: Duration?
     private var mapWatchStartedAt: Duration?
@@ -136,8 +138,10 @@ final class SpacemanHealthPresentation {
         modeFreshnessBudget: Duration = .seconds(6),
         mapFreshness: Duration = .seconds(6),
         mapReader: (any LiveMapReading)? = nil,
-        session: any WorkspaceMapSessionSource = CurrentMacSessionSource()
+        session: any WorkspaceMapSessionSource = CurrentMacSessionSource(),
+        iconRenderer: any AppIconRendering = WorkspaceAppIconRenderer()
     ) {
+        self.iconRenderer = iconRenderer
         self.mapFreshness = mapFreshness
         self.session = session
         self.source = source
@@ -322,7 +326,20 @@ final class SpacemanHealthPresentation {
         macLocked = true
         mapLockGeneration += 1
         currentMap = nil
+        currentIconSources = [:]
         mapReadAt = nil
+    }
+
+    /// An icon only for a key in the current map, so a paired iPad cannot use
+    /// keys to learn what else is installed. Asking does not count as watching.
+    func appIconRequested(iconKey: String) async -> Data? {
+        guard await session.isAvailable() else {
+            sessionLocked()
+            return nil
+        }
+        guard !macLocked, let bundle = currentIconSources[iconKey],
+              currentMap?.map.iconKeys.contains(iconKey) == true else { return nil }
+        return await iconRenderer.png(forBundleAt: bundle, pixels: AppIconSize.pixels)
     }
 
     /// Unlocking starts the watch over with an immediate fresh read.
@@ -385,6 +402,7 @@ final class SpacemanHealthPresentation {
         mapWatchHasResult = true
         if let result {
             mapReadAt = finishedAt
+            currentIconSources = result.iconSources
             if result.map != currentMap?.map {
                 mapRevision += 1
                 currentMap = LiveMapUpdate(

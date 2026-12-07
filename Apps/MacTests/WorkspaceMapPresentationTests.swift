@@ -30,7 +30,7 @@ func failedRefreshPresentation() {
 
 @Test("fullscreen presentation keeps every stacked tile inspectable")
 func fullscreenPresentation() {
-    let notes = WorkspaceMapApp(name: "Notes", bundleIdentifier: nil)
+    let notes = WorkspaceMapApp(name: "Notes", iconKey: nil)
     let first = WorkspaceMapTile(slotID: 11, app: notes, frame: .init(x: 0, y: 0, width: 1, height: 1), isFocused: false)
     let second = WorkspaceMapTile(slotID: 12, app: notes, frame: .init(x: 0, y: 0, width: 1, height: 1), isFocused: false)
     #expect([first, second].map(WorkspaceMapPresentation.fullscreenTileLabel) == ["Notes · Slot 11", "Notes · Slot 12"])

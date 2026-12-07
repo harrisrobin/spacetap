@@ -9,6 +9,8 @@ final class LiveMapView: UIView {
     private var rowsByID: [String: LiveMapRows.Row] = [:]
     private var sectionTitles: [String: String] = [:]
     private(set) var rows: LiveMapRows?
+    /// Supplies an app's icon by key once the iPad holds it.
+    var icon: (String) -> UIImage? = { _ in nil }
 
     /// A dimmed map stays in view for context while its accuracy is in doubt.
     /// VoiceOver hears the same doubt on every row.
@@ -41,7 +43,7 @@ final class LiveMapView: UIView {
 
         let rowRegistration = UICollectionView.CellRegistration<LiveMapRowCell, String> { [weak self] cell, _, id in
             guard let self, let row = rowsByID[id] else { return }
-            cell.configure(row)
+            cell.configure(row, icon: icon)
             cell.isDimmed = isDimmed
         }
         dataSource = UICollectionViewDiffableDataSource(collectionView: collectionView) { collectionView, indexPath, id in
@@ -83,6 +85,15 @@ final class LiveMapView: UIView {
             previous[id].flatMap { $0 == row ? nil : id }
         }
         snapshot.reconfigureItems(changed)
+        dataSource.apply(snapshot, animatingDifferences: false)
+    }
+
+    /// Redraws only the rows with a tile whose icon just arrived.
+    func iconsArrived(_ keys: Set<String>) {
+        let affected = rowsByID.values.filter { row in row.tiles.contains { $0.iconKey.map(keys.contains) == true } }
+        guard !affected.isEmpty else { return }
+        var snapshot = dataSource.snapshot()
+        snapshot.reconfigureItems(affected.map(\.id))
         dataSource.apply(snapshot, animatingDifferences: false)
     }
 
@@ -158,11 +169,11 @@ final class LiveMapRowCell: UICollectionViewListCell {
     var tilesScroll: Bool { strip.contentSize.width > strip.bounds.width + 0.5 }
     var tileViews: [LiveMapTileView] { tiles.arrangedSubviews.compactMap { $0 as? LiveMapTileView } }
 
-    func configure(_ row: LiveMapRows.Row) {
+    func configure(_ row: LiveMapRows.Row, icon: (String) -> UIImage? = { _ in nil }) {
         heading.text = row.heading
         tiles.arrangedSubviews.forEach { $0.removeFromSuperview() }
         for tile in row.tiles {
-            let view = LiveMapTileView(tile)
+            let view = LiveMapTileView(tile, icon: tile.iconKey.flatMap(icon))
             view.accessibilityValue = isDimmed ? "Out of date" : nil
             tiles.addArrangedSubview(view)
         }
@@ -175,10 +186,14 @@ final class LiveMapRowCell: UICollectionViewListCell {
 final class LiveMapTileView: UIView {
     let tile: LiveMapRows.Tile
     private let initial = UILabel()
+    private let iconView = UIImageView()
     private let placeholderBorder = CAShapeLayer()
     private var side: NSLayoutConstraint!
 
-    init(_ tile: LiveMapRows.Tile) {
+    /// Whether the tile shows the app's icon rather than its initial.
+    var showsIcon: Bool { iconView.image != nil }
+
+    init(_ tile: LiveMapRows.Tile, icon: UIImage? = nil) {
         self.tile = tile
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
@@ -192,7 +207,19 @@ final class LiveMapTileView: UIView {
         initial.translatesAutoresizingMaskIntoConstraints = false
         addSubview(initial)
 
-        if tile.initial == nil {
+        if tile.initial != nil, let icon {
+            iconView.image = icon
+            iconView.contentMode = .scaleAspectFit
+            iconView.translatesAutoresizingMaskIntoConstraints = false
+            initial.isHidden = true
+            addSubview(iconView)
+            NSLayoutConstraint.activate([
+                iconView.leadingAnchor.constraint(equalTo: leadingAnchor),
+                iconView.trailingAnchor.constraint(equalTo: trailingAnchor),
+                iconView.topAnchor.constraint(equalTo: topAnchor),
+                iconView.bottomAnchor.constraint(equalTo: bottomAnchor),
+            ])
+        } else if tile.initial == nil {
             // A window Spaceman cannot identify keeps its place as a neutral outline.
             placeholderBorder.fillColor = nil
             placeholderBorder.lineWidth = 1.5

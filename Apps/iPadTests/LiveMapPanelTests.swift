@@ -6,7 +6,7 @@ import UIKit
 
 private let session = UUID()
 
-private func app(_ name: String) -> WorkspaceMapApp { .init(name: name, bundleIdentifier: nil) }
+private func app(_ name: String) -> WorkspaceMapApp { .init(name: name, iconKey: nil) }
 
 private func tile(
     _ name: String?, slot: UInt64? = nil,

@@ -5,7 +5,7 @@ import Testing
 private func tile(_ name: String?, x: Double, y: Double, width: Double = 0.5, height: Double = 0.5) -> WorkspaceMapTile {
     WorkspaceMapTile(
         slotID: nil,
-        app: name.map { WorkspaceMapApp(name: $0, bundleIdentifier: nil) },
+        app: name.map { WorkspaceMapApp(name: $0, iconKey: nil) },
         frame: .init(x: x, y: y, width: width, height: height),
         isFocused: false
     )

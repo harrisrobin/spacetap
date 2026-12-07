@@ -141,6 +141,6 @@ func duplicateSavedPhysicalWindowsAreIgnoredForLiveSlots() throws {
 
     let tile = try WorkspaceMapCapture().capture(input).displays[0].workspaces[0].tiles[0]
     #expect(tile.slotID == nil)
-    #expect(tile.app == WorkspaceMapApp(name: "Editor", bundleIdentifier: "editor"))
+    #expect(tile.app?.name == "Editor")
     #expect(tile.isFocused)
 }

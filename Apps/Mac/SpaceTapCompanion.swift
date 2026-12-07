@@ -38,6 +38,8 @@ private final class CompanionDelegate: NSObject, NSApplicationDelegate, NSMenuDe
         do {
             pairing = try MacPairingService { [health] requestID, observerID, heldMap in
                 await health.remoteHealthRequested(requestID: requestID, observerID: observerID, heldMap: heldMap)
+            } iconProvider: { [health] iconKey in
+                await health.appIconRequested(iconKey: iconKey)
             } accessRevoked: { [health] observerID in
                 health.remoteAccessRevoked(observerID: observerID)
             }

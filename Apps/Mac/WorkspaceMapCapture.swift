@@ -7,12 +7,15 @@ public nonisolated struct SpacemanApplication: Sendable {
     public let launchedAt: UInt64?
     public let name: String
     public let bundleIdentifier: String?
+    /// Names the app's current icon; see `AppIconKey`.
+    public let iconKey: String?
 
-    public init(pid: Int, launchedAt: UInt64? = nil, name: String, bundleIdentifier: String?) {
+    public init(pid: Int, launchedAt: UInt64? = nil, name: String, bundleIdentifier: String?, iconKey: String? = nil) {
         self.pid = pid
         self.launchedAt = launchedAt
         self.name = name
         self.bundleIdentifier = bundleIdentifier
+        self.iconKey = iconKey
     }
 }
 
@@ -372,7 +375,7 @@ nonisolated private extension Decimal {
 }
 
 nonisolated extension SpacemanApplication {
-    var mapApp: WorkspaceMapApp { WorkspaceMapApp(name: name, bundleIdentifier: bundleIdentifier) }
+    var mapApp: WorkspaceMapApp { WorkspaceMapApp(name: name, iconKey: iconKey) }
 }
 
 nonisolated extension [SpacemanApplication] {

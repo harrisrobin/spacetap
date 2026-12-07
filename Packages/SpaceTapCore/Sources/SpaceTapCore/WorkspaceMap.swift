@@ -69,12 +69,20 @@ public struct WorkspaceMapTile: Codable, Equatable, Sendable {
 
 public struct WorkspaceMapApp: Codable, Equatable, Sendable {
     public let name: String
-    public let bundleIdentifier: String?
+    /// Names the app's current icon. It changes when the icon does, and the
+    /// Mac serves an icon only for a key in its current map. Nil when the app
+    /// has no icon to fetch.
+    public let iconKey: String?
 
-    public init(name: String, bundleIdentifier: String?) {
+    public init(name: String, iconKey: String?) {
         self.name = name
-        self.bundleIdentifier = bundleIdentifier
+        self.iconKey = iconKey
     }
+}
+
+/// The one pixel size the Mac renders app icons at.
+public enum AppIconSize {
+    public static let pixels = 128
 }
 
 public struct WorkspaceMapFrame: Codable, Equatable, Sendable {

@@ -9,6 +9,8 @@ func makeController(
     sender: any PairingRequestSending,
     recorder: StatusRecorder,
     maps: MapRecorder? = nil,
+    icons: AppIconCache? = nil,
+    attemptTimeout: Duration = .seconds(2),
     discovery: any PairingPeerDiscovering = EmptyDiscovery()
 ) -> RemoteHealthController {
     let controller = RemoteHealthController(
@@ -20,6 +22,8 @@ func makeController(
         discovery: discovery,
         now: { clock.now },
         sleepUntil: { try await clock.sleep(until: $0) },
+        icons: icons,
+        attemptTimeout: attemptTimeout,
         statusDidChange: { recorder.record($0) },
         credentialWasRejected: {},
         identityChanged: {}
@@ -121,6 +125,10 @@ actor ControlledHealthSender: PairingRequestSending {
     private let cancelsRequests: Bool
     private(set) var requestCount = 0
     private(set) var requests: [PairingWireRequest] = []
+    /// Icon requests by key, kept apart from health requests.
+    private(set) var iconRequests: [String] = []
+    private var iconResponder: (@Sendable (String) async throws -> PairingWireResponse)?
+    private var iconWaiters: [(Int, CheckedContinuation<Void, Never>)] = []
     private var cancellationCount = 0
     private var continuations: [Int: CheckedContinuation<PairingWireResponse, Error>] = [:]
     private var requestWaiters: [(Int, CheckedContinuation<Void, Never>)] = []
@@ -135,6 +143,14 @@ actor ControlledHealthSender: PairingRequestSending {
         endpoint: PairingConnectionEndpoint,
         pinnedFingerprint: String
     ) async throws -> PairingWireResponse {
+        if case let .appIcon(_, _, key) = request {
+            iconRequests.append(key)
+            let ready = iconWaiters.filter { iconRequests.count >= $0.0 }
+            iconWaiters.removeAll { iconRequests.count >= $0.0 }
+            ready.forEach { $0.1.resume() }
+            guard let iconResponder else { throw PairingTransportError.connectionFailed }
+            return try await iconResponder(key)
+        }
         requestCount += 1
         requests.append(request)
         let index = requestCount
@@ -146,6 +162,15 @@ actor ControlledHealthSender: PairingRequestSending {
         } onCancel: {
             Task { await self.handleCancellation(index) }
         }
+    }
+
+    func answerIcons(with responder: @escaping @Sendable (String) async throws -> PairingWireResponse) {
+        iconResponder = responder
+    }
+
+    func waitForIconRequests(_ expected: Int) async {
+        guard iconRequests.count < expected else { return }
+        await withCheckedContinuation { iconWaiters.append((expected, $0)) }
     }
 
     func waitForRequests(_ expected: Int) async {

@@ -348,12 +348,12 @@ actor TestMapReader: LiveMapReading {
         #expect(reached, "Timed out waiting for map read \(count)")
     }
 
-    func finishRead(with map: WorkspaceMap) {
+    func finishRead(with map: WorkspaceMap, iconSources: [String: URL] = [:]) {
         guard !continuations.isEmpty else {
             Issue.record("No map read is waiting")
             return
         }
-        continuations.removeFirst().resume(returning: LiveMapRead(map: map))
+        continuations.removeFirst().resume(returning: LiveMapRead(map: map, iconSources: iconSources))
     }
 
     func failRead() {
@@ -380,7 +380,7 @@ func testMap(onScreen: String, apps: [String] = ["Notes"]) -> WorkspaceMap {
                 tiles: label == "1" ? apps.enumerated().map { index, name in
                     .init(
                         slotID: UInt64(index + 1),
-                        app: .init(name: name, bundleIdentifier: nil),
+                        app: .init(name: name, iconKey: "icon-\(name)"),
                         frame: .init(x: Double(index) / Double(apps.count), y: 0, width: 1 / Double(apps.count), height: 1),
                         isFocused: false
                     )
@@ -413,4 +413,14 @@ actor TestSessionSource: WorkspaceMapSessionSource {
     func isAvailable() -> Bool { available }
 
     func setLocked(_ locked: Bool) { available = !locked }
+}
+
+/// Renders a stand-in icon and records what it was asked for.
+actor TestIconRenderer: AppIconRendering {
+    private(set) var rendered: [(bundle: URL, pixels: Int)] = []
+
+    func png(forBundleAt bundleURL: URL, pixels: Int) async -> Data? {
+        rendered.append((bundleURL, pixels))
+        return Data("icon of \(bundleURL.lastPathComponent)".utf8)
+    }
 }

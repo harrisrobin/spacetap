@@ -16,7 +16,7 @@ func healthChangesPreserveRenderedMap() async throws {
                     tileDetailsAvailable: true,
                     tiles: [.init(
                         slotID: 7,
-                        app: .init(name: "Notes", bundleIdentifier: "com.apple.Notes"),
+                        app: .init(name: "Notes", iconKey: nil),
                         frame: .init(x: 0, y: 0, width: 1, height: 1),
                         isFocused: true
                     )],

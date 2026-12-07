@@ -13,6 +13,8 @@ public enum PairingWireRequest: Codable, Sendable {
     /// `heldMap` names the live map version the iPad holds, so the Mac can
     /// leave an unchanged map out of its reply.
     case health(deviceID: String, credential: PairingCredential, requestID: UInt64, heldMap: SnapshotVersion?)
+    /// One app icon by key. It does not count as watching the map.
+    case appIcon(deviceID: String, credential: PairingCredential, iconKey: String)
 }
 
 /// Bounds on one framed message. iPad requests stay small. Mac replies may
@@ -26,6 +28,8 @@ public enum PairingWireResponse: Codable, Sendable {
     case paired(macID: String, macName: String, credential: PairingCredential)
     case authenticated(macID: String, macName: String)
     case health(macID: String, macName: String, reply: RemoteHealthReply)
+    /// A PNG of `AppIconSize.pixels` square.
+    case appIcon(macID: String, iconKey: String, png: Data)
     case rejected(PairingWireRejection)
 }
 
@@ -35,6 +39,8 @@ public enum PairingWireRejection: String, Codable, Sendable {
     case invitationReplaced
     case invitationSpent
     case credentialRejected
+    /// The key names no app in the Mac's current map.
+    case iconUnavailable
 }
 
 public enum PairingTransportError: Error, Equatable, Sendable {
@@ -185,7 +191,7 @@ private extension PairingWireRequest {
     var authenticatedDeviceID: String? {
         switch self {
         case .redeem: nil
-        case let .authenticate(deviceID, _), let .health(deviceID, _, _, _): deviceID
+        case let .authenticate(deviceID, _), let .health(deviceID, _, _, _), let .appIcon(deviceID, _, _): deviceID
         }
     }
 }

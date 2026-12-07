@@ -5,6 +5,7 @@ import SystemConfiguration
 
 actor MacPairingService {
     typealias HealthProvider = @MainActor @Sendable (UInt64, String, SnapshotVersion?) async -> RemoteHealthReply
+    typealias IconProvider = @MainActor @Sendable (String) async -> Data?
     struct Started: Sendable {
         let invitation: PairingInvitation
         let pairedDevices: [PairingDevice]
@@ -18,10 +19,12 @@ actor MacPairingService {
     private var port: UInt16?
     private let stablePort: UInt16 = 58_431
     private let healthProvider: HealthProvider
+    private let iconProvider: IconProvider
     private let accessRevoked: @MainActor @Sendable (String) -> Void
 
     init(
         healthProvider: @escaping HealthProvider,
+        iconProvider: @escaping IconProvider,
         accessRevoked: @escaping @MainActor @Sendable (String) -> Void
     ) throws {
         identity = try MacTLSIdentityStore().loadOrCreate()
@@ -31,6 +34,7 @@ actor MacPairingService {
         authority = PairingAuthority(state: try persistence.load(), persistence: persistence)
         macName = Host.current().localizedName ?? "Mac"
         self.healthProvider = healthProvider
+        self.iconProvider = iconProvider
         self.accessRevoked = accessRevoked
     }
 
@@ -65,6 +69,7 @@ actor MacPairingService {
         let identity = identity
         let macName = macName
         let healthProvider = healthProvider
+        let iconProvider = iconProvider
         let listener = try PairingTLSListener(
             identity: identity.identity,
             port: stablePort,
@@ -104,6 +109,19 @@ actor MacPairingService {
                     return .rejected(.credentialRejected)
                 }
                 return Self.bounded(.health(macID: identity.macID, macName: macName, reply: reply))
+            case let .appIcon(deviceID, credential, iconKey):
+                guard deviceID.utf8.count <= 128, credential.value.utf8.count <= 128,
+                      !iconKey.isEmpty, iconKey.utf8.count <= 128 else {
+                    return .rejected(.invalidRequest)
+                }
+                guard await authority.authenticate(deviceID: deviceID, credential: credential) else {
+                    return .rejected(.credentialRejected)
+                }
+                guard let png = await iconProvider(iconKey) else { return .rejected(.iconUnavailable) }
+                guard await authority.authenticate(deviceID: deviceID, credential: credential) else {
+                    return .rejected(.credentialRejected)
+                }
+                return .appIcon(macID: identity.macID, iconKey: iconKey, png: png)
             }
         }
         let startedPort = try await listener.start()
