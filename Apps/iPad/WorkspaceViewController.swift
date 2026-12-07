@@ -51,6 +51,7 @@ final class WorkspaceViewController: UIViewController {
         liveMap.translatesAutoresizingMaskIntoConstraints = false
         liveMap.isHidden = true
         liveMap.icon = { [icons] key in icons.image(for: key) }
+        liveMap.onTap = { [weak self] target in self?.remoteHealth?.tap(target) }
         view.addSubview(liveMap)
         let safeArea = view.safeAreaLayoutGuide
         NSLayoutConstraint.activate([
@@ -186,6 +187,7 @@ final class WorkspaceViewController: UIViewController {
         }
         remoteHealth?.mapDidChange = { [weak self] map in self?.showMap(map) }
         remoteHealth?.iconsDidArrive = { [weak self] keys in self?.liveMap.iconsArrived(keys) }
+        remoteHealth?.tapsDidChange = { [weak self] taps in self?.showTaps(taps) }
         if panelIsActive { remoteHealth?.start() }
     }
 
@@ -201,6 +203,10 @@ final class WorkspaceViewController: UIViewController {
         liveMap.isHidden = !visible
         NSLayoutConstraint.deactivate(visible ? centeredLayout : mapLayout)
         NSLayoutConstraint.activate(visible ? mapLayout : centeredLayout)
+    }
+
+    func showTaps(_ taps: TapAvailability) {
+        liveMap.showTaps(taps)
     }
 
     private func pairingWasRevoked() {

@@ -15,6 +15,8 @@ public enum PairingWireRequest: Codable, Sendable {
     case health(deviceID: String, credential: PairingCredential, requestID: UInt64, heldMap: SnapshotVersion?)
     /// One app icon by key. It does not count as watching the map.
     case appIcon(deviceID: String, credential: PairingCredential, iconKey: String)
+    /// A **tap**. Its reply carries the outcome and the evidence of a health reply.
+    case tap(deviceID: String, credential: PairingCredential, tap: TapRequest)
 }
 
 /// Bounds on one framed message. iPad requests stay small. Mac replies may
@@ -30,6 +32,7 @@ public enum PairingWireResponse: Codable, Sendable {
     case health(macID: String, macName: String, reply: RemoteHealthReply)
     /// A PNG of `AppIconSize.pixels` square.
     case appIcon(macID: String, iconKey: String, png: Data)
+    case tap(macID: String, macName: String, outcome: TapOutcome, reply: RemoteHealthReply)
     case rejected(PairingWireRejection)
 }
 
@@ -191,7 +194,8 @@ private extension PairingWireRequest {
     var authenticatedDeviceID: String? {
         switch self {
         case .redeem: nil
-        case let .authenticate(deviceID, _), let .health(deviceID, _, _, _), let .appIcon(deviceID, _, _): deviceID
+        case let .authenticate(deviceID, _), let .health(deviceID, _, _, _), let .appIcon(deviceID, _, _),
+             let .tap(deviceID, _, _): deviceID
         }
     }
 }

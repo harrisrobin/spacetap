@@ -27,7 +27,9 @@ private final class CompanionDelegate: NSObject, NSApplicationDelegate, NSMenuDe
     private let health = SpacemanHealthPresentation(
         source: InstalledSpacemanHealthSource(),
         mapReader: InstalledSpacemanMapReader(),
-        session: CurrentMacSessionSource()
+        session: CurrentMacSessionSource(),
+        tapCommands: InstalledSpacemanTapDriver(),
+        tapObserver: InstalledSpacemanTapDriver()
     )
     private lazy var workspaceMap = WorkspaceMapWindowController(
         source: InstalledSpacemanSnapshotSource(),
@@ -40,6 +42,9 @@ private final class CompanionDelegate: NSObject, NSApplicationDelegate, NSMenuDe
                 await health.remoteHealthRequested(requestID: requestID, observerID: observerID, heldMap: heldMap)
             } iconProvider: { [health] iconKey in
                 await health.appIconRequested(iconKey: iconKey)
+            } tapProvider: { [health] tap, observerID in
+                // Taps never bring the companion forward: only Spaceman moves focus.
+                await health.remoteTapRequested(tap, observerID: observerID)
             } accessRevoked: { [health] observerID in
                 health.remoteAccessRevoked(observerID: observerID)
             }

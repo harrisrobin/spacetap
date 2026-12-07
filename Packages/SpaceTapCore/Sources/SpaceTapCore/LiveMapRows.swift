@@ -20,6 +20,8 @@ public struct LiveMapRows: Equatable, Sendable {
         public let tiles: [Tile]
         /// Said instead of tiles when a workspace shows none.
         public let detail: String?
+        /// What a tap on the heading asks for; nil for a **view only** row.
+        public let target: TapTarget?
 
         public var heading: String { ([title] + markers).joined(separator: " · ") }
     }
@@ -86,7 +88,8 @@ public struct LiveMapRows: Equatable, Sendable {
             },
             detail: ordered.isEmpty
                 ? (workspace.tileDetailsAvailable ? noTiledWindows : tileDetailsUnavailable)
-                : nil
+                : nil,
+            target: workspace.acceptsTaps ? .workspace(display: displayID, label: workspace.label) : nil
         )
     }
 

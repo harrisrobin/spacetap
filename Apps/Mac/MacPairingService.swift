@@ -6,6 +6,7 @@ import SystemConfiguration
 actor MacPairingService {
     typealias HealthProvider = @MainActor @Sendable (UInt64, String, SnapshotVersion?) async -> RemoteHealthReply
     typealias IconProvider = @MainActor @Sendable (String) async -> Data?
+    typealias TapProvider = @MainActor @Sendable (TapRequest, String) async -> (TapOutcome, RemoteHealthReply)
     struct Started: Sendable {
         let invitation: PairingInvitation
         let pairedDevices: [PairingDevice]
@@ -20,11 +21,13 @@ actor MacPairingService {
     private let stablePort: UInt16 = 58_431
     private let healthProvider: HealthProvider
     private let iconProvider: IconProvider
+    private let tapProvider: TapProvider
     private let accessRevoked: @MainActor @Sendable (String) -> Void
 
     init(
         healthProvider: @escaping HealthProvider,
         iconProvider: @escaping IconProvider,
+        tapProvider: @escaping TapProvider,
         accessRevoked: @escaping @MainActor @Sendable (String) -> Void
     ) throws {
         identity = try MacTLSIdentityStore().loadOrCreate()
@@ -35,6 +38,7 @@ actor MacPairingService {
         macName = Host.current().localizedName ?? "Mac"
         self.healthProvider = healthProvider
         self.iconProvider = iconProvider
+        self.tapProvider = tapProvider
         self.accessRevoked = accessRevoked
     }
 
@@ -70,64 +74,95 @@ actor MacPairingService {
         let macName = macName
         let healthProvider = healthProvider
         let iconProvider = iconProvider
+        let tapProvider = tapProvider
         let listener = try PairingTLSListener(
             identity: identity.identity,
             port: stablePort,
             advertisedServiceName: macName
         ) { request in
-            switch request {
-            case let .redeem(device, invitationSecret, recoveryCredential):
-                guard Self.valid(device: device, secret: invitationSecret) else { return .rejected(.invalidRequest) }
-                do {
-                    let credential = try await authority.redeem(
-                        invitationSecret: invitationSecret,
-                        device: device,
-                        recoveryCredential: recoveryCredential
-                    )
-                    return .paired(macID: identity.macID, macName: macName, credential: credential)
-                } catch let error as PairingError {
-                    return .rejected(Self.rejection(for: error))
-                } catch {
-                    return .rejected(.invalidRequest)
-                }
-            case let .authenticate(deviceID, credential):
-                guard deviceID.utf8.count <= 128, credential.value.utf8.count <= 128 else {
-                    return .rejected(.invalidRequest)
-                }
-                return await authority.authenticate(deviceID: deviceID, credential: credential)
-                    ? .authenticated(macID: identity.macID, macName: macName)
-                    : .rejected(.credentialRejected)
-            case let .health(deviceID, credential, requestID, heldMap):
-                guard deviceID.utf8.count <= 128, credential.value.utf8.count <= 128 else {
-                    return .rejected(.invalidRequest)
-                }
-                guard await authority.authenticate(deviceID: deviceID, credential: credential) else {
-                    return .rejected(.credentialRejected)
-                }
-                let reply = await healthProvider(requestID, deviceID, heldMap)
-                guard await authority.authenticate(deviceID: deviceID, credential: credential) else {
-                    return .rejected(.credentialRejected)
-                }
-                return Self.bounded(.health(macID: identity.macID, macName: macName, reply: reply))
-            case let .appIcon(deviceID, credential, iconKey):
-                guard deviceID.utf8.count <= 128, credential.value.utf8.count <= 128,
-                      !iconKey.isEmpty, iconKey.utf8.count <= 128 else {
-                    return .rejected(.invalidRequest)
-                }
-                guard await authority.authenticate(deviceID: deviceID, credential: credential) else {
-                    return .rejected(.credentialRejected)
-                }
-                guard let png = await iconProvider(iconKey) else { return .rejected(.iconUnavailable) }
-                guard await authority.authenticate(deviceID: deviceID, credential: credential) else {
-                    return .rejected(.credentialRejected)
-                }
-                return .appIcon(macID: identity.macID, iconKey: iconKey, png: png)
-            }
+            await Self.respond(
+                to: request, authority: authority, macID: identity.macID, macName: macName,
+                health: healthProvider, icon: iconProvider, tap: tapProvider
+            )
         }
         let startedPort = try await listener.start()
         self.listener = listener
         port = startedPort
         return startedPort
+    }
+
+    /// Answers one request from an iPad. Every request but a redemption needs
+    /// a paired device's credential, checked again before the answer goes out.
+    static func respond(
+        to request: PairingWireRequest,
+        authority: PairingAuthority,
+        macID: String,
+        macName: String,
+        health healthProvider: HealthProvider,
+        icon iconProvider: IconProvider,
+        tap tapProvider: TapProvider
+    ) async -> PairingWireResponse {
+        switch request {
+        case let .redeem(device, invitationSecret, recoveryCredential):
+            guard Self.valid(device: device, secret: invitationSecret) else { return .rejected(.invalidRequest) }
+            do {
+                let credential = try await authority.redeem(
+                    invitationSecret: invitationSecret,
+                    device: device,
+                    recoveryCredential: recoveryCredential
+                )
+                return .paired(macID: macID, macName: macName, credential: credential)
+            } catch let error as PairingError {
+                return .rejected(Self.rejection(for: error))
+            } catch {
+                return .rejected(.invalidRequest)
+            }
+        case let .authenticate(deviceID, credential):
+            guard deviceID.utf8.count <= 128, credential.value.utf8.count <= 128 else {
+                return .rejected(.invalidRequest)
+            }
+            return await authority.authenticate(deviceID: deviceID, credential: credential)
+                ? .authenticated(macID: macID, macName: macName)
+                : .rejected(.credentialRejected)
+        case let .health(deviceID, credential, requestID, heldMap):
+            guard deviceID.utf8.count <= 128, credential.value.utf8.count <= 128 else {
+                return .rejected(.invalidRequest)
+            }
+            guard await authority.authenticate(deviceID: deviceID, credential: credential) else {
+                return .rejected(.credentialRejected)
+            }
+            let reply = await healthProvider(requestID, deviceID, heldMap)
+            guard await authority.authenticate(deviceID: deviceID, credential: credential) else {
+                return .rejected(.credentialRejected)
+            }
+            return Self.bounded(.health(macID: macID, macName: macName, reply: reply))
+        case let .appIcon(deviceID, credential, iconKey):
+            guard deviceID.utf8.count <= 128, credential.value.utf8.count <= 128,
+                  !iconKey.isEmpty, iconKey.utf8.count <= 128 else {
+                return .rejected(.invalidRequest)
+            }
+            guard await authority.authenticate(deviceID: deviceID, credential: credential) else {
+                return .rejected(.credentialRejected)
+            }
+            guard let png = await iconProvider(iconKey) else { return .rejected(.iconUnavailable) }
+            guard await authority.authenticate(deviceID: deviceID, credential: credential) else {
+                return .rejected(.credentialRejected)
+            }
+            return .appIcon(macID: macID, iconKey: iconKey, png: png)
+        case let .tap(deviceID, credential, tap):
+            guard deviceID.utf8.count <= 128, credential.value.utf8.count <= 128, tap.isWellFormed else {
+                return .rejected(.invalidRequest)
+            }
+            // A revoked iPad's taps reach nothing.
+            guard await authority.authenticate(deviceID: deviceID, credential: credential) else {
+                return .rejected(.credentialRejected)
+            }
+            let (outcome, reply) = await tapProvider(tap, deviceID)
+            guard await authority.authenticate(deviceID: deviceID, credential: credential) else {
+                return .rejected(.credentialRejected)
+            }
+            return Self.bounded(.tap(macID: macID, macName: macName, outcome: outcome, reply: reply))
+        }
     }
 
     private static func localIPv4Address() -> String? {
@@ -164,10 +199,23 @@ actor MacPairingService {
     /// A map too large for one reply is left out, so health still answers, and
     /// the reply reports the map unavailable.
     static func bounded(_ response: PairingWireResponse) -> PairingWireResponse {
-        guard case let .health(macID, macName, reply) = response, reply.mapUpdate != nil,
+        let reply: RemoteHealthReply
+        switch response {
+        case let .health(_, _, health): reply = health
+        case let .tap(_, _, _, health): reply = health
+        default: return response
+        }
+        guard reply.mapUpdate != nil,
               let size = try? JSONEncoder().encode(response).count,
               size > PairingWireLimits.reply else { return response }
-        return .health(macID: macID, macName: macName, reply: reply.withoutMapUpdate())
+        return switch response {
+        case let .tap(macID, macName, outcome, _):
+            .tap(macID: macID, macName: macName, outcome: outcome, reply: reply.withoutMapUpdate())
+        case let .health(macID, macName, _):
+            .health(macID: macID, macName: macName, reply: reply.withoutMapUpdate())
+        default:
+            response
+        }
     }
 
     private static func valid(device: PairingDevice, secret: String) -> Bool {

@@ -5,6 +5,11 @@ nonisolated struct PhysicalWindowIdentity: Equatable, Hashable, Sendable {
     let app: AppIncarnation
     let windowID: UInt32
 
+    init(app: AppIncarnation, windowID: UInt32) {
+        self.app = app
+        self.windowID = windowID
+    }
+
     init?(_ raw: [String: Any]) {
         guard let app = raw["app"] as? [String: Any],
               let pid = integer(app["pid"]), (1...Int(Int32.max)).contains(pid),

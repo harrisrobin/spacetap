@@ -1,6 +1,12 @@
 import Foundation
 import SpaceTapCore
 
+/// Which map targets the panel may offer, and the one waiting for its answer.
+struct TapAvailability: Equatable {
+    var enabled = false
+    var pending: TapTarget?
+}
+
 @MainActor
 final class RemoteHealthController {
     private let pairing: SavedPairing
@@ -11,6 +17,9 @@ final class RemoteHealthController {
     private var nextRequestID: UInt64 = 1
     private var generation = 0
     private let recovery: PairingConnectionFlow
+    /// Taps go straight to one endpoint through this, never through the
+    /// recovery flow, which may try more than one.
+    private let sender: any PairingRequestSending
     private let fallback: PairingConnectionEndpoint
     private var resolvedEndpoint: PairingConnectionEndpoint
     private let nowProvider: @Sendable () -> Duration
@@ -21,7 +30,13 @@ final class RemoteHealthController {
     private var iconsAskedThisActivation: Set<String> = []
     private var iconQueue: [String] = []
     private var iconTask: Task<Void, Never>?
+    private var tapTask: Task<Void, Never>?
+    private var tapTimeoutTask: Task<Void, Never>?
+    private var publishedTaps = TapAvailability()
+    /// How long the iPad waits for a tap's answer before calling it unconfirmed.
+    private let tapWait: Duration
     var statusDidChange: (String) -> Void
+    var tapsDidChange: (TapAvailability) -> Void = { _ in }
     var mapDidChange: (LiveMapPresentation) -> Void = { _ in }
     var iconsDidArrive: (Set<String>) -> Void = { _ in }
     var credentialWasRejected: () -> Void
@@ -56,16 +71,19 @@ final class RemoteHealthController {
         sleepUntil: @escaping @Sendable (Duration) async throws -> Void,
         icons: AppIconCache? = nil,
         attemptTimeout: Duration = .seconds(2),
+        tapWait: Duration = .seconds(4),
         statusDidChange: @escaping (String) -> Void,
         credentialWasRejected: @escaping () -> Void,
         identityChanged: @escaping () -> Void
     ) {
         self.pairing = pairing
         self.icons = icons
+        self.tapWait = tapWait
         let fallback = PairingConnectionEndpoint.hostPort(host: pairing.host, port: pairing.port)
         self.fallback = fallback
         resolvedEndpoint = fallback
         recovery = PairingConnectionFlow(discovery: discovery, sender: sender, attemptTimeout: attemptTimeout)
+        self.sender = sender
         nowProvider = now
         self.sleepUntil = sleepUntil
         state = RemoteHealthState(macName: pairing.macName)
@@ -97,6 +115,13 @@ final class RemoteHealthController {
 
     func stop() {
         generation += 1
+        // A tap pending when the panel leaves the foreground ends without a label.
+        if state.pendingTap != nil { state.tapDropped() }
+        tapTask?.cancel()
+        tapTimeoutTask?.cancel()
+        tapTask = nil
+        tapTimeoutTask = nil
+        publishTaps()
         pollingTask?.cancel()
         deadlineTask?.cancel()
         requestTask?.cancel()
@@ -109,7 +134,8 @@ final class RemoteHealthController {
     }
 
     private func requestHealth(generation: Int) {
-        guard requestTask == nil else { return }
+        // A tap's own reply carries health evidence, so the poll waits for it.
+        guard requestTask == nil, tapTask == nil else { return }
         let requestID = nextRequestID
         nextRequestID += 1
         requestTask = Task { [weak self, pairing] in
@@ -152,6 +178,86 @@ final class RemoteHealthController {
         }
     }
 
+    /// Sends one tap, once, to the endpoint the health poll last reached. It is
+    /// never sent again: an answer that does not arrive in time is unconfirmed.
+    func tap(_ target: TapTarget) {
+        guard tapTask == nil, state.tapsEnabled(at: now) else { return }
+        let currentGeneration = generation
+        let request = TapRequest(requestID: nextRequestID, heldMap: state.heldMapVersion, target: target)
+        nextRequestID += 1
+        state.tapBegan(target)
+        publishAndScheduleDeadline(generation: currentGeneration)
+        let endpoint = resolvedEndpoint
+        tapTask = Task { [weak self, pairing, sender] in
+            do {
+                let exchange = try await sender.exchange(
+                    .tap(deviceID: pairing.deviceID, credential: pairing.credential, tap: request),
+                    endpoint: endpoint,
+                    pinnedFingerprint: pairing.fingerprint,
+                    now: { .zero }
+                )
+                self?.tapAnswered(exchange.response, generation: currentGeneration)
+            } catch {
+                guard !Task.isCancelled else { return }
+                self?.tapUnanswered(generation: currentGeneration)
+            }
+        }
+        let deadline = now + tapWait
+        tapTimeoutTask = Task { [weak self] in
+            guard let self else { return }
+            do { try await self.sleepUntil(deadline) }
+            catch { return }
+            self.tapUnanswered(generation: currentGeneration)
+        }
+    }
+
+    private func tapAnswered(_ response: PairingWireResponse, generation: Int) {
+        guard self.generation == generation, tapTask != nil else { return }
+        finishTap()
+        switch response {
+        case let .tap(macID, _, outcome, reply) where macID == pairing.macID:
+            explicitStatus = nil
+            // The reply was built after the Mac watched for the result, so its
+            // evidence is anchored when it arrives, not when the tap was sent.
+            state.received(reply, requestStartedAt: nil, at: now)
+            state.tapEnded(outcome, at: now)
+            publishAndScheduleDeadline(generation: generation)
+        case .rejected(.credentialRejected):
+            state.tapEnded(.switchFailed, at: now)
+            stop()
+            forgetMap()
+            credentialWasRejected()
+        default:
+            state.tapEnded(.switchUnconfirmed, at: now)
+            publishAndScheduleDeadline(generation: generation)
+            requestHealth(generation: generation)
+        }
+    }
+
+    /// No answer within the wait, or the exchange failed: nothing is sent
+    /// again, and the iPad asks for health at once to see what happened.
+    private func tapUnanswered(generation: Int) {
+        guard self.generation == generation, tapTask != nil else { return }
+        tapTask?.cancel()
+        finishTap()
+        state.tapEnded(.switchUnconfirmed, at: now)
+        publishAndScheduleDeadline(generation: generation)
+        requestHealth(generation: generation)
+    }
+
+    private func finishTap() {
+        tapTask = nil
+        tapTimeoutTask?.cancel()
+        tapTimeoutTask = nil
+    }
+
+    private func publishTaps() {
+        let taps = TapAvailability(enabled: state.tapsEnabled(at: now), pending: state.pendingTap)
+        guard taps != publishedTaps else { return }
+        publishedTaps = taps
+        tapsDidChange(taps)
+    }
+
     private func requestFinished(generation: Int) {
         guard self.generation == generation else { return }
         requestTask = nil
@@ -181,6 +287,7 @@ final class RemoteHealthController {
             publishedMap = map
             mapDidChange(map)
         }
+        publishTaps()
         requestMissingIcons(generation: generation)
         deadlineTask?.cancel()
         guard let deadline = state.nextDeadline(after: instant) else { return }
@@ -196,6 +303,7 @@ final class RemoteHealthController {
     /// Nothing of the Mac's layout outlives revoked access or a changed identity.
     private func forgetMap() {
         state = RemoteHealthState(macName: pairing.macName)
+        publishTaps()
         publishedMap = .hidden
         icons?.removeAll()
         mapDidChange(.hidden)

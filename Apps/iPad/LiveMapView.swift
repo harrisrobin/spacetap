@@ -11,6 +11,12 @@ final class LiveMapView: UIView {
     private(set) var rows: LiveMapRows?
     /// Supplies an app's icon by key once the iPad holds it.
     var icon: (String) -> UIImage? = { _ in nil }
+    /// Receives each completed press on an enabled target.
+    var onTap: (TapTarget) -> Void = { _ in }
+    /// Whether targets take presses, and which one waits for its answer.
+    private(set) var taps = TapAvailability()
+    /// The target under a finger, until the press ends or a map update cancels it.
+    private(set) var pressedTarget: TapTarget?
 
     /// A dimmed map stays in view for context while its accuracy is in doubt.
     /// VoiceOver hears the same doubt on every row.
@@ -46,7 +52,7 @@ final class LiveMapView: UIView {
 
         let rowRegistration = UICollectionView.CellRegistration<LiveMapRowCell, String> { [weak self] cell, _, id in
             guard let self, let row = rowsByID[id] else { return }
-            cell.configure(row, icon: icon)
+            cell.configure(row, icon: icon, taps: taps, presses: self)
             cell.isDimmed = isDimmed
         }
         dataSource = UICollectionViewDiffableDataSource(collectionView: collectionView) { collectionView, indexPath, id in
@@ -87,8 +93,32 @@ final class LiveMapView: UIView {
         let changed = rowsByID.compactMap { id, row in
             previous[id].flatMap { $0 == row ? nil : id }
         }
+        // A press survives an update elsewhere, but never lands on a replacement.
+        if let pressedTarget, !(rows?.offers(pressedTarget) ?? false) {
+            cancelPress()
+        }
         snapshot.reconfigureItems(changed)
         dataSource.apply(snapshot, animatingDifferences: false)
+    }
+
+    /// Enables or disables every target and marks the pending one.
+    func showTaps(_ taps: TapAvailability) {
+        guard taps != self.taps else { return }
+        self.taps = taps
+        if !taps.enabled || taps.pending != nil { cancelPress() }
+        var snapshot = dataSource.snapshot()
+        snapshot.reconfigureItems(snapshot.itemIdentifiers)
+        dataSource.apply(snapshot, animatingDifferences: false)
+    }
+
+    private func cancelPress() {
+        guard let pressed = pressedTarget else { return }
+        pressedTarget = nil
+        for case let cell as LiveMapRowCell in collectionView.subviews {
+            for control in cell.targetControls where control.tapTarget == pressed && control.isTracking {
+                control.cancelTracking(with: nil)
+            }
+        }
     }
 
     /// Redraws only the rows with a tile whose icon just arrived.
@@ -111,8 +141,131 @@ final class LiveMapView: UIView {
     }
 }
 
+extension LiveMapView: LiveMapPressHandling {
+    func pressBegan(on target: TapTarget) {
+        pressedTarget = target
+    }
+
+    func pressEnded(on target: TapTarget, inside: Bool) {
+        let pressed = pressedTarget
+        pressedTarget = nil
+        guard inside, pressed == target, taps.enabled, taps.pending == nil else { return }
+        onTap(target)
+    }
+}
+
+@MainActor
+protocol LiveMapPressHandling: AnyObject {
+    func pressBegan(on target: TapTarget)
+    func pressEnded(on target: TapTarget, inside: Bool)
+}
+
+extension LiveMapRows {
+    /// Whether these rows still offer the target.
+    func offers(_ target: TapTarget) -> Bool {
+        rows.contains { $0.target == target }
+    }
+}
+
+/// Something on the map a person can press: a row heading or a tile. It is at
+/// least 44 points, highlights while pressed and while its tap is pending.
+class LiveMapTargetControl: UIControl {
+    private(set) var tapTarget: TapTarget?
+    private weak var presses: (any LiveMapPressHandling)?
+    var isPending = false { didSet { updateAppearance() } }
+    override var isHighlighted: Bool { didSet { updateAppearance() } }
+    override var isEnabled: Bool { didSet { updateAppearance() } }
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        layer.cornerRadius = 8
+        layer.cornerCurve = .continuous
+        addAction(UIAction { [weak self] _ in self?.began() }, for: .touchDown)
+        addAction(UIAction { [weak self] _ in self?.ended(inside: true) }, for: .touchUpInside)
+        addAction(UIAction { [weak self] _ in self?.ended(inside: false) }, for: [.touchUpOutside, .touchCancel])
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { nil }
+
+    func setTarget(_ target: TapTarget?, taps: TapAvailability, presses: (any LiveMapPressHandling)?) {
+        tapTarget = target
+        self.presses = presses
+        isPending = target != nil && target == taps.pending
+        isEnabled = target != nil && taps.enabled && taps.pending == nil
+        updateAccessibility()
+    }
+
+    /// VoiceOver activation is one complete press.
+    override func accessibilityActivate() -> Bool {
+        guard isEnabled, let tapTarget, let presses else { return false }
+        presses.pressBegan(on: tapTarget)
+        presses.pressEnded(on: tapTarget, inside: true)
+        return true
+    }
+
+    func updateAccessibility() {}
+
+    var restingBackground: UIColor? { nil }
+
+    func updateAppearance() {
+        backgroundColor = isPending || (isHighlighted && isEnabled)
+            ? tintColor.withAlphaComponent(0.25)
+            : restingBackground
+    }
+
+    override func tintColorDidChange() {
+        super.tintColorDidChange()
+        updateAppearance()
+    }
+
+    private func began() {
+        guard let tapTarget else { return }
+        presses?.pressBegan(on: tapTarget)
+    }
+
+    private func ended(inside: Bool) {
+        guard let tapTarget else { return }
+        presses?.pressEnded(on: tapTarget, inside: inside)
+    }
+}
+
+/// A row's heading: switches to its workspace when pressed.
+final class LiveMapHeadingControl: LiveMapTargetControl {
+    let label = UILabel()
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        label.font = .preferredFont(forTextStyle: .headline)
+        label.adjustsFontForContentSizeCategory = true
+        label.numberOfLines = 0
+        label.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(label)
+        NSLayoutConstraint.activate([
+            label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 4),
+            label.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -4),
+            label.topAnchor.constraint(greaterThanOrEqualTo: topAnchor, constant: 4),
+            label.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor, constant: -4),
+            label.centerYAnchor.constraint(equalTo: centerYAnchor),
+            heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
+        ])
+        isAccessibilityElement = true
+    }
+
+    override func updateAccessibility() {
+        accessibilityLabel = label.text
+        var traits: UIAccessibilityTraits = [.header]
+        if tapTarget != nil { traits.insert(.button) }
+        if !isEnabled { traits.insert(.notEnabled) }
+        accessibilityTraits = traits
+    }
+
+    override var isEnabled: Bool { didSet { updateAccessibility() } }
+}
+
 final class LiveMapRowCell: UICollectionViewListCell {
-    private let heading = UILabel()
+    let headingControl = LiveMapHeadingControl()
+    private var heading: UILabel { headingControl.label }
     private let detail = UILabel()
     private let strip = UIScrollView()
     private let tiles = UIStackView()
@@ -120,9 +273,6 @@ final class LiveMapRowCell: UICollectionViewListCell {
 
     override init(frame: CGRect) {
         super.init(frame: frame)
-        heading.font = .preferredFont(forTextStyle: .headline)
-        heading.adjustsFontForContentSizeCategory = true
-        heading.numberOfLines = 0
         detail.font = .preferredFont(forTextStyle: .subheadline)
         detail.adjustsFontForContentSizeCategory = true
         detail.textColor = .secondaryLabel
@@ -140,7 +290,7 @@ final class LiveMapRowCell: UICollectionViewListCell {
         stack.spacing = 8
         stack.alignment = .fill
         stack.translatesAutoresizingMaskIntoConstraints = false
-        stack.addArrangedSubview(heading)
+        stack.addArrangedSubview(headingControl)
         stack.addArrangedSubview(detail)
         stack.addArrangedSubview(strip)
         contentView.addSubview(stack)
@@ -167,13 +317,15 @@ final class LiveMapRowCell: UICollectionViewListCell {
     var isDimmed = false {
         didSet {
             let note = isDimmed ? "Out of date" : nil
-            heading.accessibilityValue = note
+            headingControl.accessibilityValue = note
             tileViews.forEach { $0.accessibilityValue = note }
         }
     }
 
     var headingText: String? { heading.text }
-    var headingAccessibilityValue: String? { heading.accessibilityValue }
+    var headingAccessibilityValue: String? { headingControl.accessibilityValue }
+    /// The heading and every tile that can take a press.
+    var targetControls: [LiveMapTargetControl] { [headingControl] }
     var detailText: String? { detail.isHidden ? nil : detail.text }
     /// Whether the tiles are wider than the row and scroll sideways.
     var tilesScroll: Bool { strip.contentSize.width > strip.bounds.width + 0.5 }
@@ -181,8 +333,14 @@ final class LiveMapRowCell: UICollectionViewListCell {
 
     /// Updates the row in place. Tile views are kept and updated, so a focus
     /// change moves the outline without replacing any tile.
-    func configure(_ row: LiveMapRows.Row, icon: (String) -> UIImage? = { _ in nil }) {
+    func configure(
+        _ row: LiveMapRows.Row,
+        icon: (String) -> UIImage? = { _ in nil },
+        taps: TapAvailability = .init(),
+        presses: (any LiveMapPressHandling)? = nil
+    ) {
         heading.text = row.heading
+        headingControl.setTarget(row.target, taps: taps, presses: presses)
         let existing = tileViews
         for (index, tile) in row.tiles.enumerated() {
             let image = tile.iconKey.flatMap(icon)

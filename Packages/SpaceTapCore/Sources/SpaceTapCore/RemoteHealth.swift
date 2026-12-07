@@ -85,6 +85,8 @@ public struct RemoteHealthState: Sendable {
     private var macLocked = false
     private let linkFreshness: Duration
     public private(set) var heldMap: LiveMapUpdate?
+    /// The target of the **tap** waiting for its answer, if any.
+    public private(set) var pendingTap: TapTarget?
 
     /// `heldMap` carries the live map across a panel reopen within one launch.
     /// It stays dimmed until a fresh reply verifies or replaces it.
@@ -154,7 +156,33 @@ public struct RemoteHealthState: Sendable {
         explicitlyDisconnected = true
     }
 
+    /// A tap starts. Every target waits until it ends.
+    public mutating func tapBegan(_ target: TapTarget) {
+        pendingTap = target
+    }
+
+    /// The tap's answer arrived, or the iPad stopped waiting for one.
+    public mutating func tapEnded(_ outcome: TapOutcome, at now: Duration) {
+        pendingTap = nil
+    }
+
+    /// The panel left the foreground with a tap pending: it ends without a label.
+    public mutating func tapDropped() {
+        pendingTap = nil
+    }
+
+    /// Taps work only at **Ready** and one at a time.
+    public func tapsEnabled(at now: Duration) -> Bool {
+        pendingTap == nil && healthLabel(at: now) == readyLabel
+    }
+
+    private var readyLabel: String { "\(macName) · Ready" }
+
     public func label(at now: Duration) -> String {
+        healthLabel(at: now)
+    }
+
+    private func healthLabel(at now: Duration) -> String {
         if let link = linkLabel(at: now) { return link }
         if macLocked { return "\(macName) · Mac locked" }
         if case let .report(name, expiresAt) = mode, now < expiresAt {
@@ -175,7 +203,7 @@ public struct RemoteHealthState: Sendable {
             return "\(macName) · Workspace state current · tiling mode unknown"
         }
         // While the first map read of a watch is in flight the health label stays.
-        return holdsVerifiedMap(at: now) ? "\(macName) · Ready" : "\(macName) · Workspace state current"
+        return holdsVerifiedMap(at: now) ? readyLabel : "\(macName) · Workspace state current"
     }
 
     public func map(at now: Duration) -> LiveMapPresentation {
