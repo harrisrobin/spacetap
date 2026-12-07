@@ -6,6 +6,8 @@ Space Tap is the native iPad companion for Spaceman.
 
 ![Wide layout reference showing workspace cards grouped under two displays, with app icons and two workspaces marked on screen](spaceman-panel-preview.png)
 
+That picture is the first sketch. [The panel design](panel-design.md) is the current visual target, with pictures at every panel width.
+
 ## The iPad experience
 
 **Preserve the wide layout above.** Give each display its own labeled group, each workspace a numbered or named card, and each tiled window an app icon in its actual split position. Keep the two actions distinct. Tapping the workspace header selects that workspace and preserves its remembered focus. Tapping a tile selects that exact window. Empty workspace cards remain selectable. “On screen” belongs to each display’s visible workspace. Give keyboard focus its own marker only when the Mac can identify it.
@@ -161,6 +163,22 @@ From the narrow panel, a **tap** on a workspace row’s heading switches the Mac
 **Lock.** The Mac refuses taps while it is locked or another user’s session is active, and the iPad has no map to tap.
 
 **Desk check.** The owner runs `docs/physical-ipad-taps-checklist.md` on the physical iPad in the workspace mode their desk uses. Never change the Spaceman setting for a test: Spaceman moves windows when it changes. The 2-second confirmation window, the iPad’s 4-second wait and the 5-second label are provisional.
+
+## The card panel
+
+The paired iPad draws the **live map** as **workspace cards**, following [the panel design](panel-design.md). That page holds the reference pictures, the colours, the layout rule and the motion, and every change to the panel is checked against it.
+
+**The desk in miniature.** Each display is a group. Each workspace with tiles is a card in the shape of its display, with every tile at its real position and the app’s icon in the middle of it. A display’s other workspaces shrink to an **empty line** of labels. The Mac sends each display’s size with the map so the iPad can draw a tall display tall. One mint outline per display marks the workspace that is on screen, and a brighter tile marks keyboard focus.
+
+**Two targets per card.** The card’s header selects the workspace and keeps its remembered focus. A tile selects that exact window. Every target is at least 44 points. A card too crowded for that shows its layout as a picture and opens a list of its windows instead.
+
+**Three widths, one rule.** The panel reads its own width. Full screen puts the display groups side by side. Beside another app and in Slide Over the groups stack, cards sit two to a row and tiles show icons without names. Card sizes are fixed for a width, so a target only moves when a workspace gains its first window or loses its last.
+
+**Status and Previous Workspace.** A status control at the top says the same words as before, with a dot in the status’s tone: mint for **Ready**, amber when something needs attention, red for **Switch failed**, grey while locked or connecting. **Previous Workspace** sits opposite it at every width.
+
+**Quiet motion.** A target lights when the finger lands. The rest of the map dims only when the Mac takes longer than 0.4 seconds to answer. A switch, whether tapped or made on the Mac keyboard, is a short cross-fade with nothing travelling. Reduce Motion turns every movement into a fade.
+
+**Always dark and awake.** The panel is dark whatever the iPad’s appearance. While it is in front and shows an undimmed map, the iPad does not auto-lock.
 
 ## Build order and proof
 

@@ -70,4 +70,12 @@ The workspace that had focus before the current one, by Spaceman’s own history
 
 **View only**
 
-A row of the **live map** that accepts no **tap**, because the Mac cannot name its workspace exactly. With **per-display workspaces** on, a numbered workspace with no identified window is view only: its number alone would mean whichever display has focus.
+A workspace on the **live map** that accepts no **tap**, because the Mac cannot name it exactly. With **per-display workspaces** on, a numbered workspace with no identified window is view only: its number alone would mean whichever display has focus.
+
+**Workspace card**
+
+A workspace drawn on the paired iPad as a card: its label, its markers, and its tiles at their real positions on a miniature of its display. A workspace gets a card when it has tiles, is on screen, or its tile details are unavailable.
+
+**Empty line**
+
+The labels of a display’s workspaces that have no tiled windows and are not on screen, listed below that display’s **workspace cards**.
