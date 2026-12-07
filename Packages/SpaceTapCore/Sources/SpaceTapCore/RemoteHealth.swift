@@ -60,6 +60,36 @@ public struct RemoteHealthReply: Codable, Equatable, Sendable {
     }
 }
 
+/// The paired iPad's status as the panel shows it: a dot in the status's
+/// tone, the Mac's name and the status words.
+public struct RemoteStatus: Equatable, Sendable {
+    public enum Tone: Equatable, Sendable {
+        /// **Ready**.
+        case ready
+        /// Something needs the owner's attention, or taps are held back.
+        case attention
+        /// A switch failed.
+        case failure
+        /// Nothing is wrong, and nothing can be done yet.
+        case inactive
+    }
+
+    /// Nil for a status that is not about a Mac.
+    public let macName: String?
+    public let words: String
+    public let tone: Tone
+    /// The whole status in one string, as VoiceOver reads it and as the panel
+    /// always showed it: “MacBook · Ready”.
+    public let label: String
+
+    public init(macName: String?, words: String, tone: Tone, label: String? = nil) {
+        self.macName = macName
+        self.words = words
+        self.tone = tone
+        self.label = label ?? macName.map { "\($0) · \(words)" } ?? words
+    }
+}
+
 /// What the paired iPad panel shows below its status.
 public enum LiveMapPresentation: Equatable, Sendable {
     case hidden
@@ -87,7 +117,7 @@ public struct RemoteHealthState: Sendable {
     public private(set) var heldMap: LiveMapUpdate?
     /// The target of the **tap** waiting for its answer, if any.
     public private(set) var pendingTap: TapTarget?
-    private var outcome: (label: String, until: Duration)?
+    private var outcome: (status: RemoteStatus, until: Duration)?
     /// How long an outcome label replaces **Ready**. Provisional.
     public static let outcomeLabelDuration: Duration = .seconds(5)
 
@@ -174,20 +204,24 @@ public struct RemoteHealthState: Sendable {
     /// the next tap begins.
     public mutating func tapEnded(_ outcome: TapOutcome, at now: Duration) {
         pendingTap = nil
-        let words: String? = switch outcome {
-        case .switchUnconfirmed: "Switch unconfirmed"
-        case .switchFailed: "Switch failed"
-        case .targetChanged: "Target changed"
+        let status: RemoteStatus? = switch outcome {
+        case .switchUnconfirmed: status("Switch unconfirmed", .attention)
+        case .switchFailed: status("Switch failed", .failure)
+        case .targetChanged: status("Target changed", .attention)
         // A locked or not-Ready Mac says so through its evidence.
         case .confirmed, .notReady: nil
         }
-        self.outcome = words.map { ("\(macName) · \($0)", now + Self.outcomeLabelDuration) }
+        self.outcome = status.map { ($0, now + Self.outcomeLabelDuration) }
     }
 
     /// The outcome label in place of **Ready** right now, if any.
     public func outcomeLabel(at now: Duration) -> String? {
-        guard let outcome, now < outcome.until, healthLabel(at: now) == readyLabel else { return nil }
-        return outcome.label
+        outcomeStatus(at: now)?.label
+    }
+
+    private func outcomeStatus(at now: Duration) -> RemoteStatus? {
+        guard let outcome, now < outcome.until, healthStatus(at: now).tone == .ready else { return nil }
+        return outcome.status
     }
 
     /// The panel left the foreground with a tap pending: it ends without a label.
@@ -197,45 +231,53 @@ public struct RemoteHealthState: Sendable {
 
     /// Taps work only at **Ready** and one at a time.
     public func tapsEnabled(at now: Duration) -> Bool {
-        pendingTap == nil && healthLabel(at: now) == readyLabel
+        pendingTap == nil && healthStatus(at: now).tone == .ready
     }
-
-    private var readyLabel: String { "\(macName) · Ready" }
 
     public func label(at now: Duration) -> String {
-        // Every status other than Ready shows as itself.
-        outcomeLabel(at: now) ?? healthLabel(at: now)
+        status(at: now).label
     }
 
-    private func healthLabel(at now: Duration) -> String {
-        if let link = linkLabel(at: now) { return link }
-        if macLocked { return "\(macName) · Mac locked" }
+    /// The status the panel shows: the Mac's name, the words and their tone.
+    /// Its label is what VoiceOver reads.
+    public func status(at now: Duration) -> RemoteStatus {
+        // Every status other than Ready shows as itself.
+        outcomeStatus(at: now) ?? healthStatus(at: now)
+    }
+
+    private func status(_ words: String, _ tone: RemoteStatus.Tone) -> RemoteStatus {
+        RemoteStatus(macName: macName, words: words, tone: tone)
+    }
+
+    private func healthStatus(at now: Duration) -> RemoteStatus {
+        if let link = linkStatus(at: now) { return link }
+        if macLocked { return status("Mac locked", .inactive) }
         if case let .report(name, expiresAt) = mode, now < expiresAt {
-            return "\(macName) · Spaceman \(name)"
+            return status("Spaceman \(name)", .attention)
         }
         switch workspace {
         case .checking:
-            return "\(macName) · Checking Spaceman…"
+            return status("Checking Spaceman…", .inactive)
         case .unavailable:
-            return "\(macName) · Workspace state unavailable"
+            return status("Workspace state unavailable", .attention)
         case let .observed(expiresAt) where now >= expiresAt:
-            return "\(macName) · Mac connected · workspace state stale"
+            return status("Mac connected · workspace state stale", .attention)
         case .observed:
             break
         }
-        if mapReadFailed(at: now) { return "\(macName) · Workspace map unavailable" }
+        if mapReadFailed(at: now) { return status("Workspace map unavailable", .attention) }
         guard case let .automatic(modeExpiresAt) = mode, now < modeExpiresAt else {
-            return "\(macName) · Workspace state current · tiling mode unknown"
+            return status("Workspace state current · tiling mode unknown", .attention)
         }
         // While the first map read of a watch is in flight the health label stays.
-        return holdsVerifiedMap(at: now) ? readyLabel : "\(macName) · Workspace state current"
+        return holdsVerifiedMap(at: now) ? status("Ready", .ready) : status("Workspace state current", .inactive)
     }
 
     public func map(at now: Duration) -> LiveMapPresentation {
         guard let heldMap, !macLocked else { return .hidden }
         // A pause, a named transition or an unknown tiling mode leaves a
         // verified map undimmed; only doubt about its accuracy dims it.
-        let trusted = linkLabel(at: now) == nil && workspaceIsCurrent(at: now) && holdsVerifiedMap(at: now)
+        let trusted = linkStatus(at: now) == nil && workspaceIsCurrent(at: now) && holdsVerifiedMap(at: now)
         return trusted ? .shown(heldMap.map) : .dimmed(heldMap.map)
     }
 
@@ -255,13 +297,15 @@ public struct RemoteHealthState: Sendable {
         return candidates.filter { $0 > now }.min()
     }
 
-    private func linkLabel(at now: Duration) -> String? {
-        if explicitlyDisconnected { return "\(macName) · Mac not responding" }
+    private func linkStatus(at now: Duration) -> RemoteStatus? {
+        let connecting = RemoteStatus(macName: macName, words: "Connecting…", tone: .inactive, label: "Connecting to \(macName)…")
+        let silent = status("Mac not responding", .attention)
+        if explicitlyDisconnected { return silent }
         guard let replyReceivedAt, now < replyReceivedAt + linkFreshness else {
             if latestRequestID == nil, let connectionAttemptedAt, now < connectionAttemptedAt + linkFreshness {
-                return "Connecting to \(macName)…"
+                return connecting
             }
-            return connectionAttemptedAt == nil ? "Connecting to \(macName)…" : "\(macName) · Mac not responding"
+            return connectionAttemptedAt == nil ? connecting : silent
         }
         return nil
     }

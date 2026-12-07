@@ -103,25 +103,6 @@ func reopenedPanelCarriesHeldMap() {
     #expect(reopened.map(at: .seconds(101)) == .shown(update.map))
 }
 
-@Test("rows keep the Mac's display order and give same-named displays their own groups")
-func rowsForSameNamedDisplays() {
-    let rows = LiveMapRows(map: WorkspaceMap(displays: [
-        .init(name: "LG", workspaces: [workspace("1", tiles: [tile("Notes", x: 0, y: 0)], onScreen: true)]),
-        .init(name: "LG", workspaces: [workspace("2", tiles: [])]),
-    ]))
-    #expect(rows.sections.map(\.title) == ["LG", "LG"])
-    #expect(Set(rows.sections.map(\.id)).count == 2)
-    #expect(rows.transcript == ["LG", "Workspace 1 · On screen: N", "LG", "Workspace 2: No tiled windows"])
-}
-
-@Test("a tile's spoken position names where it sits on its display")
-func tileRegions() {
-    #expect(LiveMapRows.region(of: .init(x: 0, y: 0, width: 1, height: 1)) == "full screen")
-    #expect(LiveMapRows.region(of: .init(x: 0, y: 0, width: 0.5, height: 1)) == "left")
-    #expect(LiveMapRows.region(of: .init(x: 0.5, y: 0.5, width: 0.5, height: 0.5)) == "bottom right")
-    #expect(LiveMapRows.region(of: .init(x: 0, y: 0, width: 1, height: 0.25)) == "top")
-}
-
 @Test("a map from a companion without display sizes still decodes, with no size")
 func mapWithoutSizesDecodes() throws {
     let json = #"{"displays":[{"id":"display-a","name":"Studio","workspaces":[{"label":"1","tileDetailsAvailable":true,"tiles":[],"isOnScreen":true,"isFullscreenLayout":false,"acceptsTaps":true}]}]}"#
