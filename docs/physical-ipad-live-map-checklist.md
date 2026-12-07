@@ -42,13 +42,14 @@ check" means within about 3 seconds.
 1. **Open the panel.** Open Space Tap on the iPad beside another app, then drag
    the divider to make Space Tap as narrow as it goes.
    *Expect* **MacBook · Ready** with the Mac's name first, and the map undimmed below
-   it: one group per display, one row per workspace in your configured order,
+   it: one group per display, a workspace card for each workspace with windows or
+   on screen, in your configured order, the rest on the display's empty line,
    **On screen** on each display's visible workspace, one tile per tiled window.
-2. **Check the rows against the Mac.** Open **Show Workspace Map** on the Mac,
+2. **Check the cards against the Mac.** Open **Show Workspace Map** on the Mac,
    compare, then close it again.
    *Expect* the same displays, workspaces and apps. Tiles read top to bottom, then
-   left to right. Empty workspaces say **No tiled windows**. A fullscreen layout
-   says **Fullscreen Layout**. Each tile shows its app's icon; until an icon
+   left to right. Empty workspaces are labels on the empty line, or say **Empty**
+   on screen. A fullscreen layout shows the expand symbol after its label. Each tile shows its app's icon; until an icon
    arrives it shows the app's initial. A window Spaceman cannot identify shows a
    dashed outline.
 3. **Switch workspaces with the Mac keyboard.** Keep typing in your text window
@@ -89,9 +90,10 @@ check" means within about 3 seconds.
 12. **Use the largest text.** In Settings › Accessibility › Display & Text Size ›
     Larger Text, turn on Larger Accessibility Sizes and drag to the largest size.
     Return to the narrow panel.
-    *Expect* the status still visible above the map, rows readable, and a row whose
-    tiles outgrow the width scrolling sideways. Restore your text size afterwards.
-13. **Listen with VoiceOver.** Turn on VoiceOver and swipe through one row.
+    *Expect* the status still visible above the map, cards readable, every target
+    still at least a fingertip wide, and nothing scrolling sideways. Restore your
+    text size afterwards.
+13. **Listen with VoiceOver.** Turn on VoiceOver and swipe through one card.
     *Expect* each tile to read its workspace, app, position and state, for example
     "Workspace 3, Notes, 2 of 3, top right, focused". Two windows of one app read
     as two separate tiles.

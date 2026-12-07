@@ -40,7 +40,7 @@ private func update(_ revision: UInt64, onScreen: String) -> LiveMapUpdate {
 }
 
 @MainActor
-@Test("the panel lists the Mac's displays and rows, and a keyboard switch moves the marker on the next reply", .timeLimit(.minutes(1)))
+@Test("the panel draws the Mac's displays and cards, and a keyboard switch moves the marker on the next reply", .timeLimit(.minutes(1)))
 func panelFollowsWorkspaceSwitch() async {
     let clock = TestRemoteHealthClock()
     let sender = ControlledHealthSender()
@@ -54,24 +54,24 @@ func panelFollowsWorkspaceSwitch() async {
     await clock.waitForSleep(at: .seconds(3))
     #expect(maps.last == .hidden)
     await sender.succeedRequest(1, response: verifiedResponse(requestID: 1, update(1, onScreen: "3")))
-    await maps.waitForRows([
+    await maps.waitForCards([
         "Studio",
         "Workspace 3 · On screen: N N M",
         "Workspace 1: S",
         "Built-in",
-        "Workspace D · On screen: No tiled windows",
+        "Workspace D · On screen: Empty",
     ])
 
     await clock.advance(to: .seconds(3))
     await sender.waitForRequests(2)
     #expect(await sender.heldMap(inRequest: 2) == update(1, onScreen: "3").version)
     await sender.succeedRequest(2, response: verifiedResponse(requestID: 2, update(2, onScreen: "1")))
-    await maps.waitForRows([
+    await maps.waitForCards([
         "Studio",
         "Workspace 3: N N M",
         "Workspace 1 · On screen: S",
         "Built-in",
-        "Workspace D · On screen: No tiled windows",
+        "Workspace D · On screen: Empty",
     ])
 
     // An unchanged map is not resent, and the panel keeps showing it.
@@ -101,25 +101,26 @@ func coldLaunchStartsWithoutMap() async {
 }
 
 @MainActor
-@Test("an unchanged row keeps its cell while another row updates")
-func unchangedRowDoesNotRedraw() throws {
+@Test("an unchanged card keeps its cell while another card updates")
+func unchangedCardDoesNotRedraw() throws {
     let (window, view) = try hostedMapView(width: 320)
     defer { window.isHidden = true }
 
-    view.show(LiveMapRows(map: deskMap(onScreen: "3")))
+    view.show(LiveMapCards(map: deskMap(onScreen: "3")))
     view.layoutIfNeeded()
-    let builtIn = try #require(view.cell(forWorkspace: "D"))
-    let builtInTiles = builtIn.tileViews
-    let studio = try #require(view.cell(forWorkspace: "3"))
-    #expect(studio.headingText == "Workspace 3 · On screen")
+    let builtIn = try #require(view.card(forWorkspace: "D"))
+    let studio = try #require(view.card(forWorkspace: "3"))
+    #expect(studio.headerControl.accessibilityLabel == "Workspace 3, On screen")
+    #expect(studio.showsOnScreenOutline)
     #expect(studio.tileViews.map(\.tile.initial) == ["N", "N", "M"])
 
-    view.show(LiveMapRows(map: deskMap(onScreen: "1")))
+    view.show(LiveMapCards(map: deskMap(onScreen: "1")))
     view.layoutIfNeeded()
-    #expect(view.cell(forWorkspace: "D") === builtIn)
-    #expect(view.cell(forWorkspace: "D")?.tileViews == builtInTiles)
-    #expect(view.cell(forWorkspace: "3")?.headingText == "Workspace 3")
-    #expect(view.cell(forWorkspace: "1")?.headingText == "Workspace 1 · On screen")
+    #expect(view.card(forWorkspace: "D") === builtIn)
+    #expect(builtIn.detailText == "Empty")
+    #expect(view.card(forWorkspace: "3")?.headerControl.accessibilityLabel == "Workspace 3")
+    #expect(view.card(forWorkspace: "3")?.showsOnScreenOutline == false)
+    #expect(view.card(forWorkspace: "1")?.headerControl.accessibilityLabel == "Workspace 1, On screen")
 }
 
 @MainActor
@@ -151,8 +152,6 @@ extension ControlledHealthSender {
 @MainActor
 @Test("each tile tells VoiceOver its workspace, app, position and state")
 func tileVoiceOverLabels() throws {
-    let (window, view) = try hostedMapView(width: 320)
-    defer { window.isHidden = true }
     let map = WorkspaceMap(displays: [.init(name: "Studio", workspaces: [
         .init(label: "3", tileDetailsAvailable: true, tiles: [
             tile("Notes", x: 0, y: 0, width: 0.5, height: 1, focused: true),
@@ -160,48 +159,82 @@ func tileVoiceOverLabels() throws {
         ], isOnScreen: true, isFullscreenLayout: false),
         .init(label: "4", tileDetailsAvailable: false, tiles: [], isOnScreen: false, isFullscreenLayout: false),
     ])])
-
-    view.show(LiveMapRows(map: map))
-    view.layoutIfNeeded()
-    let row = try #require(view.cell(forWorkspace: "3"))
-    #expect(row.tileViews.map(\.accessibilityLabel) == [
-        "Workspace 3, Notes, 1 of 2, left, focused",
-        "Workspace 3, Window unavailable, 2 of 2, right",
-    ])
-    #expect(view.cell(forWorkspace: "4")?.detailText == "Tile details unavailable")
+    for width in [600.0, 320] {
+        let (window, view) = try hostedMapView(width: width)
+        defer { window.isHidden = true }
+        view.show(LiveMapCards(map: map))
+        view.layoutIfNeeded()
+        let card = try #require(view.card(forWorkspace: "3"))
+        #expect(card.tileViews.map(\.accessibilityLabel) == [
+            "Workspace 3, Notes, 1 of 2, left, focused",
+            "Workspace 3, Window unavailable, 2 of 2, right",
+        ])
+        // The words show at regular widths; compact widths keep the dashed
+        // outline alone, and VoiceOver says the words at every width.
+        let unknown = try #require(view.card(forWorkspace: "4"))
+        #expect(unknown.detailText == (width >= 500 ? "Tile details unavailable" : nil))
+        #expect(unknown.spokenDetail == "Tile details unavailable")
+    }
 }
 
 @MainActor
-@Test("in the narrowest window with the largest text, a crowded row scrolls and the status stays above the map")
+@Test("in the narrowest window with the largest text, every target is at least 44 points, nothing overlaps, and the status stays above the map")
 func narrowPanelWithLargeText() throws {
     let scene = try #require(UIApplication.shared.connectedScenes.first as? UIWindowScene)
     let window = UIWindow(windowScene: scene)
-    window.frame = CGRect(x: 0, y: 0, width: 320, height: 700)
+    window.frame = CGRect(x: 0, y: 0, width: 320, height: 834)
     window.traitOverrides.preferredContentSizeCategory = .accessibilityExtraExtraExtraLarge
     let panel = WorkspaceViewController()
     window.rootViewController = panel
     window.isHidden = false
     defer { window.isHidden = true }
-    panel.statusLabel.text = "MacBook · Workspace state current · tiling mode unknown"
+    panel.showStatus(.init(macName: "MacBook", words: "Workspace state current · tiling mode unknown", tone: .attention))
 
     let crowded = WorkspaceMap(displays: [.init(name: "Studio", workspaces: [
         .init(
             label: "1", tileDetailsAvailable: true,
-            tiles: (0..<8).map { tile("App \($0)", x: Double($0) / 8, y: 0, width: 1.0 / 8, height: 1) },
+            tiles: (0..<8).map { tile("App \($0)", slot: UInt64($0), x: Double($0) / 8, y: 0, width: 1.0 / 8, height: 1) },
             isOnScreen: true, isFullscreenLayout: false
         ),
-    ])])
+    ]) ] + deskMap(onScreen: "3").displays)
     panel.showMap(.shown(crowded))
+    panel.showTaps(.init(enabled: true))
     window.layoutIfNeeded()
     panel.liveMap.layoutIfNeeded()
 
-    let status = panel.statusLabel.convert(panel.statusLabel.bounds, to: window)
+    let status = panel.statusControl.convert(panel.statusControl.bounds, to: window)
     let map = panel.liveMap.convert(panel.liveMap.bounds, to: window)
     #expect(status.minY >= window.safeAreaInsets.top)
     #expect(status.maxY <= map.minY)
     #expect(status.maxX <= window.bounds.maxX)
-    let row = try #require(panel.liveMap.cell(forWorkspace: "1"))
-    #expect(row.tilesScroll)
+    expectTargetsFit(panel.liveMap, in: window)
+    // A crowd of eight windows opens a list instead of shrinking its tiles.
+    #expect(panel.liveMap.card(forWorkspace: "1")?.isCrowded == true)
+}
+
+/// Every visible target is at least 44 points on each side, inside the
+/// panel, and overlaps no other target.
+@MainActor
+func expectTargetsFit(_ map: LiveMapView, in window: UIWindow, sourceLocation: SourceLocation = #_sourceLocation) {
+    var frames: [CGRect] = []
+    for cell in map.collectionView.visibleCells {
+        var controls: [UIView] = []
+        if let card = cell as? WorkspaceCardCell {
+            controls = [card.headerControl] + (card.isCrowded ? [card.windowListButton] : card.tileViews.filter { $0.tapTarget != nil })
+        } else if let line = cell as? EmptyLineCell {
+            controls = line.controls
+        }
+        for control in controls where !control.isHidden {
+            let frame = control.convert(control.bounds, to: window)
+            #expect(frame.width >= 43.99 && frame.height >= 43.99, "\(control.accessibilityLabel ?? "") is \(frame.size)", sourceLocation: sourceLocation)
+            #expect(frame.minX >= -0.5 && frame.maxX <= window.bounds.width + 0.5, "\(control.accessibilityLabel ?? "") leaves the panel", sourceLocation: sourceLocation)
+            for other in frames {
+                #expect(frame.intersection(other).width < 0.5 || frame.intersection(other).height < 0.5, "\(control.accessibilityLabel ?? "") overlaps", sourceLocation: sourceLocation)
+            }
+            frames.append(frame)
+        }
+    }
+    #expect(map.collectionView.contentSize.width <= map.collectionView.bounds.width + 0.5, "the map scrolls sideways", sourceLocation: sourceLocation)
 }
 
 @MainActor
@@ -377,32 +410,32 @@ private func perDisplayMap(sideFocus: Bool) -> WorkspaceMap {
 }
 
 @MainActor
-@Test("two displays each list their own Workspace 1, and an unchanged row keeps its cell when the other updates")
+@Test("two displays each show their own Workspace 1, and an unchanged card keeps its cell when the other updates")
 func sameLabelOnTwoDisplays() throws {
     let (window, view) = try hostedMapView(width: 320)
     defer { window.isHidden = true }
 
-    view.show(LiveMapRows(map: perDisplayMap(sideFocus: false)))
+    view.show(LiveMapCards(map: perDisplayMap(sideFocus: false)))
     view.layoutIfNeeded()
-    #expect(view.rows?.transcript == [
-        "Studio", "Workspace 1 · On screen: M", "Workspace 2: No tiled windows",
+    #expect(view.cards?.transcript == [
+        "Studio", "Workspace 1 · On screen: M", "Empty: 2",
         "Side", "Workspace 1 · On screen · View only: L", "Workspace 2 · View only: Tile details unavailable",
     ])
-    let studioOne = try #require(view.cell(forWorkspace: "1", onDisplay: "display-a"))
-    let sideOne = try #require(view.cell(forWorkspace: "1", onDisplay: "display-b"))
+    let studioOne = try #require(view.card(forWorkspace: "1", onDisplay: "display-a"))
+    let sideOne = try #require(view.card(forWorkspace: "1", onDisplay: "display-b"))
     #expect(studioOne !== sideOne)
-    #expect(sideOne.headingText == "Workspace 1 · On screen · View only")
+    #expect(sideOne.headerControl.accessibilityLabel == "Workspace 1, On screen, View only")
     let studioTiles = studioOne.tileViews
 
-    view.show(LiveMapRows(map: perDisplayMap(sideFocus: true)))
+    view.show(LiveMapCards(map: perDisplayMap(sideFocus: true)))
     view.layoutIfNeeded()
-    #expect(view.cell(forWorkspace: "1", onDisplay: "display-a") === studioOne)
+    #expect(view.card(forWorkspace: "1", onDisplay: "display-a") === studioOne)
     #expect(studioOne.tileViews == studioTiles)
-    #expect(view.cell(forWorkspace: "1", onDisplay: "display-b")?.tileViews.map(\.tile.isFocused) == [true])
+    #expect(view.card(forWorkspace: "1", onDisplay: "display-b")?.tileViews.map(\.tile.isFocused) == [true])
 }
 
 @MainActor
-@Test("a focus change moves the outline without replacing any tile view")
+@Test("a focus change moves the ring without replacing any tile view")
 func focusChangeKeepsTileViews() throws {
     let (window, view) = try hostedMapView(width: 600)
     defer { window.isHidden = true }
@@ -415,15 +448,15 @@ func focusChangeKeepsTileViews() throws {
         ])])
     }
 
-    view.show(LiveMapRows(map: map(focus: 0)))
+    view.show(LiveMapCards(map: map(focus: 0)))
     view.layoutIfNeeded()
-    let row = try #require(view.cell(forWorkspace: "1"))
-    let before = row.tileViews
+    let card = try #require(view.card(forWorkspace: "1"))
+    let before = card.tileViews
     #expect(before.map(\.tile.isFocused) == [true, false])
 
-    view.show(LiveMapRows(map: map(focus: 1)))
+    view.show(LiveMapCards(map: map(focus: 1)))
     view.layoutIfNeeded()
-    let after = try #require(view.cell(forWorkspace: "1")).tileViews
+    let after = try #require(view.card(forWorkspace: "1")).tileViews
     #expect(after.count == 2)
     #expect(zip(before, after).allSatisfy { $0 === $1 })
     #expect(after.map(\.tile.isFocused) == [false, true])
@@ -434,11 +467,11 @@ func focusChangeKeepsTileViews() throws {
 }
 
 @MainActor
-@Test("when the map dims or recovers, every row says so to VoiceOver, including rows prepared off screen")
-func dimmingReachesEveryRow() async throws {
+@Test("when the map dims or recovers, every element says so to VoiceOver, including cards prepared off screen")
+func dimmingReachesEveryCard() async throws {
     let scene = try #require(UIApplication.shared.connectedScenes.first as? UIWindowScene)
     let window = UIWindow(windowScene: scene)
-    window.frame = CGRect(x: 0, y: 0, width: 320, height: 300)
+    window.frame = CGRect(x: 0, y: 0, width: 320, height: 400)
     let host = UIViewController()
     let view = LiveMapView(frame: host.view.bounds)
     view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
@@ -448,35 +481,36 @@ func dimmingReachesEveryRow() async throws {
     defer { window.isHidden = true }
     let tall = WorkspaceMap(displays: [.init(name: "Studio", workspaces: (1...10).map { number in
         .init(label: "\(number)", tileDetailsAvailable: true,
-              tiles: [tile("App", slot: UInt64(number), x: 0, y: 0, width: 1, height: 1)],
+              tiles: number > 8 ? [] : [tile("App", slot: UInt64(number), x: 0, y: 0, width: 1, height: 1)],
               isOnScreen: number == 1, isFullscreenLayout: false)
     })])
-    view.show(LiveMapRows(map: tall))
+    view.show(LiveMapCards(map: tall))
     window.layoutIfNeeded()
-    // Scroll in steps and let the collection view prepare rows ahead of the
-    // visible ones, as it does while someone scrolls.
     for offset in stride(from: 0.0, through: 150, by: 30) {
         view.collectionView.contentOffset.y = offset
         window.layoutIfNeeded()
         try await Task.sleep(for: .milliseconds(30))
     }
 
-    func prepared() -> [LiveMapRowCell] {
-        view.collectionView.subviews.compactMap { $0 as? LiveMapRowCell }.filter { !$0.isHidden }
+    func spoken() -> [String?] {
+        view.collectionView.subviews.filter { !$0.isHidden }.flatMap { cell -> [String?] in
+            if let card = cell as? WorkspaceCardCell { return [card.headerControl.accessibilityValue] + card.tileViews.map(\.accessibilityValue) }
+            if let line = cell as? EmptyLineCell { return line.controls.map(\.accessibilityValue) }
+            if let heading = cell as? DisplayHeadingView { return [heading.accessibilityValue] }
+            return []
+        }
     }
-    func spoken() -> [String?] { prepared().map(\.headingAccessibilityValue) }
     view.isDimmed = true
     window.layoutIfNeeded()
     #expect(!spoken().isEmpty)
     #expect(spoken().allSatisfy { $0 == "Out of date" })
 
-    // Rows that come into view, prepared before or after the change, read the same.
+    // Cards that come into view, prepared before or after the change, read the same.
     let bottom = view.collectionView.contentSize.height - view.collectionView.bounds.height
-    for offset in stride(from: 150.0, through: bottom, by: 40) {
+    for offset in stride(from: 150.0, through: max(150, bottom), by: 40) {
         view.collectionView.contentOffset.y = offset
         window.layoutIfNeeded()
-        #expect(view.collectionView.visibleCells.compactMap { ($0 as? LiveMapRowCell)?.headingAccessibilityValue }
-            .allSatisfy { $0 == "Out of date" })
+        #expect(spoken().allSatisfy { $0 == "Out of date" })
     }
 
     view.isDimmed = false

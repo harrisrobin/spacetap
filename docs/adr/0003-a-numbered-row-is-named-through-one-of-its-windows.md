@@ -7,3 +7,5 @@ With **per-display workspaces** on, Spaceman prints the same numbers 1 to 10 for
 - **A bare number when the row’s display has focus.** Focus can move between the check and the command, and a Spaceman without #909 would switch the main display’s workspace instead.
 - **`--slot`.** Slot numbers repeat across displays, and Spaceman prefers the focused display’s workspace for a slot.
 - **A `--display` argument.** Asked for in anomalyco/spaceman#908 and not part of #909. It is what would end view only.
+
+*Row* here means one workspace on one display, as the map's data names it. The paired iPad now draws it as a **workspace card** or a label on the **empty line**.

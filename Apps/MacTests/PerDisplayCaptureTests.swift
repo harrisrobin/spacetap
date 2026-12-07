@@ -3,39 +3,40 @@ import SpaceTapCore
 import Testing
 @testable import SpaceTapCompanion
 
-/// The rows the paired iPad shows for a capture, as plain text.
+/// The workspace cards the paired iPad shows for a capture, as plain text.
 private func transcript(_ input: SpacemanCaptureInput) throws -> [String] {
-    LiveMapRows(map: try WorkspaceMapCapture().capture(input).map).transcript
+    LiveMapCards(map: try WorkspaceMapCapture().capture(input).map).transcript
 }
 
 
-@Test("with per-display workspaces on, two displays both showing Workspace 1 keep their own rows, markers and tiles")
+@Test("with per-display workspaces on, two displays both showing Workspace 1 keep their own cards, markers and tiles")
 func bothDisplaysShowWorkspaceOne() throws {
     let lines = try transcript(PerDisplayFixtures.input(perDisplay: true))
-    #expect(lines == ["Studio"] + [
+    #expect(lines == [
+        "Studio",
         "Workspace 1 · On screen: M",
-        "Workspace 2 · View only: No tiled windows",
         "Workspace 3: T",
-    ] + (4...10).map { "Workspace \($0) · View only: No tiled windows" } + ["Side"] + [
+        "Empty: (2) " + (4...10).map { "(\($0))" }.joined(separator: " "),
+        "Side",
         "Workspace 1 · On screen: [L]",
         "Workspace 2: S S",
-    ] + (3...10).map { "Workspace \($0) · View only: No tiled windows" } + [
-        "Workspace D: No tiled windows",
+        "Empty: " + (3...10).map { "(\($0))" }.joined(separator: " ") + " D",
     ])
 }
 
-@Test("each display's rows carry that display's identity, so two Workspace 1 rows are told apart")
-func rowsAreIdentifiedByDisplay() throws {
+@Test("each display's cards carry that display's identity, so two Workspace 1 cards are told apart")
+func cardsAreIdentifiedByDisplay() throws {
     let snapshot = try WorkspaceMapCapture().capture(PerDisplayFixtures.input(perDisplay: true))
     let ids = snapshot.displays.map(\.id)
     #expect(Set(ids).count == 2)
     #expect(!ids.contains("main-id") && !ids.contains("side-id"))
 
-    let rows = LiveMapRows(map: snapshot.map)
-    let ones = rows.rows.filter { $0.label == "1" }
+    let cards = LiveMapCards(map: snapshot.map)
+    let ones = cards.cards.filter { $0.label == "1" }
     #expect(ones.count == 2)
     #expect(Set(ones.map(\.id)).count == 2)
-    #expect(Set(rows.rows.map(\.id)).count == rows.rows.count)
+    let every = cards.cards.map(\.id) + cards.emptyLabels.map(\.id)
+    #expect(Set(every).count == every.count)
 }
 
 @Test("display identities stay the same across reads in one companion session and differ in another")
@@ -56,18 +57,17 @@ func displayWithoutSavedSet() throws {
     let side = Array(lines.drop { $0 != "Side" })
     #expect(side == ["Side", "Workspace 1 · On screen: [L]"]
         + (2...10).map { "Workspace \($0) · View only: Tile details unavailable" }
-        + ["Workspace D: No tiled windows"])
+        + ["Empty: D"])
     // The main display keeps its own saved layouts.
-    #expect(lines[3] == "Workspace 3: T")
+    #expect(lines[2] == "Workspace 3: T")
 }
 
 @Test("with the setting off or missing, numbered workspaces group by their assigned display as before")
 func settingOffKeepsTodaysMap() throws {
-    let expected = ["Studio", "Workspace 1 · On screen: M", "Workspace 2: No tiled windows", "Workspace 3: T"]
-        + (4...6).map { "Workspace \($0): No tiled windows" }
-        + ["Side", "Workspace 7 · On screen: [L]"]
-        + (8...10).map { "Workspace \($0): No tiled windows" }
-        + ["Workspace D: No tiled windows"]
+    let expected = [
+        "Studio", "Workspace 1 · On screen: M", "Workspace 3: T", "Empty: 2 4 5 6",
+        "Side", "Workspace 7 · On screen: [L]", "Empty: 8 9 10 D",
+    ]
     for setting in [false, nil] as [Bool?] {
         let lines = try transcript(PerDisplayFixtures.input(perDisplay: setting, live: PerDisplayFixtures.mainOneSideSeven))
         #expect(lines == expected)
@@ -94,9 +94,10 @@ func unpluggedDisplay() throws {
     let lines = try transcript(PerDisplayFixtures.input(
         perDisplay: true, displays: PerDisplayFixtures.mainOnly, live: PerDisplayFixtures.mainShowsThree
     ))
-    #expect(lines == ["Studio", "Workspace 1: M", "Workspace 2 · View only: No tiled windows", "Workspace 3 · On screen: T"]
-        + (4...10).map { "Workspace \($0) · View only: No tiled windows" }
-        + ["Workspace D: No tiled windows"])
+    #expect(lines == [
+        "Studio", "Workspace 1: M", "Workspace 3 · On screen: T",
+        "Empty: (2) " + (4...10).map { "(\($0))" }.joined(separator: " ") + " D",
+    ])
 }
 
 @Test("with the setting on, a numbered row on any display is named through a window on it, and is view only without one")

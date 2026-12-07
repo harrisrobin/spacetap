@@ -33,6 +33,14 @@ nonisolated struct LiveWorkspaceProjection {
         let workspace: WorkspaceID?
         let isFullscreenLayout: Bool
         let layout: [WorkspaceMapFrame]
+        /// False for a display known only by a route's selector, whose frame is a stand-in.
+        var frameIsReported = true
+
+        /// The size of the rectangle tile frames are normalized to. Nil when
+        /// Spaceman reported no frame for the display, or one with no area.
+        var size: WorkspaceMapDisplaySize? {
+            frameIsReported ? WorkspaceMapDisplaySize(width: frame.width, height: frame.height) : nil
+        }
     }
 
     struct LiveTile {
@@ -167,7 +175,8 @@ nonisolated struct LiveWorkspaceProjection {
                 isMain: selector == "main",
                 workspace: nil,
                 isFullscreenLayout: false,
-                layout: []
+                layout: [],
+                frameIsReported: false
             )
         }
         let main = displays.first(where: \.isMain)!

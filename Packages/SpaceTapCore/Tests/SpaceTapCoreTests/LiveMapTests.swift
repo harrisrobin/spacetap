@@ -103,21 +103,37 @@ func reopenedPanelCarriesHeldMap() {
     #expect(reopened.map(at: .seconds(101)) == .shown(update.map))
 }
 
-@Test("rows keep the Mac's display order and give same-named displays their own groups")
-func rowsForSameNamedDisplays() {
-    let rows = LiveMapRows(map: WorkspaceMap(displays: [
-        .init(name: "LG", workspaces: [workspace("1", tiles: [tile("Notes", x: 0, y: 0)], onScreen: true)]),
-        .init(name: "LG", workspaces: [workspace("2", tiles: [])]),
-    ]))
-    #expect(rows.sections.map(\.title) == ["LG", "LG"])
-    #expect(Set(rows.sections.map(\.id)).count == 2)
-    #expect(rows.transcript == ["LG", "Workspace 1 · On screen: N", "LG", "Workspace 2: No tiled windows"])
+@Test("a map from a companion without display sizes still decodes, with no size")
+func mapWithoutSizesDecodes() throws {
+    let json = #"{"displays":[{"id":"display-a","name":"Studio","workspaces":[{"label":"1","tileDetailsAvailable":true,"tiles":[],"isOnScreen":true,"isFullscreenLayout":false,"acceptsTaps":true}]}]}"#
+    let map = try JSONDecoder().decode(WorkspaceMap.self, from: Data(json.utf8))
+    #expect(map.displays.map(\.name) == ["Studio"])
+    #expect(map.displays[0].size == nil)
 }
 
-@Test("a tile's spoken position names where it sits on its display")
-func tileRegions() {
-    #expect(LiveMapRows.region(of: .init(x: 0, y: 0, width: 1, height: 1)) == "full screen")
-    #expect(LiveMapRows.region(of: .init(x: 0, y: 0, width: 0.5, height: 1)) == "left")
-    #expect(LiveMapRows.region(of: .init(x: 0.5, y: 0.5, width: 0.5, height: 0.5)) == "bottom right")
-    #expect(LiveMapRows.region(of: .init(x: 0, y: 0, width: 1, height: 0.25)) == "top")
+/// A display as a panel from before display sizes decoded it.
+private struct DisplayBeforeSizes: Decodable {
+    let id: String
+    let name: String
+    let workspaces: [WorkspaceMapWorkspace]
+}
+
+@Test("a panel from before display sizes still decodes a map that carries them")
+func olderPanelDecodesSizedMap() throws {
+    let sized = WorkspaceMap(displays: [
+        .init(id: "display-a", name: "Studio", size: .init(width: 2560, height: 1410), workspaces: map(onScreen: "1").displays[0].workspaces),
+    ])
+    let data = try JSONEncoder().encode(sized)
+    let decoded = try JSONDecoder().decode([String: [DisplayBeforeSizes]].self, from: data)
+    #expect(decoded["displays"]?.map(\.name) == ["Studio"])
+    #expect(decoded["displays"]?.first?.workspaces == sized.displays[0].workspaces)
+    #expect(try JSONDecoder().decode(WorkspaceMap.self, from: data) == sized)
+}
+
+@Test("a display size has area or is no size at all")
+func displaySizeNeedsArea() {
+    #expect(WorkspaceMapDisplaySize(width: 1440, height: 2530) != nil)
+    #expect(WorkspaceMapDisplaySize(width: 0, height: 800) == nil)
+    #expect(WorkspaceMapDisplaySize(width: 800, height: -1) == nil)
+    #expect(WorkspaceMapDisplaySize(width: .infinity, height: 800) == nil)
 }

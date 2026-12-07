@@ -22,13 +22,23 @@ Health checks run immediately and every 3 seconds while a panel or Mac menu is v
 
 ## The live map on the iPad
 
-Below its status, the paired iPad shows the Mac’s live map: a group per display, a row per workspace with an **On screen** marker on each display’s visible workspace, and one app icon per tiled window, read top to bottom and then left to right. The focused tile has an outline when the Mac identified it. It follows the Mac on its own: a workspace switch or focus change made on the Mac keyboard reaches the panel within one 3-second health check. There is nothing to refresh. App icons come from the Mac once and stay cached on the iPad; until one arrives, the tile shows the app’s initial.
+Below its top bar, the paired iPad shows the Mac’s live map as **workspace cards**: a group per display, and a card for each workspace that has windows, is on screen, or has tile details unavailable. Each card has the shape of its display, both displays drawn at one scale, and each tiled window sits at its real position with the app’s icon in the middle. A mint outline marks each display’s on-screen workspace, and the tile with keyboard focus is brighter when the Mac identified it. A display’s other workspaces wait on one **empty line** below its cards. The panel is always dark and follows [the panel design](docs/panel-design.md).
+
+![The panel full screen at 1194 points: two displays side by side](docs/design/built/panel-1194.png)
+
+Beside another app or in Slide Over the groups stack, two cards to a row, with icons alone:
+
+<img src="docs/design/built/panel-375.png" alt="The panel at 375 points" width="280"> <img src="docs/design/built/panel-320.png" alt="The panel at 320 points" width="240">
+
+ It follows the Mac on its own: a workspace switch or focus change made on the Mac keyboard reaches the panel within one 3-second health check. There is nothing to refresh. App icons come from the Mac once and stay cached on the iPad; until one arrives, the tile shows the app’s initial.
+
+The status control in the top bar shows a dot in the status’s tone, the Mac’s name (dropped at narrow widths) and the status words: mint for **Ready**, amber when something needs attention, red for **Switch failed**, grey while connecting or locked. VoiceOver reads the whole status, such as “MacBook · Ready”.
 
 **MacBook · Ready** means the whole panel can be trusted: the Mac is answering, Spaceman’s workspace state is current with automatic tiling confirmed, the Mac read the map within the last 6 seconds, and the iPad holds that map from the companion’s current session. If the map cannot be read while health is otherwise current, the panel says **MacBook · Workspace map unavailable**.
 
 **When the map dims.** The last map stays in view, dimmed, whenever its accuracy is in doubt: **Connecting to MacBook…**, **Mac not responding**, stale or unavailable workspace state, **Workspace map unavailable**, or a map from before the companion restarted. A pause, a transition such as **Spaceman restarting**, or **tiling mode unknown** keep their own labels over an undimmed map, because the map itself is still accurate. Reopening the panel shows the last map dimmed until the Mac verifies it. A cold launch starts with no map.
 
-**When the map hides.** While the Mac is locked or another user’s session is active, the panel shows **MacBook · Mac locked** and no map, and stays that way through any silence that follows. The map returns only when the unlocked Mac sends it again. Revoking the iPad’s access clears the map and its cached icons.
+**When the map hides.** While the Mac is locked or another user’s session is active, the panel shows **MacBook · Mac locked**, a lock and “The map comes back when you unlock.”, and no map, and stays that way through any silence that follows. The map returns only when the unlocked Mac sends it again. Revoking the iPad’s access clears the map and its cached icons.
 
 **Both workspace modes.** The map is right whether Spaceman's per-display workspaces are on or off, and follows a change of setting or an unplugged display on the next read. With them on, every display lists its own workspaces 1 to 10, so two displays can each show a Workspace 1 with its own **On screen** marker and tiles. Named workspaces stay under their assigned display.
 
@@ -38,21 +48,21 @@ The Mac reads the map only while a paired iPad is watching, and stops 6 seconds 
 
 At **MacBook · Ready**, the map takes taps:
 
-- **A row heading** switches the Mac to that workspace, with the focus Spaceman remembers for it. Empty rows and rows marked **Tile details unavailable** work too.
-- **A tile** shows its workspace and focuses that exact window, hidden or on screen, on any display. A **Window unavailable** tile is not a target.
-- **Previous Workspace** in the header returns to the workspace that had focus before, by Spaceman's own history, so a switch made on the Mac keyboard counts.
+- **A card’s header** switches the Mac to that workspace, with the focus Spaceman remembers for it. So does a label on the **empty line**, and a card marked **Tile details unavailable**.
+- **A tile** shows its workspace and focuses that exact window, hidden or on screen, on any display. A **Window unavailable** tile is not a target. When a card is too crowded for 44-point tiles, its diagram opens a list of its windows instead, and choosing one is the same tap.
+- **Previous Workspace** in the top bar returns to the workspace that had focus before, by Spaceman's own history, so a switch made on the Mac keyboard counts.
 
-The thing you pressed highlights at once and every other target waits until the answer. One tap runs at a time, and only at **Ready**: any other status disables every target, and a locked Mac leaves no map to tap. The Mac passes each tap to Spaceman at most once and calls it done only when it sees the result in Spaceman's state, within 2 seconds. The panel then shows the result from the tap's own reply, without waiting for the next health check. Neither device ever sends a tap again.
+The thing you pressed lights the moment your finger lands, and every other target waits until the answer; only if the Mac takes longer than 0.4 seconds does the rest of the map fade back. One tap runs at a time, and only at **Ready**: under any other status a press sends nothing and the status control pulses once to say why, and a locked Mac leaves no map to tap. While the panel is in front with a trusted map, the iPad does not auto-lock. The Mac passes each tap to Spaceman at most once and calls it done only when it sees the result in Spaceman's state, within 2 seconds. The panel then shows the result from the tap's own reply, without waiting for the next health check. Neither device ever sends a tap again.
 
 When a tap does not end that way, one of three labels replaces **Ready** for 5 seconds or until the next tap:
 
 - **MacBook · Switch unconfirmed**: the Mac did not see the result within 2 seconds, or no answer reached the iPad within 4 seconds. It may or may not have happened; the next health check shows what did.
 - **MacBook · Switch failed**: Spaceman refused the tap (paused, stopping, unreachable) or reported an error for it.
-- **MacBook · Target changed**: the row or tile was no longer what the iPad showed, or the map was from before the companion restarted. Nothing reached Spaceman.
+- **MacBook · Target changed**: the workspace or tile was no longer what the iPad showed, or the map was from before the companion restarted. Nothing reached Spaceman.
 
-**View only.** With per-display workspaces on, a number in a Spaceman command means the focused display's workspace, so the Mac names a numbered row through one of its windows. A numbered row with no window is marked **View only** and takes no tap. Named workspaces, and every row with the setting off, always take taps. Taps on a display other than the main one, with per-display workspaces on, need a Spaceman build that includes [anomalyco/spaceman#909](https://github.com/anomalyco/spaceman/pull/909); on an older one those taps end **Switch failed** or **Switch unconfirmed** and nothing moves.
+**View only.** With per-display workspaces on, a number in a Spaceman command means the focused display's workspace, so the Mac names a numbered workspace through one of its windows. A numbered workspace with no window is marked **View only** and takes no tap; on the empty line its label is plain text. Named workspaces, and every workspace with the setting off, always take taps. Taps on a display other than the main one, with per-display workspaces on, need a Spaceman build that includes [anomalyco/spaceman#909](https://github.com/anomalyco/spaceman/pull/909); on an older one those taps end **Switch failed** or **Switch unconfirmed** and nothing moves.
 
-Before taps merge, run the [taps desk checklist](docs/physical-ipad-taps-checklist.md) on the physical iPad.
+Before taps merge, run the [taps desk checklist](docs/physical-ipad-taps-checklist.md) on the physical iPad. Before the card panel merges, run the [design desk checklist](docs/physical-ipad-design-checklist.md).
 
 ## Build and test
 

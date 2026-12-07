@@ -5,12 +5,15 @@ import UniformTypeIdentifiers
 
 final class WorkspaceViewController: UIViewController {
     private let pairingHeading = UILabel()
-    let statusLabel = UILabel()
-    private let scanButton = UIButton(type: .system)
+    /// Pairing and connection messages in the middle of the panel when no map shows.
+    let messageLabel = UILabel()
+    private let scanButton = UIButton(configuration: .filled())
     private let pasteControl: UIPasteControl = {
         var configuration = UIPasteControl.Configuration()
         configuration.displayMode = .labelOnly
         configuration.cornerStyle = .capsule
+        configuration.baseBackgroundColor = PanelTheme.tile
+        configuration.baseForegroundColor = PanelTheme.text
         return UIPasteControl(configuration: configuration)
     }()
     private var scanner: CameraInvitationScanner?
@@ -19,60 +22,111 @@ final class WorkspaceViewController: UIViewController {
     private let pairingRecovery = IPadPairingRecovery()
     private var remoteHealth: RemoteHealthController?
     private var panelIsActive = false
+    private var sceneIsForegroundActive = false
     private var awaitingLocalNetworkPermission = false
     let liveMap = LiveMapView()
+    let statusControl = StatusControl()
     let previousWorkspace = PreviousWorkspaceButton()
+    private let topBar = UIView()
+    private let centre = UIStackView()
+    let lockedView = UIStackView()
     private let icons = AppIconCache()
-    private var centeredLayout: [NSLayoutConstraint] = []
-    private var mapLayout: [NSLayoutConstraint] = []
+    private var topBarMargins: [NSLayoutConstraint] = []
+    private(set) var mapPresentation: LiveMapPresentation = .hidden
+    /// Whether the health of a pairing is being followed, so the top bar shows.
+    private var followsHealth = false
+    /// Keeps the iPad awake while any panel scene asks. Tests give each panel their own.
+    var stayAwake = StayAwake.shared
+    /// This panel wants the iPad awake.
+    private(set) var idleTimerDisabled = false
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        title = "Workspaces"
-        view.backgroundColor = .systemBackground
-        statusLabel.text = "No Mac connected"
-        statusLabel.font = .preferredFont(forTextStyle: .title2)
-        statusLabel.textAlignment = .center
-        statusLabel.numberOfLines = 0
-        scanButton.setTitle("Scan Invitation", for: .normal)
-        scanButton.titleLabel?.font = .preferredFont(forTextStyle: .headline)
+        overrideUserInterfaceStyle = .dark
+        view.backgroundColor = PanelTheme.background
+        messageLabel.text = "No Mac connected"
+        messageLabel.font = PanelTheme.font(17, .regular, style: .body)
+        messageLabel.textColor = PanelTheme.secondaryText
+        messageLabel.textAlignment = .center
+        messageLabel.numberOfLines = 0
+        messageLabel.adjustsFontForContentSizeCategory = true
+        var scan = UIButton.Configuration.filled()
+        scan.title = "Scan Invitation"
+        scan.cornerStyle = .capsule
+        scan.baseBackgroundColor = PanelTheme.tile
+        scan.baseForegroundColor = PanelTheme.text
+        scan.contentInsets = NSDirectionalEdgeInsets(top: 12, leading: 20, bottom: 12, trailing: 20)
+        scan.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attributes in
+            var attributes = attributes
+            attributes.font = PanelTheme.buttonFont()
+            return attributes
+        }
+        scanButton.configuration = scan
         scanButton.addTarget(self, action: #selector(scanInvitation), for: .touchUpInside)
         pasteConfiguration = UIPasteConfiguration(acceptableTypeIdentifiers: [UTType.plainText.identifier])
         pasteControl.target = self
 
         pairingHeading.text = "Pair with Mac"
-        pairingHeading.font = .preferredFont(forTextStyle: .largeTitle)
+        pairingHeading.font = PanelTheme.font(28, .bold, style: .title1)
+        pairingHeading.textColor = PanelTheme.text
+        pairingHeading.adjustsFontForContentSizeCategory = true
         pairingHeading.textAlignment = .center
-        statusLabel.adjustsFontForContentSizeCategory = true
-        previousWorkspace.isHidden = true
+        for view in [pairingHeading, messageLabel, scanButton, pasteControl] as [UIView] { centre.addArrangedSubview(view) }
+        centre.axis = .vertical
+        centre.alignment = .center
+        centre.spacing = 20
+        centre.setCustomSpacing(12, after: pairingHeading)
+        centre.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(centre)
+
+        buildLockedView()
+        lockedView.isHidden = true
+
         previousWorkspace.isEnabled = false
+        previousWorkspace.motion = liveMap.motion
         previousWorkspace.onPress = { [weak self] in self?.remoteHealth?.tap(.previousWorkspace) }
-        let stack = UIStackView(arrangedSubviews: [pairingHeading, statusLabel, previousWorkspace, scanButton, pasteControl])
-        stack.axis = .vertical
-        stack.spacing = 20
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(stack)
+        statusControl.motion = liveMap.motion
+        statusControl.translatesAutoresizingMaskIntoConstraints = false
+        topBar.translatesAutoresizingMaskIntoConstraints = false
+        topBar.addSubview(statusControl)
+        topBar.addSubview(previousWorkspace)
+        topBar.isHidden = true
+        view.addSubview(topBar)
+
         liveMap.translatesAutoresizingMaskIntoConstraints = false
         liveMap.isHidden = true
         liveMap.icon = { [icons] key in icons.image(for: key) }
         liveMap.onTap = { [weak self] target in self?.remoteHealth?.tap(target) }
+        liveMap.onRefusedPress = { [weak self] in self?.statusControl.pulse() }
+        liveMap.waitingDidChange = { [weak self] waiting in self?.previousWorkspace.isWaiting = waiting }
         view.addSubview(liveMap)
         let safeArea = view.safeAreaLayoutGuide
-        NSLayoutConstraint.activate([
-            stack.centerXAnchor.constraint(equalTo: safeArea.centerXAnchor),
-            stack.leadingAnchor.constraint(greaterThanOrEqualTo: safeArea.leadingAnchor, constant: 24),
-            stack.trailingAnchor.constraint(lessThanOrEqualTo: safeArea.trailingAnchor, constant: -24),
+        topBarMargins = [
+            topBar.leadingAnchor.constraint(equalTo: safeArea.leadingAnchor, constant: 24),
+            safeArea.trailingAnchor.constraint(equalTo: topBar.trailingAnchor, constant: 24),
+        ]
+        NSLayoutConstraint.activate(topBarMargins + [
+            topBar.topAnchor.constraint(equalTo: safeArea.topAnchor, constant: 14),
+            statusControl.leadingAnchor.constraint(equalTo: topBar.leadingAnchor),
+            statusControl.topAnchor.constraint(equalTo: topBar.topAnchor),
+            statusControl.bottomAnchor.constraint(equalTo: topBar.bottomAnchor),
+            statusControl.trailingAnchor.constraint(lessThanOrEqualTo: previousWorkspace.leadingAnchor, constant: -12),
+            previousWorkspace.trailingAnchor.constraint(equalTo: topBar.trailingAnchor),
+            previousWorkspace.centerYAnchor.constraint(equalTo: topBar.centerYAnchor),
+            topBar.heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
             liveMap.leadingAnchor.constraint(equalTo: safeArea.leadingAnchor),
             liveMap.trailingAnchor.constraint(equalTo: safeArea.trailingAnchor),
+            liveMap.topAnchor.constraint(equalTo: topBar.bottomAnchor, constant: 10),
             liveMap.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            centre.centerXAnchor.constraint(equalTo: safeArea.centerXAnchor),
+            centre.centerYAnchor.constraint(equalTo: safeArea.centerYAnchor),
+            centre.leadingAnchor.constraint(greaterThanOrEqualTo: safeArea.leadingAnchor, constant: 24),
+            safeArea.trailingAnchor.constraint(greaterThanOrEqualTo: centre.trailingAnchor, constant: 24),
+            lockedView.centerXAnchor.constraint(equalTo: safeArea.centerXAnchor),
+            lockedView.centerYAnchor.constraint(equalTo: safeArea.centerYAnchor, constant: -30),
+            lockedView.leadingAnchor.constraint(greaterThanOrEqualTo: safeArea.leadingAnchor, constant: 24),
+            safeArea.trailingAnchor.constraint(greaterThanOrEqualTo: lockedView.trailingAnchor, constant: 24),
         ])
-        centeredLayout = [stack.centerYAnchor.constraint(equalTo: safeArea.centerYAnchor)]
-        // With a map below it, the status stays pinned above the scrolling rows.
-        mapLayout = [
-            stack.topAnchor.constraint(equalTo: safeArea.topAnchor, constant: 16),
-            liveMap.topAnchor.constraint(equalTo: stack.bottomAnchor, constant: 8),
-        ]
-        NSLayoutConstraint.activate(centeredLayout)
         setPairingEnabled(false)
         pairingRecovery.resume { [weak self] state in
             guard let self else { return }
@@ -83,6 +137,43 @@ final class WorkspaceViewController: UIViewController {
                 apply(state)
             }
         }
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        // The panel's own width decides, never the size class, so Split View
+        // and Slide Over get the same rule.
+        let compact = view.safeAreaLayoutGuide.layoutFrame.width < 500
+        let margin: CGFloat = compact ? 16 : 24
+        if topBarMargins.first?.constant != margin { topBarMargins.forEach { $0.constant = margin } }
+        statusControl.isCompact = compact
+        previousWorkspace.isCompact = compact
+    }
+
+    private func buildLockedView() {
+        let lock = UIImageView(image: UIImage(systemName: "lock"))
+        lock.tintColor = PanelTheme.glyph
+        lock.preferredSymbolConfiguration = .init(pointSize: 40, weight: .light)
+        let title = UILabel()
+        title.text = "Mac locked"
+        title.font = PanelTheme.font(19, .semibold, style: .title3)
+        title.textColor = PanelTheme.text
+        let detail = UILabel()
+        detail.text = "The map comes back when you unlock."
+        detail.font = PanelTheme.font(14, .regular, style: .subheadline)
+        detail.textColor = PanelTheme.tertiaryText
+        detail.numberOfLines = 0
+        detail.textAlignment = .center
+        for label in [title, detail] { label.adjustsFontForContentSizeCategory = true }
+        for view in [lock, title, detail] as [UIView] { lockedView.addArrangedSubview(view) }
+        lockedView.axis = .vertical
+        lockedView.alignment = .center
+        lockedView.spacing = 10
+        lockedView.setCustomSpacing(14, after: lock)
+        lockedView.translatesAutoresizingMaskIntoConstraints = false
+        lockedView.isAccessibilityElement = true
+        lockedView.accessibilityLabel = "Mac locked. The map comes back when you unlock."
+        view.addSubview(lockedView)
     }
 
     override func paste(itemProviders: [NSItemProvider]) {
@@ -117,7 +208,7 @@ final class WorkspaceViewController: UIViewController {
     private func redeem(_ input: PairingInvitationInput) {
         do {
             let invitation = try input.decode()
-            statusLabel.text = "Connecting to Mac…"
+            messageLabel.text = "Connecting to Mac…"
             let deviceID = try identityStore.loadOrCreate()
             pairingRecovery.begin(
                 invitation: invitation,
@@ -135,10 +226,10 @@ final class WorkspaceViewController: UIViewController {
     private func apply(_ state: IPadPairingRecovery.State) {
         switch state {
         case .recovering:
-            statusLabel.text = "Pairing accepted or interrupted. Reconnecting…"
+            messageLabel.text = "Pairing accepted or interrupted. Reconnecting…"
             setPairingActionsHidden(true)
         case let .paired(pairing):
-            statusLabel.text = "Paired with \(pairing.macName)"
+            messageLabel.text = "Paired with \(pairing.macName)"
             setPairingActionsHidden(true)
             beginHealth(using: pairing)
         case .localNetworkDenied:
@@ -157,13 +248,15 @@ final class WorkspaceViewController: UIViewController {
 
     private func reconnectSavedPairing() {
         guard let pairing = try? pairingStore.loadLast() else { return }
-        statusLabel.text = "Connecting to \(pairing.macName)…"
+        messageLabel.text = "Connecting to \(pairing.macName)…"
         setPairingActionsHidden(true)
         beginHealth(using: pairing)
     }
 
     func panelBecameActive() {
         panelIsActive = true
+        sceneIsForegroundActive = true
+        updateIdleTimer()
         if awaitingLocalNetworkPermission {
             awaitingLocalNetworkPermission = false
             setPairingEnabled(false)
@@ -172,8 +265,16 @@ final class WorkspaceViewController: UIViewController {
         remoteHealth?.start()
     }
 
+    /// The scene is no longer foreground-active: auto-lock works normally again.
+    func panelWillResignActive() {
+        sceneIsForegroundActive = false
+        updateIdleTimer()
+    }
+
     func panelEnteredBackground() {
         panelIsActive = false
+        sceneIsForegroundActive = false
+        updateIdleTimer()
         scanner?.stop()
         remoteHealth?.stop()
     }
@@ -182,11 +283,13 @@ final class WorkspaceViewController: UIViewController {
         guard let pairing else { return }
         remoteHealth?.stop()
         showMap(.hidden)
-        remoteHealth = RemoteHealthController(pairing: pairing, icons: icons) { [weak self] label in
-            self?.statusLabel.text = label
+        followsHealth = true
+        remoteHealth = RemoteHealthController(pairing: pairing, icons: icons) { [weak self] status in
+            self?.showStatus(status)
         } credentialWasRejected: { [weak self] in
             self?.pairingWasRevoked()
         } identityChanged: { [weak self] in
+            self?.followsHealth = false
             self?.showPairingError("This Mac’s identity changed. Pair again with a new invitation.")
         }
         remoteHealth?.mapDidChange = { [weak self] map in self?.showMap(map) }
@@ -196,20 +299,46 @@ final class WorkspaceViewController: UIViewController {
     }
 
     func showMap(_ presentation: LiveMapPresentation) {
-        let rows: LiveMapRows? = switch presentation {
+        mapPresentation = presentation
+        let cards: LiveMapCards? = switch presentation {
         case .hidden: nil
-        case let .shown(map), let .dimmed(map): LiveMapRows(map: map)
+        case let .shown(map), let .dimmed(map): LiveMapCards(map: map)
         }
-        liveMap.show(rows)
+        liveMap.show(cards)
         liveMap.isDimmed = if case .dimmed = presentation { true } else { false }
-        let visible = rows != nil
-        previousWorkspace.isHidden = !visible
-        guard liveMap.isHidden == visible else { return }
-        // A map means a pairing: the header keeps its room for the status and Previous Workspace.
-        if visible { setPairingActionsHidden(true) }
-        liveMap.isHidden = !visible
-        NSLayoutConstraint.deactivate(visible ? centeredLayout : mapLayout)
-        NSLayoutConstraint.activate(visible ? mapLayout : centeredLayout)
+        // A map means a pairing: the pairing actions give way to it.
+        if cards != nil { setPairingActionsHidden(true) }
+        liveMap.isHidden = cards == nil
+        updateScreens()
+        updateIdleTimer()
+    }
+
+    /// Shows the status in the top bar. VoiceOver reads its joined label.
+    func showStatus(_ status: RemoteStatus) {
+        // Only a followed pairing reports a status.
+        followsHealth = true
+        statusControl.show(status)
+        messageLabel.text = status.label
+        updateScreens()
+    }
+
+    /// The top bar while a pairing's health is followed; the lock while the
+    /// Mac is locked; the pairing screen or a message when no map shows.
+    private func updateScreens() {
+        let mapShows = !liveMap.isHidden
+        let locked = !mapShows && followsHealth && statusControl.status.words == "Mac locked"
+        topBar.isHidden = !followsHealth
+        previousWorkspace.isHidden = !mapShows
+        lockedView.isHidden = !locked
+        centre.isHidden = mapShows || locked
+    }
+
+    /// The iPad does not auto-lock while the panel is the active scene and
+    /// shows a trusted map. Anything else restores normal auto-lock at once.
+    private func updateIdleTimer() {
+        let disabled = sceneIsForegroundActive && { if case .shown = mapPresentation { true } else { false } }()
+        idleTimerDisabled = disabled
+        stayAwake.set(disabled, for: self)
     }
 
     func showTaps(_ taps: TapAvailability) {
@@ -224,6 +353,7 @@ final class WorkspaceViewController: UIViewController {
         try? persistence.removePending()
         try? persistence.removePairing()
         remoteHealth = nil
+        followsHealth = false
         icons.removeAll()
         showMap(.hidden)
         showPairingError("Access was revoked. Create a new invitation on the Mac.")
@@ -236,8 +366,9 @@ final class WorkspaceViewController: UIViewController {
 
     private func showPairingError(_ message: String) {
         setPairingEnabled(true)
-        statusLabel.text = message
+        messageLabel.text = message
         setPairingActionsHidden(false)
+        updateScreens()
     }
 
     private func setPairingActionsHidden(_ hidden: Bool) {

@@ -10,7 +10,9 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     ) {
         guard let windowScene = scene as? UIWindowScene else { return }
         let window = UIWindow(windowScene: windowScene)
-        window.rootViewController = UINavigationController(rootViewController: WorkspaceViewController())
+        // The panel is always dark, whatever the iPad's appearance setting.
+        window.overrideUserInterfaceStyle = .dark
+        window.rootViewController = WorkspaceViewController()
         self.window = window
         window.makeKeyAndVisible()
     }
@@ -19,11 +21,15 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         workspaceViewController?.panelBecameActive()
     }
 
+    func sceneWillResignActive(_ scene: UIScene) {
+        workspaceViewController?.panelWillResignActive()
+    }
+
     func sceneDidEnterBackground(_ scene: UIScene) {
         workspaceViewController?.panelEnteredBackground()
     }
 
     private var workspaceViewController: WorkspaceViewController? {
-        (window?.rootViewController as? UINavigationController)?.viewControllers.first as? WorkspaceViewController
+        window?.rootViewController as? WorkspaceViewController
     }
 }
