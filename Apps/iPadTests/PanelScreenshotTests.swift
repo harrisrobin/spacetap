@@ -112,9 +112,22 @@ struct HostedPanel {
         window.layoutIfNeeded()
     }
 
-    /// Waits for entrances and fades to settle, then draws the window.
+    /// Waits for entrances and fades to settle, then draws the window. A
+    /// busy simulator can stretch them, so it waits for them to end rather
+    /// than for a fixed time.
     func picture(named name: String) async throws -> UIImage {
-        try await Task.sleep(for: .milliseconds(700))
+        func settled(_ view: UIView) -> Bool {
+            (view.layer.animationKeys()?.isEmpty ?? true) && view.subviews.allSatisfy(settled)
+        }
+        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+        try await Task.sleep(for: .milliseconds(500))
+        while !settled(window) || panel.liveMap.collectionView.visibleCells.contains(where: { $0.alpha < 1 }) {
+            guard ContinuousClock.now < deadline else {
+                Issue.record("The panel was still animating when its picture was due")
+                break
+            }
+            try await Task.sleep(for: .milliseconds(50))
+        }
         window.layoutIfNeeded()
         let format = UIGraphicsImageRendererFormat()
         format.scale = 2
