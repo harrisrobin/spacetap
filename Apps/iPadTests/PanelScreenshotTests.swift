@@ -97,7 +97,7 @@ struct HostedPanel {
         window.frame = CGRect(x: 0, y: 0, width: width, height: height)
         window.overrideUserInterfaceStyle = .dark
         panel = WorkspaceViewController()
-        panel.setIdleTimerDisabled = { _ in }
+        panel.stayAwake = StayAwake { _ in }
         window.rootViewController = panel
         window.isHidden = false
         panel.liveMap.icon = { PanelFixture.icon(for: $0) }

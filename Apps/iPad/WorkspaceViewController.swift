@@ -35,8 +35,9 @@ final class WorkspaceViewController: UIViewController {
     private(set) var mapPresentation: LiveMapPresentation = .hidden
     /// Whether the health of a pairing is being followed, so the top bar shows.
     private var followsHealth = false
-    /// Turns the iPad's auto-lock off and on. Tests watch it.
-    var setIdleTimerDisabled: (Bool) -> Void = { UIApplication.shared.isIdleTimerDisabled = $0 }
+    /// Keeps the iPad awake while any panel scene asks. Tests give each panel their own.
+    var stayAwake = StayAwake.shared
+    /// This panel wants the iPad awake.
     private(set) var idleTimerDisabled = false
 
     override func viewDidLoad() {
@@ -336,9 +337,8 @@ final class WorkspaceViewController: UIViewController {
     /// shows a trusted map. Anything else restores normal auto-lock at once.
     private func updateIdleTimer() {
         let disabled = sceneIsForegroundActive && { if case .shown = mapPresentation { true } else { false } }()
-        guard disabled != idleTimerDisabled else { return }
         idleTimerDisabled = disabled
-        setIdleTimerDisabled(disabled)
+        stayAwake.set(disabled, for: self)
     }
 
     func showTaps(_ taps: TapAvailability) {

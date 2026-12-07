@@ -11,7 +11,7 @@ func idleTimerFollowsTheMap() throws {
     defer { hosted.close() }
     let panel = hosted.panel
     var calls: [Bool] = []
-    panel.setIdleTimerDisabled = { calls.append($0) }
+    panel.stayAwake = StayAwake { calls.append($0) }
     let map = PanelFixture.desk()
     let ready = RemoteStatus(macName: "MacBook", words: "Ready", tone: .ready)
 
@@ -43,4 +43,27 @@ func idleTimerFollowsTheMap() throws {
     panel.panelEnteredBackground()
     #expect(!panel.idleTimerDisabled)
     #expect(calls == [true, false, true, false, true, false, true, false])
+}
+
+@MainActor
+@Test("with two panel windows, the iPad stays awake while either one is active with a trusted map, whichever leaves first")
+func twoPanelsShareTheIdleTimer() throws {
+    for leavesFirst in [0, 1] {
+        var calls: [Bool] = []
+        let shared = StayAwake { calls.append($0) }
+        let panels = try [HostedPanel(width: 375), HostedPanel(width: 375)]
+        defer { panels.forEach { $0.close() } }
+        for hosted in panels {
+            hosted.panel.stayAwake = shared
+            hosted.show(.init(macName: "MacBook", words: "Ready", tone: .ready), map: .shown(PanelFixture.desk()), taps: .init(enabled: true))
+            hosted.panel.panelBecameActive()
+        }
+        #expect(shared.isIdleTimerDisabled)
+
+        panels[leavesFirst].panel.panelEnteredBackground()
+        #expect(shared.isIdleTimerDisabled)
+        panels[1 - leavesFirst].panel.panelEnteredBackground()
+        #expect(!shared.isIdleTimerDisabled)
+        #expect(calls == [true, false])
+    }
 }
