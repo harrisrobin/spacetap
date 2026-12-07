@@ -109,7 +109,7 @@ When Spaceman reports **restoring**, **restarting**, **updating**, **quitting**,
 
 ## First paired iPad connection over Wi-Fi
 
-After pairing, the iPad shows the Mac’s name and live health, for example **MacBook · Workspace state current**. With the Mac menu and workspace map both closed, the visible iPad panel still reports an explicit Spaceman pause, stale workspace state, or an unresponsive Mac as each occurs. This first connection is read-only. The workspace map comes in a later slice. Reserve **Ready** for when the iPad also has a usable map from the current Mac session.
+After pairing, the iPad shows the Mac’s name and live health, for example **MacBook · Workspace state current**. With the Mac menu and workspace map both closed, the visible iPad panel still reports an explicit Spaceman pause, stale workspace state, or an unresponsive Mac as each occurs. This first connection is read-only. The workspace map arrives in the next slice. Reserve **Ready** for when the iPad also has a usable map from the current Mac session.
 
 When the paired iPad panel reopens, show **Connecting to MacBook…** using the paired Mac’s name. Start a fresh 6-second deadline with the first connection attempt. Use the first authenticated reply to update health. If the deadline passes in silence, show **Mac not responding** and continue reconnecting. Show a specific error immediately when iPadOS reports one, including denied local network access.
 
@@ -121,6 +121,24 @@ If an iPad drops off Wi-Fi silently, the Mac stops polling Spaceman 6 seconds af
 2. Hold the Mac’s replies to the iPad while Spaceman stays healthy. The iPad shows **Mac not responding** at 6 seconds from its last authenticated reply.
 
 Release each hold and verify that the iPad returns to **Workspace state current** without pairing again. The Mac keeps keyboard focus in the same window throughout both checks.
+
+## Live workspace map on the paired iPad
+
+Below its status, the paired iPad shows the Mac’s **live map**: the same displays, workspaces and tiled windows as the Mac’s captured map, following the Mac on its own. Switch workspaces with the Mac keyboard and the iPad’s on-screen marker moves within one 3-second health check. The panel has no refresh button and shows no capture time. This slice is read-only, so nothing on the map responds to a tap yet. The Mac’s own map window stays a captured map.
+
+**Narrow layout.** Stack one labeled group per display. Give each workspace a row with its label, an **On screen** marker when it is that display’s visible workspace, and one app icon per tiled window in reading order, left to right and then top to bottom. Mark the focused tile only when the Mac identified it. Two windows of one app sit in position order and get separate VoiceOver labels naming workspace, app, position and state. Keep the Mac map’s row vocabulary: **No tiled windows**, **Tile details unavailable**, **Window unavailable** and the fullscreen layout marker. A row scrolls when its icons outgrow the window, and text follows Dynamic Type. The wide diagram cards wait for a later slice.
+
+**Map delivery.** Each health request names the map revision the iPad holds. The reply carries the whole map only when the Mac’s current revision differs, along with how long the Mac’s last successful map read stays fresh. While an iPad is watching, the Mac rereads the map on the health cadence and advances the revision only when the content changes. A new watch starts a fresh map read immediately. Map reads stop with the same 6-second demand expiry as health checks and never run for the Mac menu or map window. A stalled map read cannot delay a health reply. [ADR 0001](adr/0001-live-map-rides-the-health-poll.md) records why the map rides the poll.
+
+**App icons.** Show each app’s icon, fetched once per app from the Mac over the paired connection and cached on the iPad. Until an icon arrives, or when an app has none, show the app’s initial. A **Window unavailable** tile shows a neutral placeholder. The Mac serves icons only for apps in its current map. The map stays title-free.
+
+**Ready.** Show **MacBook · Ready** when three things hold together: health reads **Workspace state current**, the Mac’s last map read is inside the 6-second budget, and the iPad holds that revision from the companion’s current session. Every other state keeps its specific label, so **Workspace state current · tiling mode unknown** and **Spaceman paused** never read Ready. While the first map read of a watch is in flight, keep the health label. If health is current and a map read has failed, or the last successful one is 6 seconds old, show **MacBook · Workspace map unavailable**.
+
+**Dimming.** Keep the last map visible and dim it whenever its accuracy is in doubt: **Connecting to MacBook…**, **Mac not responding**, workspace state stale or unavailable, **Workspace map unavailable**, or a map from an earlier companion session. A pause, a named transition or an unknown tiling mode leaves a verified map undimmed. Reopening the panel shows the last map dimmed until a fresh reply verifies or replaces it. The map lives in memory only. A cold launch starts without one, and revoking access clears it together with its icons.
+
+**Mac locked.** When the Mac is locked or another user’s session is active, its health reply says so and carries no map. The iPad hides the map and shows **MacBook · Mac locked**. The map stays hidden through any silence that follows. It returns only after an authenticated reply confirms an unlocked session and delivers the map.
+
+**Desk check.** Fixture and simulator tests cover the timing. Before merging, run the short checklist on the physical iPad over Wi-Fi by hand: a keyboard workspace switch and a focus change each reach the panel within one health check, pause and resume leave the map undimmed, lock hides it and unlock restores it, quitting the companion dims it at 6 seconds and relaunching restores **Ready**, and the narrow panel stays readable beside another app with large text. The Mac keeps its frontmost app and keyboard-focused window whenever the iPad is only watching.
 
 ## Build order and proof
 

@@ -19,3 +19,19 @@ The companion’s last successful observation of Spaceman’s workspace state is
 **Pairing invitation**
 
 A short-lived invitation from a particular Mac that one iPad can redeem once to establish a pairing. The iPad can then reconnect to that Mac without a new invitation.
+
+**Captured map**
+
+A **workspace map** read once at a known time and shown unchanged until someone asks for another. The Mac companion’s map window shows a captured map.
+
+**Live map**
+
+A **workspace map** that follows the Mac on its own while someone is watching it. The paired iPad shows a live map.
+
+**Ready**
+
+The paired iPad’s healthiest status. The Mac is answering, its view of Spaceman is current with automatic tiling confirmed, and the iPad holds the **live map** from the companion’s current session.
+
+**Mac locked**
+
+The Mac’s screen is locked or another user’s session is active. The **live map** stays hidden until the Mac confirms the session is back.
