@@ -5,21 +5,7 @@ import Testing
 
 @Test("an unresolved tile keeps its position without presenting its same-app neighbor's app")
 func unresolvedTileKeepsItsPosition() throws {
-    let snapshot = try capture(state: #"""
-    {
-      "active": [],
-      "layouts": [{"root":{"Split":{"axis":"horizontal","children":[
-        {"weight":1,"node":{"Leaf":11}},
-        {"weight":1,"node":{"Leaf":12}}
-      ]}}}],
-      "slots": [[
-        {"id":11,"weight":1,"binding":{"state":"unresolved","previous":{"app":{"pid":80,"launched_at":200},"window_id":101},"candidates":[],"since":1}},
-        {"id":12,"weight":1,"binding":{"state":"bound","app":{"pid":80,"launched_at":200},"window_id":202}}
-      ]]
-    }
-    """#, applications: [
-        .init(pid: 80, launchedAt: 200, name: "Neighbor", bundleIdentifier: "example.neighbor"),
-    ])
+    let snapshot = try capture(CaptureFixtures.unidentifiedSavedWindow)
 
     let workspace = snapshot.displays[0].workspaces[0]
     #expect(workspace.tileDetailsAvailable)
@@ -47,21 +33,7 @@ func reusedPIDIsUnavailable() throws {
 
 @Test("empty and floating-only workspaces are verified as having no tiled windows")
 func verifiedZeroTileLayouts() throws {
-    let snapshot = try capture(
-        workspaces: #"[{"workspace":1,"monitor":"Studio"},{"workspace":2,"monitor":"Studio"}]"#,
-        order: #"[1,2]"#,
-        state: #"""
-        {
-          "active":[],
-          "layouts":[
-            {"root":{"Split":{"axis":"horizontal","children":[]}}},
-            {"root":{"Split":{"axis":"vertical","children":[]}}}
-          ],
-          "slots":[[],[]],
-          "floating":[[{"app":{"pid":90,"launched_at":300},"window_id":303},2]]
-        }
-        """#
-    )
+    let snapshot = try capture(CaptureFixtures.emptyAndFloatingOnly)
 
     #expect(snapshot.displays[0].workspaces.map(\.tileDetailsAvailable) == [true, true])
     #expect(snapshot.displays[0].workspaces.allSatisfy { $0.tiles.isEmpty })
@@ -86,24 +58,7 @@ func trimmedEmptyLetterWorkspace() throws {
 
 @Test("one malformed saved layout hides only that workspace's tile details")
 func malformedWorkspaceLayoutIsIsolated() throws {
-    let snapshot = try capture(
-        workspaces: #"[{"workspace":1,"monitor":"Studio"},{"workspace":2,"monitor":"Studio"}]"#,
-        order: #"[1,2]"#,
-        state: #"""
-        {
-          "active":[],
-          "layouts":[
-            {"root":{"Split":{"axis":"diagonal","children":[{"weight":1,"node":{"Leaf":1}}]}}},
-            {"root":{"Split":{"axis":"horizontal","children":[{"weight":1,"node":{"Leaf":2}}]}}}
-          ],
-          "slots":[
-            [{"id":1,"weight":1,"binding":{"state":"bound","app":{"pid":70,"launched_at":100},"window_id":101}}],
-            [{"id":2,"weight":1,"binding":{"state":"bound","app":{"pid":80,"launched_at":200},"window_id":202}}]
-          ]
-        }
-        """#,
-        applications: [.init(pid: 80, launchedAt: 200, name: "Neighbor", bundleIdentifier: nil)]
-    )
+    let snapshot = try capture(CaptureFixtures.unreadableHiddenLayout)
 
     let workspaces = snapshot.displays[0].workspaces
     #expect(!workspaces[0].tileDetailsAvailable)
@@ -189,15 +144,11 @@ private func capture(
     workspaces: String = #"[{"workspace":1,"monitor":"Studio"}]"#,
     order: String = #"[1]"#,
     state: String?,
-    applications: [SpacemanApplication] = [
-        .init(pid: 70, launchedAt: 100, name: "Left", bundleIdentifier: nil),
-        .init(pid: 80, launchedAt: 200, name: "Right", bundleIdentifier: nil),
-    ]
+    applications: [SpacemanApplication] = CaptureFixtures.leftAndRight
 ) throws -> WorkspaceMapSnapshot {
-    try WorkspaceMapCapture().capture(.init(
-        workspaceListJSON: Data(#"{"workspaces":\#(workspaces)}"#.utf8),
-        effectiveConfigJSON: Data(#"{"settings":{"workspace_order":\#(order)}}"#.utf8),
-        workspaceStateJSON: state.map { Data($0.utf8) },
-        applications: applications
-    ), at: Date(timeIntervalSince1970: 1_800_000_000))
+    try capture(CaptureFixtures.savedLayout(workspaces: workspaces, order: order, state: state, applications: applications))
+}
+
+private func capture(_ input: SpacemanCaptureInput) throws -> WorkspaceMapSnapshot {
+    try WorkspaceMapCapture().capture(input, at: Date(timeIntervalSince1970: 1_800_000_000))
 }

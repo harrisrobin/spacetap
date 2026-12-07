@@ -1,3 +1,4 @@
+import SpaceTapCore
 import UIKit
 
 /// The live map below the panel's status: a group per display, a row per
@@ -81,6 +82,7 @@ final class LiveMapView: UIView {
 
 final class LiveMapRowCell: UICollectionViewListCell {
     private let heading = UILabel()
+    private let detail = UILabel()
     private let strip = UIScrollView()
     private let tiles = UIStackView()
     private let stack = UIStackView()
@@ -90,6 +92,10 @@ final class LiveMapRowCell: UICollectionViewListCell {
         heading.font = .preferredFont(forTextStyle: .headline)
         heading.adjustsFontForContentSizeCategory = true
         heading.numberOfLines = 0
+        detail.font = .preferredFont(forTextStyle: .subheadline)
+        detail.adjustsFontForContentSizeCategory = true
+        detail.textColor = .secondaryLabel
+        detail.numberOfLines = 0
 
         tiles.axis = .horizontal
         tiles.spacing = 8
@@ -104,6 +110,7 @@ final class LiveMapRowCell: UICollectionViewListCell {
         stack.alignment = .fill
         stack.translatesAutoresizingMaskIntoConstraints = false
         stack.addArrangedSubview(heading)
+        stack.addArrangedSubview(detail)
         stack.addArrangedSubview(strip)
         contentView.addSubview(stack)
 
@@ -127,6 +134,9 @@ final class LiveMapRowCell: UICollectionViewListCell {
     required init?(coder: NSCoder) { nil }
 
     var headingText: String? { heading.text }
+    var detailText: String? { detail.isHidden ? nil : detail.text }
+    /// Whether the tiles are wider than the row and scroll sideways.
+    var tilesScroll: Bool { strip.contentSize.width > strip.bounds.width + 0.5 }
     var tileViews: [LiveMapTileView] { tiles.arrangedSubviews.compactMap { $0 as? LiveMapTileView } }
 
     func configure(_ row: LiveMapRows.Row) {
@@ -136,12 +146,15 @@ final class LiveMapRowCell: UICollectionViewListCell {
             tiles.addArrangedSubview(LiveMapTileView(tile))
         }
         strip.isHidden = row.tiles.isEmpty
+        detail.text = row.detail
+        detail.isHidden = row.detail == nil
     }
 }
 
 final class LiveMapTileView: UIView {
     let tile: LiveMapRows.Tile
     private let initial = UILabel()
+    private let placeholderBorder = CAShapeLayer()
     private var side: NSLayoutConstraint!
 
     init(_ tile: LiveMapRows.Tile) {
@@ -150,7 +163,6 @@ final class LiveMapTileView: UIView {
         translatesAutoresizingMaskIntoConstraints = false
         layer.cornerRadius = 8
         layer.cornerCurve = .continuous
-        backgroundColor = .secondarySystemFill
 
         initial.text = tile.initial
         initial.font = .preferredFont(forTextStyle: .title3)
@@ -158,6 +170,19 @@ final class LiveMapTileView: UIView {
         initial.textAlignment = .center
         initial.translatesAutoresizingMaskIntoConstraints = false
         addSubview(initial)
+
+        if tile.initial == nil {
+            // A window Spaceman cannot identify keeps its place as a neutral outline.
+            placeholderBorder.fillColor = nil
+            placeholderBorder.lineWidth = 1.5
+            placeholderBorder.lineDashPattern = [4, 3]
+            layer.addSublayer(placeholderBorder)
+        } else {
+            backgroundColor = .secondarySystemFill
+        }
+        if tile.isFocused {
+            layer.borderWidth = 3
+        }
 
         side = widthAnchor.constraint(equalToConstant: Self.side(for: traitCollection))
         NSLayoutConstraint.activate([
@@ -168,14 +193,38 @@ final class LiveMapTileView: UIView {
         ])
 
         isAccessibilityElement = true
-        accessibilityLabel = tile.appName
+        accessibilityLabel = tile.accessibilityLabel
+        accessibilityTraits = .image
+        updateColors()
         registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (view: LiveMapTileView, _) in
             view.side.constant = Self.side(for: view.traitCollection)
+        }
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (view: LiveMapTileView, _) in
+            view.updateColors()
         }
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { nil }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        placeholderBorder.frame = bounds
+        placeholderBorder.path = UIBezierPath(
+            roundedRect: bounds.insetBy(dx: 0.75, dy: 0.75),
+            cornerRadius: layer.cornerRadius
+        ).cgPath
+    }
+
+    override func tintColorDidChange() {
+        super.tintColorDidChange()
+        updateColors()
+    }
+
+    private func updateColors() {
+        placeholderBorder.strokeColor = UIColor.tertiaryLabel.resolvedColor(with: traitCollection).cgColor
+        layer.borderColor = tintColor.resolvedColor(with: traitCollection).cgColor
+    }
 
     private static func side(for traits: UITraitCollection) -> CGFloat {
         UIFontMetrics(forTextStyle: .body).scaledValue(for: 40, compatibleWith: traits)

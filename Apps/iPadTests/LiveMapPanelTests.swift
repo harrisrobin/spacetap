@@ -59,7 +59,7 @@ func panelFollowsWorkspaceSwitch() async {
         "Workspace 3 · On screen: N N M",
         "Workspace 1: S",
         "Built-in",
-        "Workspace D · On screen",
+        "Workspace D · On screen: No tiled windows",
     ])
 
     await clock.advance(to: .seconds(3))
@@ -71,7 +71,7 @@ func panelFollowsWorkspaceSwitch() async {
         "Workspace 3: N N M",
         "Workspace 1 · On screen: S",
         "Built-in",
-        "Workspace D · On screen",
+        "Workspace D · On screen: No tiled windows",
     ])
 
     // An unchanged map is not resent, and the panel keeps showing it.
@@ -143,4 +143,60 @@ extension ControlledHealthSender {
         guard index <= requests.count, case let .health(_, _, _, heldMap) = requests[index - 1] else { return nil }
         return heldMap
     }
+}
+
+@MainActor
+@Test("each tile tells VoiceOver its workspace, app, position and state")
+func tileVoiceOverLabels() throws {
+    let (window, view) = try hostedMapView(width: 320)
+    defer { window.isHidden = true }
+    let map = WorkspaceMap(displays: [.init(name: "Studio", workspaces: [
+        .init(label: "3", tileDetailsAvailable: true, tiles: [
+            tile("Notes", x: 0, y: 0, width: 0.5, height: 1, focused: true),
+            tile(nil, x: 0.5, y: 0, width: 0.5, height: 1),
+        ], isOnScreen: true, isFullscreenLayout: false),
+        .init(label: "4", tileDetailsAvailable: false, tiles: [], isOnScreen: false, isFullscreenLayout: false),
+    ])])
+
+    view.show(LiveMapRows(map: map))
+    view.layoutIfNeeded()
+    let row = try #require(view.cell(forRow: "3"))
+    #expect(row.tileViews.map(\.accessibilityLabel) == [
+        "Workspace 3, Notes, 1 of 2, left, focused",
+        "Workspace 3, Window unavailable, 2 of 2, right",
+    ])
+    #expect(view.cell(forRow: "4")?.detailText == "Tile details unavailable")
+}
+
+@MainActor
+@Test("in the narrowest window with the largest text, a crowded row scrolls and the status stays above the map")
+func narrowPanelWithLargeText() throws {
+    let scene = try #require(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+    let window = UIWindow(windowScene: scene)
+    window.frame = CGRect(x: 0, y: 0, width: 320, height: 700)
+    window.traitOverrides.preferredContentSizeCategory = .accessibilityExtraExtraExtraLarge
+    let panel = WorkspaceViewController()
+    window.rootViewController = panel
+    window.isHidden = false
+    defer { window.isHidden = true }
+    panel.statusLabel.text = "MacBook · Workspace state current · tiling mode unknown"
+
+    let crowded = WorkspaceMap(displays: [.init(name: "Studio", workspaces: [
+        .init(
+            label: "1", tileDetailsAvailable: true,
+            tiles: (0..<8).map { tile("App \($0)", x: Double($0) / 8, y: 0, width: 1.0 / 8, height: 1) },
+            isOnScreen: true, isFullscreenLayout: false
+        ),
+    ])])
+    panel.showMap(.shown(crowded))
+    window.layoutIfNeeded()
+    panel.liveMap.layoutIfNeeded()
+
+    let status = panel.statusLabel.convert(panel.statusLabel.bounds, to: window)
+    let map = panel.liveMap.convert(panel.liveMap.bounds, to: window)
+    #expect(status.minY >= window.safeAreaInsets.top)
+    #expect(status.maxY <= map.minY)
+    #expect(status.maxX <= window.bounds.maxX)
+    let row = try #require(panel.liveMap.cell(forRow: "1"))
+    #expect(row.tilesScroll)
 }

@@ -5,7 +5,7 @@ import UniformTypeIdentifiers
 
 final class WorkspaceViewController: UIViewController {
     private let pairingHeading = UILabel()
-    private let statusLabel = UILabel()
+    let statusLabel = UILabel()
     private let scanButton = UIButton(type: .system)
     private let pasteControl: UIPasteControl = {
         var configuration = UIPasteControl.Configuration()
@@ -20,7 +20,7 @@ final class WorkspaceViewController: UIViewController {
     private var remoteHealth: RemoteHealthController?
     private var panelIsActive = false
     private var awaitingLocalNetworkPermission = false
-    private let liveMap = LiveMapView()
+    let liveMap = LiveMapView()
     private var centeredLayout: [NSLayoutConstraint] = []
     private var mapLayout: [NSLayoutConstraint] = []
 
@@ -187,7 +187,7 @@ final class WorkspaceViewController: UIViewController {
         if panelIsActive { remoteHealth?.start() }
     }
 
-    private func showMap(_ presentation: LiveMapPresentation) {
+    func showMap(_ presentation: LiveMapPresentation) {
         let rows: LiveMapRows? = switch presentation {
         case .hidden: nil
         case let .shown(map): LiveMapRows(map: map)

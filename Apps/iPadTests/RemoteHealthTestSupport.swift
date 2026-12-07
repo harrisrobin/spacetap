@@ -52,7 +52,7 @@ final class MapRecorder {
 
     var lastRows: [String] {
         guard case let .shown(map) = last else { return [] }
-        return LiveMapRows(map: map).renderedLines
+        return LiveMapRows(map: map).transcript
     }
 
     func record(_ value: LiveMapPresentation) {
@@ -70,19 +70,7 @@ final class MapRecorder {
     func waitForRows(_ rows: [String]) async {
         await waitFor { value in
             guard case let .shown(map) = value else { return false }
-            return LiveMapRows(map: map).renderedLines == rows
-        }
-    }
-}
-
-extension LiveMapRows {
-    /// One line per display and per workspace row, as the panel reads.
-    var renderedLines: [String] {
-        sections.flatMap { section in
-            [section.title] + section.rows.map { row in
-                let tiles = row.tiles.map(\.initial).joined(separator: " ")
-                return tiles.isEmpty ? row.heading : "\(row.heading): \(tiles)"
-            }
+            return LiveMapRows(map: map).transcript == rows
         }
     }
 }

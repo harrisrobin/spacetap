@@ -1,0 +1,125 @@
+/// What the narrow iPad panel renders for a **live map**: a group per display
+/// and a row per workspace, in the Mac's order. Identities stay stable across
+/// updates, so the panel redraws only the rows whose content changed.
+public struct LiveMapRows: Equatable, Sendable {
+    public struct Section: Equatable, Sendable {
+        public let id: String
+        public let title: String
+        public let rows: [Row]
+    }
+
+    public struct Row: Equatable, Sendable {
+        public let id: String
+        public let title: String
+        public let markers: [String]
+        /// Tiles in reading order: top to bottom, then left to right.
+        public let tiles: [Tile]
+        /// Said instead of tiles when a workspace shows none.
+        public let detail: String?
+
+        public var heading: String { ([title] + markers).joined(separator: " · ") }
+    }
+
+    public struct Tile: Equatable, Sendable {
+        /// The app's initial, or nil for a **Window unavailable** tile, which
+        /// shows a neutral placeholder.
+        public let initial: String?
+        public let appName: String
+        public let isFocused: Bool
+        public let accessibilityLabel: String
+    }
+
+    public static let onScreen = "On screen"
+    public static let fullscreenLayout = "Fullscreen Layout"
+    public static let noTiledWindows = "No tiled windows"
+    public static let tileDetailsUnavailable = "Tile details unavailable"
+
+    public let sections: [Section]
+
+    public init(map: WorkspaceMap) {
+        var seenDisplayNames: [String: Int] = [:]
+        sections = map.displays.map { display in
+            let occurrence = seenDisplayNames[display.name, default: 0] + 1
+            seenDisplayNames[display.name] = occurrence
+            return Section(
+                // Two displays can share a name; the second keeps its own group.
+                id: occurrence == 1 ? display.name : "\(display.name) #\(occurrence)",
+                title: display.name,
+                rows: display.workspaces.map(Self.row)
+            )
+        }
+    }
+
+    public var rows: [Row] { sections.flatMap(\.rows) }
+
+    private static func row(_ workspace: WorkspaceMapWorkspace) -> Row {
+        let ordered = workspace.tilesInReadingOrder
+        var markers: [String] = []
+        if workspace.isOnScreen { markers.append(onScreen) }
+        if workspace.isFullscreenLayout { markers.append(fullscreenLayout) }
+        return Row(
+            id: workspace.label,
+            title: "Workspace \(workspace.label)",
+            markers: markers,
+            tiles: ordered.enumerated().map { index, tile in
+                Self.tile(tile, at: index, of: ordered.count, in: workspace)
+            },
+            detail: ordered.isEmpty
+                ? (workspace.tileDetailsAvailable ? noTiledWindows : tileDetailsUnavailable)
+                : nil
+        )
+    }
+
+    private static func tile(
+        _ tile: WorkspaceMapTile,
+        at index: Int,
+        of count: Int,
+        in workspace: WorkspaceMapWorkspace
+    ) -> Tile {
+        var spoken = ["Workspace \(workspace.label)", tile.appName, "\(index + 1) of \(count)"]
+        spoken.append(region(of: tile.frame))
+        if tile.isFocused { spoken.append("focused") }
+        return Tile(
+            initial: tile.app.map { initial(of: $0.name) },
+            appName: tile.appName,
+            isFocused: tile.isFocused,
+            accessibilityLabel: spoken.joined(separator: ", ")
+        )
+    }
+
+    static func initial(of name: String) -> String {
+        name.first.map { String($0).uppercased() } ?? "?"
+    }
+
+    /// Where a tile sits on its display, in words a listener can picture.
+    static func region(of frame: WorkspaceMapFrame) -> String {
+        func place(_ start: Double, _ length: Double, _ low: String, _ middle: String, _ high: String) -> String? {
+            guard length < 0.9 else { return nil }
+            let center = start + length / 2
+            return center < 0.34 ? low : (center > 0.66 ? high : middle)
+        }
+        let words = [
+            place(frame.y, frame.height, "top", "middle", "bottom"),
+            place(frame.x, frame.width, "left", "center", "right"),
+        ].compactMap { $0 }
+        return words.isEmpty ? "full screen" : words.joined(separator: " ")
+    }
+}
+
+public extension LiveMapRows {
+    /// The rows as plain text, one line per display and per workspace. A tile
+    /// reads as its initial, `–` when its window is unavailable, and in brackets
+    /// when it has focus.
+    var transcript: [String] {
+        sections.flatMap { section in
+            [section.title] + section.rows.map { row in
+                let tiles = row.tiles.map { tile in
+                    let mark = tile.initial ?? "–"
+                    return tile.isFocused ? "[\(mark)]" : mark
+                }
+                let body = row.detail ?? tiles.joined(separator: " ")
+                return "\(row.heading): \(body)"
+            }
+        }
+    }
+}
