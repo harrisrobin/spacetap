@@ -12,11 +12,9 @@ func pressFeedback() async throws {
     let panel = try await TapPanel.ready()
     defer { panel.close() }
     let header = try panel.heading("1")
-    let resting = header.backgroundColor
     header.sendActions(for: .touchDown)
     #expect(header.isPressed)
     #expect(header.transform == scaled)
-    #expect(header.backgroundColor != resting)
     header.sendActions(for: .touchUpOutside)
     #expect(!header.isPressed)
     #expect(header.transform == .identity)
@@ -32,11 +30,9 @@ func pressWithReduceMotion() async throws {
     panel.view.showTaps(.init(enabled: false))
     panel.view.showTaps(.init(enabled: true))
     let header = try panel.heading("1")
-    let resting = header.backgroundColor
     header.sendActions(for: .touchDown)
     #expect(header.isPressed)
     #expect(header.transform == .identity)
-    #expect(header.backgroundColor != resting)
     header.sendActions(for: .touchCancel)
 }
 

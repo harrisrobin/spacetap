@@ -66,7 +66,7 @@ final class MapRecorder {
 
     var last: LiveMapPresentation { values.last ?? .hidden }
 
-    var lastRows: [String] {
+    var lastCards: [String] {
         switch last {
         case .hidden: []
         case let .shown(map), let .dimmed(map): LiveMapCards(map: map).transcript
@@ -89,11 +89,11 @@ final class MapRecorder {
         await waitFor { $0 == expected }
     }
 
-    /// Waits for these rows, shown undimmed.
-    func waitForRows(_ rows: [String]) async {
+    /// Waits for these cards, shown undimmed, as their transcript reads.
+    func waitForCards(_ cards: [String]) async {
         await waitFor { value in
             guard case let .shown(map) = value else { return false }
-            return LiveMapCards(map: map).transcript == rows
+            return LiveMapCards(map: map).transcript == cards
         }
     }
 }

@@ -54,7 +54,7 @@ func panelFollowsWorkspaceSwitch() async {
     await clock.waitForSleep(at: .seconds(3))
     #expect(maps.last == .hidden)
     await sender.succeedRequest(1, response: verifiedResponse(requestID: 1, update(1, onScreen: "3")))
-    await maps.waitForRows([
+    await maps.waitForCards([
         "Studio",
         "Workspace 3 · On screen: N N M",
         "Workspace 1: S",
@@ -66,7 +66,7 @@ func panelFollowsWorkspaceSwitch() async {
     await sender.waitForRequests(2)
     #expect(await sender.heldMap(inRequest: 2) == update(1, onScreen: "3").version)
     await sender.succeedRequest(2, response: verifiedResponse(requestID: 2, update(2, onScreen: "1")))
-    await maps.waitForRows([
+    await maps.waitForCards([
         "Studio",
         "Workspace 3: N N M",
         "Workspace 1 · On screen: S",

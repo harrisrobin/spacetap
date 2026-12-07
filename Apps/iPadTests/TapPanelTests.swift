@@ -7,7 +7,7 @@ import UIKit
 private let session = UUID()
 
 /// Workspace 1 holds Notes and is on screen; Workspace 2 is empty; Workspace 3's
-/// tiles are unknown. Per-display rows on a side display are view only.
+/// tiles are unknown. Per-display workspaces on a side display are view only.
 func tapMap(onScreen: String, withSide: Bool = false) -> WorkspaceMap {
     var displays: [WorkspaceMapDisplay] = [
         .init(id: "display-main", name: "Studio", workspaces: [
@@ -150,7 +150,7 @@ extension ControlledHealthSender {
 
 @MainActor
 @Test("at Ready, an empty-line label highlights at once, sends one tap, and shows the new marker from the tap's own reply", .timeLimit(.minutes(1)))
-func rowTapFromPanel() async throws {
+func workspaceTapFromPanel() async throws {
     let panel = try await TapPanel.ready()
     defer { panel.close() }
     let two = try panel.heading("2")
@@ -177,7 +177,7 @@ func rowTapFromPanel() async throws {
 
 @MainActor
 @Test("an empty-line label and a card whose tile details are unavailable take a tap the same way", .timeLimit(.minutes(1)))
-func emptyAndUnknownRowsTakeTaps() async throws {
+func emptyLineAndUnknownCardsTakeTaps() async throws {
     let panel = try await TapPanel.ready()
     defer { panel.close() }
     #expect(panel.view.card(forWorkspace: "3")?.spokenDetail == "Tile details unavailable")
@@ -219,7 +219,7 @@ func targetsNeedReady() async throws {
 
 @MainActor
 @Test("view-only cards show the marker, take no press and say so to VoiceOver", .timeLimit(.minutes(1)))
-func viewOnlyRowsAreDisabled() async throws {
+func viewOnlyCardsAreDisabled() async throws {
     let panel = try await TapPanel.ready(tapUpdate(1, onScreen: "1", withSide: true))
     defer { panel.close() }
     let side = try panel.heading("1", on: "display-side")
@@ -372,7 +372,7 @@ func tileTapFromPanel() async throws {
 }
 
 @MainActor
-@Test("a Window unavailable tile and a tile in a view-only row are never targets; their row headings behave as before", .timeLimit(.minutes(1)))
+@Test("a Window unavailable tile and a tile on a view-only card are never targets; their card headers behave as before", .timeLimit(.minutes(1)))
 func unavailableTilesAreNotTargets() async throws {
     var map = tileMap()
     map = WorkspaceMap(displays: map.displays + [.init(id: "display-side", name: "Side", workspaces: [
@@ -613,4 +613,69 @@ func slowTapKeepsTheLinkFresh() async throws {
     await panel.sender.succeedRequest(2, response: tapReply(requestID: 2, outcome: .confirmed, tapUpdate(2, onScreen: "2")))
     await panelCondition { panel.isOnScreen("2") }
     #expect(panel.status.values.dropFirst(sinceReady).allSatisfy { $0 == "MacBook · Ready" })
+}
+
+@MainActor
+@Test("a press on a card's header survives an update to that card, keeps its size, and sends its tap", .timeLimit(.minutes(1)))
+func headerPressAcrossItsOwnCardUpdate() async throws {
+    let panel = try await TapPanel.ready(tileUpdate(1, tileMap()))
+    defer { panel.close() }
+    let card = try #require(panel.view.card(forWorkspace: "1"))
+    let header = card.headerControl
+    let size = header.bounds.size
+    header.sendActions(for: .touchDown)
+    #expect(header.isPressed)
+
+    // Focus moves to a tile of the same card while the finger is down.
+    await panel.clock.advance(to: .seconds(3))
+    await panel.sender.waitForRequests(2)
+    await panel.sender.succeedRequest(2, response: verifiedResponse(requestID: 2, tileUpdate(2, tileMap(focusSlot: 12))))
+    await panelCondition { panel.view.card(forWorkspace: "1")?.tileViews[1].tile.isFocused == true }
+    card.setNeedsLayout()
+    card.layoutIfNeeded()
+    #expect(header.isPressed)
+    #expect(header.bounds.size == size)
+    #expect(header.frame.maxY <= card.diagram.frame.minY + 0.5)
+
+    header.sendActions(for: .touchUpInside)
+    await panel.sender.waitForRequests(3)
+    #expect(await panel.sender.tap(inRequest: 3)?.target == .workspace(display: "display-main", label: "1"))
+}
+
+@MainActor
+@Test("an empty-line label keeps its size while pressed through a layout pass", .timeLimit(.minutes(1)))
+func emptyLabelKeepsSizeWhilePressed() async throws {
+    let panel = try await TapPanel.ready()
+    defer { panel.close() }
+    let label = try #require(panel.view.emptyLabel(forWorkspace: "2"))
+    let line = try #require(panel.view.emptyLine(onDisplay: "display-main"))
+    let size = label.bounds.size
+    label.sendActions(for: .touchDown)
+    line.setNeedsLayout()
+    line.layoutIfNeeded()
+    #expect(label.isPressed)
+    #expect(label.bounds.size == size)
+    label.sendActions(for: .touchCancel)
+}
+
+@MainActor
+@Test("a scroll that starts on a target cancels its press, and nothing is sent", .timeLimit(.minutes(1)))
+func scrollCancelsPress() async throws {
+    let panel = try await TapPanel.ready(tileUpdate(1, tileMap()))
+    defer { panel.close() }
+    let collection = panel.view.collectionView
+    let tile = try #require(panel.view.card(forWorkspace: "2")).tileViews[0]
+    // Touches reach targets at once, and a drag may take them back for the scroll.
+    #expect(!collection.delaysContentTouches)
+    #expect(collection.touchesShouldCancel(in: tile))
+    #expect(collection.touchesShouldCancel(in: try panel.heading("1")))
+
+    tile.sendActions(for: .touchDown)
+    #expect(tile.isPressed)
+    // What UIKit delivers to the control when the scroll view takes the touch.
+    tile.sendActions(for: .touchCancel)
+    #expect(!tile.isPressed)
+    #expect(panel.view.pressedTarget == nil)
+    try? await Task.sleep(for: .milliseconds(50))
+    #expect(await panel.sender.taps.isEmpty)
 }
