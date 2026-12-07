@@ -244,3 +244,30 @@ private actor TapCounter {
     private(set) var count = 0
     func record() { count += 1 }
 }
+
+@MainActor
+@Test("a scheduled read that started before a tap's read and lands after it never replaces the newer map", .timeLimit(.minutes(1)))
+func olderReadLandingLateIsIgnored() async throws {
+    let desk = try await TapDesk.ready()
+    defer { desk.finish() }
+    // The health check's own map read started before the tap and is still out.
+    await desk.reader.waitForRead(count: 2)
+
+    let tap = desk.tap(studioTwo)
+    await desk.observer.waitForObservation(1)
+    await desk.observer.answer(testMap(onScreen: "1"))
+    await desk.observer.waitForObservation(2)
+    await desk.observer.answer(testMap(onScreen: "2"))
+    let (outcome, tapReply) = await tap.value
+    #expect(outcome == .confirmed)
+    let newer = try #require(tapReply.mapUpdate)
+
+    // Now the older read lands, still showing Workspace 1.
+    await desk.reader.finishRead(with: testMap(onScreen: "1"))
+    await waitForFinishedMapReads(2, in: desk.health)
+    let after = await desk.health.remoteHealthRequested(requestID: 10, observerID: "ipad", heldMap: newer.version)
+    #expect(after.mapUpdate == nil)
+    #expect(after.map == .verified(version: newer.version, remainingMilliseconds: 6_000))
+    let fresh = await desk.health.remoteHealthRequested(requestID: 11, observerID: "ipad", heldMap: nil)
+    #expect(fresh.mapUpdate == newer)
+}
