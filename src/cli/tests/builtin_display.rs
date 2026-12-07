@@ -128,3 +128,51 @@ fn config_gets_sets_shows_and_resets_pause_on_builtin_display() {
         temp.read()
     );
 }
+
+#[test]
+fn config_gets_sets_shows_and_resets_per_display_workspaces() {
+    assert!(!Config::default().per_display_workspaces());
+    let temp = TempConfig::new("per-display-workspaces");
+
+    assert_eq!(
+        temp.run(&["config", "get", "per_display_workspaces"])
+            .stdout
+            .as_deref(),
+        Some("false")
+    );
+    let set_true = temp.run(&["config", "set", "per_display_workspaces", "true"]);
+    assert_eq!(set_true.exit_code, 0);
+    assert_eq!(
+        set_true.stdout.as_deref(),
+        Some("set per_display_workspaces = true")
+    );
+    assert!(
+        Config::parse(&temp.read())
+            .unwrap()
+            .per_display_workspaces()
+    );
+    let show: Value = serde_json::from_str(
+        temp.run(&["config", "show", "--json"])
+            .stdout
+            .as_deref()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(show["settings"]["per_display_workspaces"], true);
+
+    let saved = save_workspace_monitor_at(
+        &temp.path,
+        WorkspaceId::named('M').unwrap(),
+        &DisplaySelector::Secondary,
+    )
+    .unwrap();
+    assert!(saved.per_display_workspaces());
+
+    let reset = temp.run(&["config", "reset", "per_display_workspaces"]);
+    assert_eq!(reset.exit_code, 0);
+    assert_eq!(
+        reset.stdout.as_deref(),
+        Some("reset per_display_workspaces = false")
+    );
+    assert!(!temp.read().contains("per_display_workspaces"));
+}

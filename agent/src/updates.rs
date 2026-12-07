@@ -10,7 +10,7 @@ use spaceman::{
 };
 
 use crate::{
-    Ui,
+    Pane, Ui,
     controls::{self, ButtonKind, Paint},
 };
 
@@ -99,58 +99,136 @@ fn sidebar_label(update: &UiUpdateStatus, install_error: Option<&str>) -> &'stat
     }
 }
 
-fn install_button(p: Paint, key: &str, kind: ButtonKind) -> El {
-    controls::button(
-        p,
-        key,
-        "Install & restart",
-        kind,
-        |ui: &mut Ui, _: &mut Tx| {
-            ui.install_update();
-        },
-    )
+/// What the sidebar's foot does when pressed. An update that needs a decision takes the user
+/// to General, where its explanation and button are; checking again from another pane would only
+/// reproduce the same state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SidebarPress {
+    Install,
+    Download,
+    ReviewSwitch,
+    ShowDetails,
+    Check,
 }
 
-/// Under the version: the ready update, or a manual check and what the updater is doing.
+/// The foot's action for `update`, or `None` while the updater is busy on its own.
+fn sidebar_press(update: &UiUpdateStatus, install_error: Option<&str>) -> Option<SidebarPress> {
+    match update {
+        UiUpdateStatus::Ready { .. } => Some(SidebarPress::Install),
+        UiUpdateStatus::Download { .. } => Some(SidebarPress::Download),
+        UiUpdateStatus::Switch { .. } => Some(SidebarPress::ReviewSwitch),
+        UiUpdateStatus::Failed if install_error.is_some() => Some(SidebarPress::ShowDetails),
+        _ if update.can_check() => Some(SidebarPress::Check),
+        _ => None,
+    }
+}
+
+impl SidebarPress {
+    fn run(self, ui: &mut Ui) {
+        match self {
+            Self::Install => ui.install_update(),
+            Self::Download => {
+                // Start it at once, with the explanation General shows beside the button.
+                ui.select_pane(Pane::General);
+                ui.download_update();
+            }
+            // Both land on the confirmation or the install error in General's Updates section.
+            Self::ReviewSwitch | Self::ShowDetails => ui.select_pane(Pane::General),
+            Self::Check => ui.check_for_updates(),
+        }
+    }
+}
+
+fn press_button(p: Paint, key: &str, label: &str, kind: ButtonKind, press: SidebarPress) -> El {
+    controls::button(p, key, label, kind, move |ui: &mut Ui, _: &mut Tx| {
+        press.run(ui);
+    })
+}
+
+fn install_button(p: Paint, key: &str, kind: ButtonKind) -> El {
+    press_button(p, key, "Install & restart", kind, SidebarPress::Install)
+}
+
+/// An update that wants a decision: a status dot and the button that opens it.
+fn update_row(p: Paint, key: &str, button: El) -> El {
+    row()
+        .key(key)
+        .mt(8.0)
+        .pl(8.0)
+        .gap(8.0)
+        .center_y()
+        .child(controls::status_dot(p.accent()))
+        .child(button)
+}
+
+/// Under the version: the update to act on, or a manual check and what the updater is doing.
 pub fn sidebar(ui: &Ui, p: Paint) -> El {
     let c = &p.k.c;
     let update = status(ui);
-    if update.ready_version().is_some() {
-        return row()
-            .key("update-ready")
-            .mt(8.0)
-            .pl(8.0)
-            .gap(8.0)
-            .center_y()
-            .child(controls::status_dot(p.accent()))
-            .child(install_button(p, "install-update", ButtonKind::Secondary));
+    let press = sidebar_press(&update, install_failure(ui));
+    match press {
+        Some(SidebarPress::Install) => update_row(
+            p,
+            "update-ready",
+            press_button(
+                p,
+                "install-update",
+                "Install & restart",
+                ButtonKind::Secondary,
+                SidebarPress::Install,
+            ),
+        ),
+        Some(SidebarPress::Download) => update_row(
+            p,
+            "update-download",
+            press_button(
+                p,
+                "download-update",
+                "Download update",
+                ButtonKind::Secondary,
+                SidebarPress::Download,
+            ),
+        ),
+        Some(SidebarPress::ReviewSwitch) => update_row(
+            p,
+            "update-switch",
+            press_button(
+                p,
+                "review-switch",
+                "Review switch",
+                ButtonKind::Secondary,
+                SidebarPress::ReviewSwitch,
+            ),
+        ),
+        _ => {
+            let label = sidebar_label(&update, install_failure(ui));
+            let mut foot = row()
+                .key("check-for-updates")
+                .h(20.0)
+                .mt(2.0)
+                .px(8.0)
+                .center_y()
+                .radius(p.k.radius.sm)
+                .child(
+                    text(label)
+                        .key("label")
+                        .font(p.meta())
+                        .color(c.text_muted)
+                        .truncate(),
+                );
+            if let Some(press) = press {
+                foot = foot
+                    .role("button")
+                    .label(label)
+                    .hover(c.hover)
+                    .press(c.pressed)
+                    .focusable(true)
+                    .focus_ring(2.0, -2.0, c.border_focus)
+                    .on_press(move |ui: &mut Ui| press.run(ui));
+            }
+            foot
+        }
     }
-    let label = sidebar_label(&update, install_failure(ui));
-    let mut foot = row()
-        .key("check-for-updates")
-        .h(20.0)
-        .mt(2.0)
-        .px(8.0)
-        .center_y()
-        .radius(p.k.radius.sm)
-        .child(
-            text(label)
-                .key("label")
-                .font(p.meta())
-                .color(c.text_muted)
-                .truncate(),
-        );
-    if update.can_check() {
-        foot = foot
-            .role("button")
-            .label("Check for updates")
-            .hover(c.hover)
-            .press(c.pressed)
-            .focusable(true)
-            .focus_ring(2.0, -2.0, c.border_focus)
-            .on_press(|ui: &mut Ui| ui.check_for_updates());
-    }
-    foot
 }
 
 /// General's Updates section: the update to act on, while there is one, then the channel. The
@@ -287,5 +365,126 @@ mod tests {
             title(&UiUpdateStatus::Download { version: version() }).as_deref(),
             Some("Spaceman 0.3.4 is out")
         );
+    }
+
+    fn update_ui(pane: Pane, update: UiUpdateStatus, error: Option<&str>) -> Ui {
+        let mut ui = crate::playground::blank_fixture();
+        ui.pane = pane;
+        let agent = ui.agent.as_mut().expect("the fixture publishes an agent");
+        agent.update = update;
+        agent.last_error = error.map(str::to_owned);
+        ui
+    }
+
+    #[test]
+    fn sidebar_foot_offers_the_action_each_update_needs() {
+        let version = || "0.3.4".to_owned();
+        let failure = format!("{UPDATE_FAILED_PREFIX}could not replace app bundle");
+        assert_eq!(
+            sidebar_press(&UiUpdateStatus::Ready { version: version() }, None),
+            Some(SidebarPress::Install)
+        );
+        assert_eq!(
+            sidebar_press(&UiUpdateStatus::Download { version: version() }, None),
+            Some(SidebarPress::Download)
+        );
+        assert_eq!(
+            sidebar_press(
+                &UiUpdateStatus::Switch {
+                    channel: "dev".into(),
+                    version: version(),
+                },
+                None,
+            ),
+            Some(SidebarPress::ReviewSwitch)
+        );
+        // A failed install keeps its error on screen; a failed check just checks again.
+        assert_eq!(
+            sidebar_press(&UiUpdateStatus::Failed, Some(&failure)),
+            Some(SidebarPress::ShowDetails)
+        );
+        assert_eq!(
+            sidebar_press(&UiUpdateStatus::Failed, None),
+            Some(SidebarPress::Check)
+        );
+        assert_eq!(
+            sidebar_press(&UiUpdateStatus::Idle, None),
+            Some(SidebarPress::Check)
+        );
+        assert_eq!(
+            sidebar_press(&UiUpdateStatus::UpToDate, None),
+            Some(SidebarPress::Check)
+        );
+        for busy in [
+            UiUpdateStatus::Checking,
+            UiUpdateStatus::Downloading,
+            UiUpdateStatus::Installing,
+            UiUpdateStatus::SourceBuild,
+            UiUpdateStatus::Unavailable,
+        ] {
+            assert_eq!(sidebar_press(&busy, None), None, "{busy:?}");
+        }
+    }
+
+    #[test]
+    fn a_ready_update_installs_without_leaving_the_pane() {
+        let mut ui = update_ui(
+            Pane::Rules,
+            UiUpdateStatus::Ready {
+                version: "0.3.4".into(),
+            },
+            None,
+        );
+        SidebarPress::Install.run(&mut ui);
+        assert_eq!(ui.pane, Pane::Rules);
+    }
+
+    #[test]
+    fn a_download_starts_it_and_opens_general_where_its_explanation_lives() {
+        let mut ui = update_ui(
+            Pane::Rules,
+            UiUpdateStatus::Download {
+                version: "0.3.4".into(),
+            },
+            None,
+        );
+        SidebarPress::Download.run(&mut ui);
+        assert_eq!(ui.pane, Pane::General);
+    }
+
+    #[test]
+    fn a_channel_switch_opens_general_instead_of_rechecking() {
+        let mut ui = update_ui(
+            Pane::Rules,
+            UiUpdateStatus::Switch {
+                channel: "dev".into(),
+                version: "0.3.4".into(),
+            },
+            None,
+        );
+        SidebarPress::ReviewSwitch.run(&mut ui);
+        assert_eq!(ui.pane, Pane::General);
+    }
+
+    #[test]
+    fn a_failed_install_opens_general_and_keeps_its_error() {
+        let reason = format!("{UPDATE_FAILED_PREFIX}could not replace app bundle");
+        let mut ui = update_ui(Pane::Rules, UiUpdateStatus::Failed, Some(&reason));
+        SidebarPress::ShowDetails.run(&mut ui);
+        assert_eq!(ui.pane, Pane::General);
+        assert_eq!(
+            ui.agent
+                .as_ref()
+                .and_then(|agent| agent.last_error.as_deref()),
+            Some(reason.as_str()),
+            "the details the click reveals must survive it"
+        );
+    }
+
+    #[test]
+    fn a_failed_check_just_checks_again() {
+        let mut ui = update_ui(Pane::Rules, UiUpdateStatus::Failed, None);
+        SidebarPress::Check.run(&mut ui);
+        assert_eq!(ui.pane, Pane::Rules);
     }
 }

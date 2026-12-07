@@ -13,9 +13,12 @@ mod hover;
 mod input;
 mod live_shortcuts;
 mod probe;
+mod publish;
 mod restart;
+mod scrub;
 mod setup;
 mod status_text;
+mod swipes;
 mod window_overlay;
 
 #[cfg(test)]
@@ -46,19 +49,27 @@ pub(super) struct AppLoopInit {
     /// `[shortcuts]` as loaded at startup; later changes apply live (`live_shortcuts`).
     pub(super) shortcuts: crate::shortcuts::Shortcuts,
     pub(super) hud: bool,
+    /// `Config::trackpad_swipe` as loaded at startup; the config probe keeps it current.
+    pub(super) trackpad_swipe: bool,
     /// `Config::swipe_fingers` as loaded at startup; the config probe keeps it current.
     pub(super) swipe_fingers: Fingers,
+    /// `Config::trackpad_swipe_threshold` as loaded at startup; the config probe keeps it current.
+    pub(super) swipe_threshold: SwipeThreshold,
+    /// `Config::trackpad_swipe_suppress_scroll` as loaded at startup; the config probe keeps it current.
+    pub(super) trackpad_swipe_suppress_scroll: bool,
     /// `[labs] focus_follows_mouse` as loaded at startup; the config probe keeps it current.
     pub(super) focus_follows_mouse: bool,
     /// `[labs] window_overlay` as loaded at startup; the config probe keeps it current.
     pub(super) window_overlay: bool,
-    /// `[labs] command_tab` as loaded at startup; the config probe keeps it current.
     pub(super) command_tab: bool,
+    pub(super) swipe_scrub: bool,
     /// `settings.pause_on_builtin_display` as loaded at startup; the config probe keeps it current.
     pub(super) pause_on_builtin_display: bool,
     pub(super) trusted: bool,
     /// A first-run setup tour is open and holds automatic tiling until it ends.
     pub(super) setup_tour_open: bool,
+    /// The user skipped or dismissed setup before arranging, keeping launches paused.
+    pub(super) paused_after_skip: bool,
     pub(super) controls: Receiver<ControlRequest>,
     pub(super) control_server: control::Server,
     pub(super) bridge: UiBridge,
@@ -84,15 +95,24 @@ pub struct MainThreadAgent {
     accessibility: bool,
     automatic: bool,
     hud: bool,
+    /// Whether workspace swipes are enabled (`Config::trackpad_swipe`).
+    trackpad_swipe: bool,
     /// The only finger count whose swipes are queued for the worker.
     swipe_fingers: Fingers,
+    /// Horizontal travel threshold applied to `swipes` live on config reload.
+    swipe_threshold: SwipeThreshold,
+    /// Whether active workspace swipes suppress application `ScrollWheel` events.
+    trackpad_swipe_suppress_scroll: bool,
     /// The Focus follows mouse Lab: hover focuses tiles, timed by `hover`.
     focus_follows_mouse: bool,
     hover: hover::HoverTracker,
     /// What the worker read for the Window overlay Lab.
     window_overlay: window_overlay::WindowOverlay,
-    /// The `⌘Tab` switcher Lab: Spaceman's hold on `⌘Tab` and the session under way.
+    last_drag_outline: Option<UiDragOutline>,
     command_tab: command_tab::CommandTab,
+    swipe_scrub: bool,
+    active_scrub: Option<scrub::ActiveScrub>,
+    last_scrub_commit: Option<(String, WorkspaceId)>,
     pause_on_builtin_display: bool,
     builtin_display: builtin_display::BuiltinDisplayPolicy,
     last_display_topology_check: Instant,
@@ -131,7 +151,7 @@ pub struct MainThreadAgent {
     mouse_was_down: bool,
     frontmost_application: Option<AppInstanceId>,
     activation_refresh_at: Option<Instant>,
-    /// Installed the first time tiling starts; swipes queue nothing while paused.
+    /// Active only while automatic tiling runs; dropped whenever paused or exiting.
     swipes: Option<macos::SwipeMonitor>,
     /// Active event tap keeping the current app visible on cross-app Option-clicks.
     option_click_guard: Option<macos::OptionClickGuard>,
@@ -156,8 +176,9 @@ impl MainThreadAgent {
             .pause_on_builtin_display
             .then(macos::display_topology)
             .flatten();
+        let startup_tiling = TilingStartup::new(init.setup_tour_open, init.paused_after_skip);
         let start_auto_paused = trusted
-            && !init.setup_tour_open
+            && !startup_tiling.prevents_startup()
             && builtin_display
                 .should_start_auto_paused(init.pause_on_builtin_display, initial_topology);
         let port = input::CarbonPort::new(
@@ -171,14 +192,15 @@ impl MainThreadAgent {
             init.shortcuts,
             init.window_overlay,
         );
-        let hotkey_error = if start_auto_paused {
+        let hotkey_error = if !trusted {
+            Some(permission_guide::required_error())
+        } else if start_auto_paused || (init.paused_after_skip && !init.setup_tour_open) {
             None
-        } else if trusted {
-            input.start().err()
         } else {
-            Some("Accessibility permission is required".into())
+            input.start().err()
         };
-        let automatic = input.has_shortcuts() && !init.setup_tour_open && !start_auto_paused;
+        let automatic =
+            input.has_shortcuts() && !startup_tiling.prevents_startup() && !start_auto_paused;
         let mut worker = WorkerDispatch::new(init.commands);
 
         status_item::set_automatic(automatic);
@@ -214,17 +236,24 @@ impl MainThreadAgent {
             accessibility: trusted,
             automatic,
             hud: init.hud,
+            trackpad_swipe: init.trackpad_swipe,
             swipe_fingers: init.swipe_fingers,
+            swipe_threshold: init.swipe_threshold,
+            trackpad_swipe_suppress_scroll: init.trackpad_swipe_suppress_scroll,
             focus_follows_mouse: init.focus_follows_mouse,
             hover: hover::HoverTracker::default(),
             window_overlay: window_overlay::WindowOverlay::default(),
+            last_drag_outline: None,
             command_tab: command_tab::CommandTab::new(init.command_tab),
+            swipe_scrub: init.swipe_scrub,
+            active_scrub: None,
+            last_scrub_commit: None,
             pause_on_builtin_display: init.pause_on_builtin_display,
             builtin_display,
             last_display_topology_check: Instant::now(),
             display_topology_dirty: false,
             awaiting_accessibility: !trusted,
-            startup_tiling: TilingStartup::new(init.setup_tour_open),
+            startup_tiling,
             accessibility_requested: false,
             last_accessibility_poll: initial_refresh,
             return_from_settings: permission_guide::ReturnFromSettings::default(),
@@ -280,16 +309,7 @@ impl MainThreadAgent {
     }
 
     fn listen_for_input(&mut self) {
-        if self.swipes.is_none() {
-            let sender = self.actions_sender.clone();
-            match macos::SwipeMonitor::install(move |swipe, fingers, point| {
-                let swipe = WorkerAction::Swipe(swipe, fingers, point);
-                drop(sender.send(Action::Worker(swipe)));
-            }) {
-                Ok(monitor) => self.swipes = Some(monitor),
-                Err(error) => log_event!("trackpad swipes unavailable: {error}"),
-            }
-        }
+        self.sync_swipe_monitor();
         self.input.listen();
     }
 
@@ -317,9 +337,12 @@ impl MainThreadAgent {
                     self.release_hotkeys();
                     self.pending_inputs.clear();
                     self.gesture_tracker.clear();
+                    self.set_drag_outline(None);
                     self.builtin_display.clear_auto_pause();
                     status_item::set_automatic(false);
                     self.automatic = false;
+                    self.cancel_active_scrub();
+                    self.sync_swipe_monitor();
                     self.sync_option_click_guard();
                     self.worker.reset_disconnected();
                     self.pending_restart = None;
@@ -351,6 +374,7 @@ impl MainThreadAgent {
                     self.cancelled.store(false, Ordering::Release);
                     self.latest_debug = Some(*debug);
                     self.bridge.publish_switcher(*switcher);
+                    self.clear_settled_scrub_commit();
                     self.refresh_switcher();
                     // Newer input routinely cancels background work; only
                     // genuine failures are worth a log line.
@@ -381,6 +405,7 @@ impl MainThreadAgent {
                         .into_iter()
                         .flatten()
                         .min();
+                    let live_drag = self.gesture_tracker.has_drop_preview() && macos::mouse_down();
                     if let Ok(status) = &result {
                         self.space_hold_until = status.space_hold_until;
                         let opening = opening_recheck(
@@ -398,20 +423,26 @@ impl MainThreadAgent {
                         if self.hud
                             && let Some(hud) = status.hud.clone()
                         {
-                            self.bridge.publish_hud(hud);
+                            self.bridge.publish_hud(*hud);
                         }
+                        self.set_drag_outline(
+                            live_drag.then(|| status.drag_outline.clone()).flatten(),
+                        );
+                    } else if !live_drag {
+                        self.set_drag_outline(None);
                     }
                     self.window_overlay_result(
                         result
                             .as_ref()
                             .ok()
-                            .and_then(|status| status.window_overlay.as_ref()),
+                            .and_then(|status| status.window_overlay.as_deref()),
                     );
                     self.ui_dirty = true;
                     show_result(result, status_text.as_deref());
                 }
                 WorkerResult::Status { result, debug, .. } => {
                     self.worker.finish_command();
+                    self.set_drag_outline(None);
                     self.latest_debug = Some(*debug);
                     if let Err(error) = result
                         && record_paused_worker_error(&mut self.last_error, error)
@@ -489,6 +520,7 @@ impl MainThreadAgent {
         self.drain_actions();
         self.tick_input();
         self.tick_command_tab();
+        self.tick_scrub();
 
         if self.worker.is_restoring()
             && !self.worker.is_busy()
@@ -547,6 +579,8 @@ impl MainThreadAgent {
     fn stop_automatic_and_restore(&mut self, kind: RestoreKind) {
         clear_window_operations_failed_error(&mut self.last_error);
         self.automatic = false;
+        self.cancel_active_scrub();
+        self.sync_swipe_monitor();
         self.sync_option_click_guard();
         self.pending_automatic_start = false;
         self.builtin_display.clear_auto_pause();
@@ -557,6 +591,7 @@ impl MainThreadAgent {
         self.retile_before_input = false;
         self.space_hold_until = None;
         self.gesture_tracker.clear();
+        self.set_drag_outline(None);
         self.ui_dirty = true;
         self.worker.request_restore(kind);
         status_item::set_automatic(false);
@@ -588,6 +623,9 @@ impl MainThreadAgent {
         }
         if let QueuedInput::Action(action) = &input {
             self.hover.note_action(action);
+            if scrub::changes_workspace(action) {
+                self.cancel_active_scrub();
+            }
         }
         self.last_activity = Instant::now();
         self.ui_dirty = true;
@@ -605,151 +643,6 @@ impl MainThreadAgent {
         }
         admitted
     }
-
-    fn maybe_publish_ui(&mut self) {
-        let periodic = self.last_ui_refresh.elapsed() >= APPLICATION_REFRESH_INTERVAL;
-        let accessibility_poll = !self.accessibility
-            && (self.accessibility_requested || permission_guide::active())
-            && self.last_accessibility_poll.elapsed() >= ACCESSIBILITY_POLL_INTERVAL;
-        if !self.ui_dirty && !periodic && !accessibility_poll {
-            self.poll_return_from_settings();
-            return;
-        }
-        let mut config_changed = false;
-        if periodic {
-            self.last_ui_refresh = Instant::now();
-            while let Ok(probe) = self.probe.results.try_recv() {
-                if let Some(status) = probe.launch_at_login {
-                    apply_login_probe(
-                        &mut self.launch_at_login,
-                        status,
-                        status_item::set_launch_at_login,
-                    );
-                }
-                if probe.config_stamp != self.config_stamp {
-                    config_changed = true;
-                    self.config_stamp = probe.config_stamp;
-                    if let Some(hud) = probe.hud {
-                        self.hud = hud;
-                        status_item::set_hud(hud);
-                    }
-                    if let Some(shortcuts) = probe.shortcuts {
-                        self.apply_shortcuts(shortcuts);
-                    }
-                    if let Some(fingers) = probe.swipe_fingers {
-                        self.swipe_fingers = fingers;
-                    }
-                    if let Some(icon) = probe.menu_bar_icon {
-                        status_item::set_visible(icon != crate::config::MenuBarIcon::Off);
-                    }
-                    if let Some(on) = probe.focus_follows_mouse {
-                        self.focus_follows_mouse = on;
-                        self.hover.interrupt();
-                    }
-                    if let Some(on) = probe.window_overlay {
-                        self.input.set_overlay_lab(on);
-                    }
-                    if let Some(on) = probe.command_tab {
-                        self.set_command_tab_lab(on);
-                    }
-                    if let Some(on) = probe.pause_on_builtin_display {
-                        self.set_pause_on_builtin_display(on);
-                    }
-                }
-            }
-            // Approval happens in System Settings; watch for it closely until then.
-            if self.launch_at_login == UiLaunchAtLogin::NeedsApproval {
-                self.probe.refresh_login();
-            }
-        }
-        if accessibility_poll {
-            self.last_accessibility_poll = Instant::now();
-        }
-        self.ui_dirty = false;
-        let was_trusted = self.accessibility;
-        let trusted = macos::accessibility_trusted();
-        self.accessibility = trusted;
-        status_item::set_accessibility(trusted);
-        if trusted && !was_trusted {
-            let guide_was_active = permission_guide::active();
-            permission_guide::close();
-            if self.accessibility_requested || guide_was_active {
-                self.accessibility_requested = false;
-                self.return_from_settings.note_granted(Instant::now());
-            }
-        }
-        if self.awaiting_accessibility
-            && trusted
-            && !self.automatic
-            && !self.worker.is_restoring_or_pending()
-            && self.exit_intent.is_none()
-        {
-            match self.startup_tiling.accessibility_granted() {
-                TilingStart::Now => {
-                    self.awaiting_accessibility = false;
-                    self.start_automatic(false);
-                }
-                TilingStart::AfterSetup => {
-                    status_item::set_status("Setup in progress · tiling starts when you finish");
-                }
-            }
-        }
-        self.publish_ui(config_changed);
-        self.poll_return_from_settings();
-    }
-
-    fn poll_return_from_settings(&mut self) {
-        if !self.return_from_settings.is_pending() {
-            return;
-        }
-        let focus = permission_guide::settings_focus();
-        if self.return_from_settings.poll(Instant::now(), focus) {
-            log_event!("accessibility granted in System Settings; bringing Spaceman forward");
-            if let Err(error) = (self.callbacks.open_settings)() {
-                status_item::set_status(&format!("Could not open Settings: {error}"));
-            }
-        }
-    }
-
-    pub(super) fn publish_ui(&self, config_changed: bool) {
-        self.bridge.publish(self.snapshot(), config_changed);
-    }
-
-    pub(super) fn snapshot(&self) -> UiAgentSnapshot {
-        UiAgentSnapshot {
-            accessibility: self.accessibility,
-            automatic: self.automatic,
-            hud: self.hud,
-            launch_at_login: self.launch_at_login.clone(),
-            update: self.updater.status(),
-            active_workspaces: self.active_workspaces.clone(),
-            last_error: self.last_error.clone(),
-            running_shortcuts: self
-                .previous_shortcuts_run()
-                .then(|| self.input.shortcuts().clone()),
-            shortcut_workspaces: Some(
-                self.input
-                    .workspaces()
-                    .iter()
-                    .copied()
-                    .filter(|workspace| workspace.letter().is_some())
-                    .collect(),
-            ),
-        }
-    }
-}
-
-/// Applies a fresh background login-item status probe to both the published
-/// Settings snapshot and the menu bar item (when the status read succeeded).
-fn apply_login_probe(
-    launch_at_login: &mut UiLaunchAtLogin,
-    status: Result<login_item::Status, String>,
-    update_menu: impl FnOnce(login_item::Status),
-) {
-    if let Ok(login_status) = status {
-        update_menu(login_status);
-    }
-    *launch_at_login = UiLaunchAtLogin::from_result(status);
 }
 
 fn show_result(result: Result<CycleStatus, String>, status_text: Option<&str>) {
@@ -760,38 +653,5 @@ fn show_result(result: Result<CycleStatus, String>, status_text: Option<&str>) {
     match status_text {
         Some(status) => status_item::set_status(status),
         None => status_item::clear_status(),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn login_probe_updates_both_snapshot_and_menu_item() {
-        let mut ui = UiLaunchAtLogin::Off;
-        let mut menu = None;
-        apply_login_probe(&mut ui, Ok(login_item::Status::Enabled), |s| menu = Some(s));
-        assert_eq!(ui, UiLaunchAtLogin::On);
-        assert_eq!(menu, Some(login_item::Status::Enabled));
-
-        menu = None;
-        apply_login_probe(&mut ui, Ok(login_item::Status::RequiresApproval), |s| {
-            menu = Some(s)
-        });
-        assert_eq!(ui, UiLaunchAtLogin::NeedsApproval);
-        assert_eq!(menu, Some(login_item::Status::RequiresApproval));
-
-        menu = None;
-        apply_login_probe(&mut ui, Ok(login_item::Status::Disabled), |s| {
-            menu = Some(s)
-        });
-        assert_eq!(ui, UiLaunchAtLogin::Off);
-        assert_eq!(menu, Some(login_item::Status::Disabled));
-
-        menu = None;
-        apply_login_probe(&mut ui, Err("unknown".into()), |s| menu = Some(s));
-        assert_eq!(ui, UiLaunchAtLogin::Failed("unknown".into()));
-        assert_eq!(menu, None);
     }
 }

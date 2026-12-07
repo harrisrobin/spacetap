@@ -96,6 +96,16 @@ impl Tour {
         Self::new(Flow::new(Step::Welcome, ui_setup_state(ui), true))
     }
 
+    /// Opens the Arrange preview when resuming from a post-skip pause.
+    pub fn resume_arrange(ui: &mut Ui) -> Self {
+        look_up_demo_apps(ui);
+        let mut status = ui_setup_state(ui);
+        if !ui.fixture {
+            status.accessibility = spaceman::macos::accessibility_trusted();
+        }
+        Self::new(Flow::resumed_arrange(status))
+    }
+
     /// Whether the key tap hears `mv`'s chord, so the window's own key events leave it alone.
     pub fn tap_hears(&self, mv: Move) -> bool {
         #[cfg(target_os = "macos")]
@@ -112,7 +122,11 @@ impl Tour {
             agent.accessibility = accessibility;
             // A first-run tour holds tiling until Arrange & start.
             agent.automatic = step == Step::TryIt;
-            agent.launch_at_login = UiLaunchAtLogin::Off;
+            agent.launch_at_login = if step == Step::TryIt {
+                UiLaunchAtLogin::On
+            } else {
+                UiLaunchAtLogin::Off
+            };
         }
         let mut flow = Flow::new(Step::Welcome, ui_setup_state(ui), false);
         while flow.step() != step {
@@ -357,6 +371,10 @@ pub fn resolve(ui: &mut Ui, index: usize) {
 /// Brings the tour's side effects in line with the step on screen: Setup and Arrange read
 /// what is in the way, Arrange asks the worker for the open windows, and Try it listens for
 /// its shortcuts with the window kept above the tiles and the real hotkeys held off.
+pub(crate) fn sync_now(ui: &mut Ui) {
+    sync(ui);
+}
+
 fn sync(ui: &mut Ui) {
     let live = !ui.fixture;
     let chords = demo::chords(ui);
@@ -438,6 +456,28 @@ fn persist_completion(_tour: &Tour, fixture: bool) {
     }
 }
 
+fn persist_paused_after_skip(_tour: &Tour, fixture: bool) {
+    #[cfg(test)]
+    if let Some(dir) = &_tour.state_dir {
+        drop(spaceman::config::record_paused_after_skip_at(dir));
+        return;
+    }
+    if !fixture {
+        spaceman::config::record_paused_after_skip();
+    }
+}
+
+fn clear_paused_after_skip(_tour: &Tour, fixture: bool) {
+    #[cfg(test)]
+    if let Some(dir) = &_tour.state_dir {
+        spaceman::config::clear_paused_after_skip_at(dir);
+        return;
+    }
+    if !fixture {
+        spaceman::config::clear_paused_after_skip();
+    }
+}
+
 fn remember_step(ui: &Ui, before: Step) {
     if let Some(tour) = &ui.tour
         && !tour.flow.manual()
@@ -447,44 +487,63 @@ fn remember_step(ui: &Ui, before: Step) {
     }
 }
 
+fn set_launch_at_login(ui: &mut Ui, enabled: bool) {
+    if let Some(agent) = &mut ui.agent {
+        agent.launch_at_login = if enabled {
+            match agent.launch_at_login {
+                UiLaunchAtLogin::NeedsApproval => UiLaunchAtLogin::NeedsApproval,
+                _ => UiLaunchAtLogin::On,
+            }
+        } else {
+            UiLaunchAtLogin::Off
+        };
+    }
+    if ui.fixture {
+        let status = ui_setup_state(ui);
+        if let Some(tour) = &mut ui.tour {
+            tour.flow.on(Input::Status(status));
+        }
+    } else {
+        ui.set_launch_at_login(enabled);
+    }
+}
+
 fn apply(ui: &mut Ui, effect: Effect) {
     match effect {
         Effect::None => {}
         Effect::OpenAccessibility => ui.open_accessibility(),
-        Effect::ToggleLaunchAtLogin => {
-            if ui.fixture {
-                if let Some(agent) = &mut ui.agent {
-                    agent.launch_at_login = match agent.launch_at_login {
-                        UiLaunchAtLogin::On | UiLaunchAtLogin::NeedsApproval => {
-                            UiLaunchAtLogin::Off
-                        }
-                        UiLaunchAtLogin::Off | UiLaunchAtLogin::Failed(_) => UiLaunchAtLogin::On,
-                    };
-                }
-                let status = ui_setup_state(ui);
-                if let Some(tour) = &mut ui.tour {
-                    tour.flow.on(Input::Status(status));
-                }
-            } else {
-                ui.toggle_launch_at_login();
-            }
-        }
+        Effect::SetLaunchAtLogin(enabled) => set_launch_at_login(ui, enabled),
         Effect::AdvanceSoon => {
             if let Some(tour) = &mut ui.tour {
                 tour.advance_at = Some(Instant::now());
             }
         }
-        Effect::Arrange => arrange_and_start(ui),
-        Effect::Undo => {
+        Effect::Arrange { launch_at_login } => arrange_and_start(ui, launch_at_login),
+        Effect::Undo {
+            revert_launch_at_login,
+        } => {
+            if revert_launch_at_login {
+                set_launch_at_login(ui, false);
+            }
+            let manual = ui.tour.as_ref().is_none_or(|tour| tour.flow.manual());
+            let fixture = ui.fixture;
             if let Some(tour) = &mut ui.tour {
                 tour.started = false;
                 tour.undo_notice = None;
                 tour.play = try_it::Play::default();
+                if !manual {
+                    persist_paused_after_skip(tour, fixture);
+                }
             }
             ui.undo_arrangement();
+            if !manual {
+                ui.skip_setup();
+            }
             set_fixture_tiling(ui, false);
         }
-        Effect::Finish => finish(ui),
+        Effect::Finish {
+            apply_launch_at_login,
+        } => finish(ui, apply_launch_at_login),
     }
 }
 
@@ -492,8 +551,10 @@ fn apply(ui: &mut Ui, effect: Effect) {
 /// only things saved are a `float` rule for each app the plan floats that Spaceman would tile,
 /// and a `tile` rule for each built-in floating utility the plan tiles; no window is routed by
 /// rule, so a browser's or a terminal's next window opens where you are.
-fn arrange_and_start(ui: &mut Ui) {
+fn arrange_and_start(ui: &mut Ui, launch_at_login: bool) {
+    set_launch_at_login(ui, launch_at_login);
     let chords = demo::chords(ui);
+    let fixture = ui.fixture;
     let Some(tour) = &mut ui.tour else {
         return;
     };
@@ -501,6 +562,8 @@ fn arrange_and_start(ui: &mut Ui) {
     tour.undo_notice = None;
     tour.play = try_it::Play::default();
     tour.play.sync_chords(&chords);
+    persist_completion(tour, fixture);
+    clear_paused_after_skip(tour, fixture);
     let arrangement = tour.board.plan.arrangement();
     let (floats, tiles) = tour
         .board
@@ -548,10 +611,14 @@ fn set_fixture_tiling(ui: &mut Ui, tiling: bool) {
 }
 
 /// Ends the tour. A first-run tour holds automatic tiling, and how it ends decides what
-/// happens to that hold: started with Arrange & start, tiling is already running; ended
-/// before Accessibility was granted, tiling starts once it is; ended with Accessibility but
-/// without starting (Skip, or the window closed), the windows stay where they are, paused.
-fn finish(ui: &mut Ui) {
+/// happens to that hold: started with Arrange & start, tiling is already running and any
+/// post-skip pause marker is cleared; ended without starting (Skip, or closing the tour
+/// window before arranging), `paused-after-skip` keeps Spaceman paused across launches until
+/// the user resumes and confirms their arrangement.
+fn finish(ui: &mut Ui, apply_launch_at_login: Option<bool>) {
+    if let Some(enabled) = apply_launch_at_login {
+        set_launch_at_login(ui, enabled);
+    }
     let Some(tour) = ui.tour.take() else {
         return;
     };
@@ -564,9 +631,11 @@ fn finish(ui: &mut Ui) {
     if tour.flow.manual() {
         return;
     }
-    if tour.started || !ui_setup_state(ui).accessibility {
+    if tour.started || ui_setup_state(ui).tiling {
+        clear_paused_after_skip(&tour, ui.fixture);
         ui.finish_setup();
     } else {
+        persist_paused_after_skip(&tour, ui.fixture);
         ui.skip_setup();
     }
 }

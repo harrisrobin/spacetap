@@ -115,13 +115,21 @@ impl MainThreadAgent {
         if event == macos::KeyEvent::CommandUp {
             self.command_released();
         }
+        let secure_before = self.input.secure_input();
         let overlay = self.input.key(Instant::now(), event);
+        if self.input.secure_input() != secure_before {
+            self.ui_dirty = true;
+        }
         self.window_overlay_changed(overlay);
     }
 
     /// Reads Secure Input and the Window overlay's chord.
     pub(super) fn tick_input(&mut self) {
+        let secure_before = self.input.secure_input();
         let overlay = self.input.tick(Instant::now(), self.automatic);
+        if self.input.secure_input() != secure_before {
+            self.ui_dirty = true;
+        }
         self.window_overlay_changed(overlay);
     }
 

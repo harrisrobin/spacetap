@@ -153,6 +153,14 @@ pub(super) trait WorkspaceBackend {
     fn space_gesture_at(&mut self) -> Option<Instant> {
         None
     }
+    /// Whether Mission Control, App Exposé, or Show Desktop is currently on screen.
+    fn mission_control_active(&mut self, _outputs: &macos::DisplayOutputs) -> bool {
+        false
+    }
+    /// When Mission Control, App Exposé, or Show Desktop was last seen on screen.
+    fn mission_control_at(&mut self) -> Option<Instant> {
+        None
+    }
     fn raise_window(&mut self, window: &crate::PhysicalWindowId) -> bool;
     fn focus_window(&mut self, window: &crate::PhysicalWindowId) -> bool;
     /// Whether the key `window` currently holds more than one native tab.
@@ -161,12 +169,20 @@ pub(super) trait WorkspaceBackend {
     }
     /// Presses the app's "Move Tab to New Window" for its focused `window`.
     fn detach_tab(&mut self, window: &crate::PhysicalWindowId) -> macos::TabDetachResult;
+    /// Launches or reopens the macOS application with `bundle_id` without blocking.
+    fn launch_application(&mut self, _bundle_id: &str) -> bool {
+        false
+    }
     fn pointer_location(&mut self) -> Option<(i32, i32)> {
         None
     }
     /// The window focus follows mouse may focus at `point` now (the front-most
     /// ordinary window there); see [`macos::hover_window_at`].
-    fn hover_window_at(&mut self, _point: (i32, i32)) -> Option<u32> {
+    fn hover_window_at(
+        &mut self,
+        _point: (i32, i32),
+        _outputs: &macos::DisplayOutputs,
+    ) -> Option<u32> {
         None
     }
     fn mouse_down(&mut self) -> bool {
@@ -380,6 +396,14 @@ impl WorkspaceBackend for MacWorkspaceBackend {
         macos::last_space_gesture()
     }
 
+    fn mission_control_active(&mut self, outputs: &macos::DisplayOutputs) -> bool {
+        macos::mission_control_active(&outputs.screens())
+    }
+
+    fn mission_control_at(&mut self) -> Option<Instant> {
+        macos::last_mission_control()
+    }
+
     fn raise_window(&mut self, window: &crate::PhysicalWindowId) -> bool {
         macos::raise_window(window)
     }
@@ -396,12 +420,20 @@ impl WorkspaceBackend for MacWorkspaceBackend {
         macos::detach_tab(window)
     }
 
+    fn launch_application(&mut self, bundle_id: &str) -> bool {
+        macos::launch_application(bundle_id)
+    }
+
     fn pointer_location(&mut self) -> Option<(i32, i32)> {
         macos::mouse_position()
     }
 
-    fn hover_window_at(&mut self, point: (i32, i32)) -> Option<u32> {
-        macos::hover_window_at(point)
+    fn hover_window_at(
+        &mut self,
+        point: (i32, i32),
+        outputs: &macos::DisplayOutputs,
+    ) -> Option<u32> {
+        macos::hover_window_at(point, &outputs.screens())
     }
 
     fn mouse_down(&mut self) -> bool {

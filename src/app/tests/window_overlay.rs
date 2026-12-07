@@ -31,7 +31,7 @@ fn run(
     let status = runtime
         .window_overlay_command(command, outputs(), &AtomicBool::new(false))
         .unwrap();
-    status
+    *status
         .window_overlay
         .expect("every command answers with the overlay")
 }

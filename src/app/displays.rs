@@ -74,6 +74,7 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
     /// Record the current displays. When they differ from the last ones, every
     /// parked window is due a re-park against them.
     pub(super) fn note_outputs(&mut self, outputs: &macos::DisplayOutputs) {
+        let first_seen = self.displays.known.is_none();
         let changed = self
             .displays
             .known
@@ -117,11 +118,17 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
             // window above every tile it can now have; the next layout learns the
             // sizes the app refuses on the displays that remain.
             self.minimum_sizes.clear();
+            self.space_transition
+                .departed_layouts
+                .note_displays_changed(outputs);
             if let Some(before) = self.displays.known.clone() {
                 self.carry_floats_with_workspaces(&before, outputs);
             }
         }
         self.displays.known = Some(outputs.clone());
+        if first_seen || changed || self.config.per_display_workspaces() {
+            self.sync_display_pools(outputs);
+        }
     }
 
     /// A display change can move a visible workspace to another display (its
@@ -197,7 +204,7 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
             .into_iter()
             .map(|resolved| resolved.workspace)
             .collect();
-        for (workspace, &from) in WorkspaceId::all().zip(homes_before) {
+        for (workspace, &from) in WorkspaceId::all_slots().zip(homes_before) {
             let to = output_for(&self.workspaces, workspace, outputs);
             if to == from {
                 continue;
@@ -389,6 +396,9 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
                 else {
                     continue;
                 };
+                if self.window_frame_is_transient(window, frame, &displays) {
+                    continue;
+                }
                 log_event!(
                     "recover stranded tiled {:?} on workspace {} from {:?} to {:?}",
                     window,
@@ -426,7 +436,7 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
                 ) else {
                     continue;
                 };
-                if self.float_frame_is_transient(&window, frame, &displays) {
+                if self.window_frame_is_transient(&window, frame, &displays) {
                     log_event!(
                         "keep floating {:?} on workspace {}: window-server frame {:?} is transient",
                         window,
@@ -492,12 +502,13 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
             .then_some(frame)
     }
 
-    /// Whether an off-display window-server `frame` of a float is a passing
-    /// animation rather than a stranded window: while macOS restores a minimized
-    /// window it briefly reports a small frame near the Dock, but Accessibility
-    /// still reports the window's own frame. A float is stranded only when
-    /// Accessibility agrees on its size and also places it off every display (#710).
-    fn float_frame_is_transient(
+    /// Whether an off-display window-server `frame` of a visible window is a
+    /// passing animation rather than a stranded window: while macOS restores a
+    /// minimized window or animates Show Desktop / Exposé, WindowServer briefly
+    /// reports a scaled or edge-pushed frame while Accessibility still reports
+    /// the window's own frame. A window is stranded only when Accessibility
+    /// agrees on its size and also places it off every display (#710).
+    fn window_frame_is_transient(
         &mut self,
         window: &crate::PhysicalWindowId,
         frame: crate::Rect,
@@ -506,7 +517,8 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
         let Ok(own) = self.backend.frame(window) else {
             return false;
         };
-        (own.width, own.height) != (frame.width, frame.height)
+        own.width.abs_diff(frame.width) > 2
+            || own.height.abs_diff(frame.height) > 2
             || displays.iter().any(|display| display.contains_center(own))
     }
 

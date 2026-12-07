@@ -1,12 +1,14 @@
 mod arrange;
 mod benchmarks;
 mod cross_display;
+mod cross_display_drag;
 mod dispatch;
 mod display_disconnect;
 mod drag_path;
 mod drag_rows;
 mod dual_selector_move;
 mod dwindle;
+mod empty_monitor_focus;
 mod empty_workspace_choice;
 mod empty_workspace_move;
 mod float;
@@ -16,18 +18,22 @@ mod focus_follows_mouse;
 mod fullscreen;
 mod gestures;
 mod journal;
+mod launch_switch;
 mod layout;
 mod memory;
 mod minimums;
+mod mission_control;
 mod move_handoff;
 mod move_tab;
 mod move_workspace;
 mod ordered_out;
 mod parking;
+mod per_display_workspaces;
 mod physical_displays;
 mod recent_focus;
 mod reconciliation;
 mod reconnect_unsettled;
+mod relaunch_layout;
 mod reliability;
 mod reported;
 mod residency;
@@ -71,6 +77,7 @@ enum BackendCall {
     Focus(crate::PhysicalWindowId),
     WarpPointer((i32, i32)),
     DetachTab(crate::PhysicalWindowId),
+    LaunchApplication(String),
 }
 
 /// What pressing "Move Tab to New Window" does in the fake app.
@@ -97,6 +104,8 @@ struct FakeBackend {
     set_aside: HashSet<crate::PhysicalWindowId>,
     /// Windows in macOS native fullscreen, on their own Space.
     native_fullscreen: HashSet<crate::PhysicalWindowId>,
+    /// Windows asked about native fullscreen, in order.
+    native_fullscreen_probes: Vec<crate::PhysicalWindowId>,
     frames: HashMap<crate::PhysicalWindowId, crate::Rect>,
     server_frames: HashMap<crate::PhysicalWindowId, crate::Rect>,
     /// Windows the window server still lists but has ordered out (closed
@@ -145,6 +154,7 @@ struct FakeBackend {
     /// Raised by the next snapshot: input cancelling a cycle still reading apps.
     cancel_on_snapshot: Option<Arc<AtomicBool>>,
     server_snapshot_unavailable: bool,
+    server_frames_calls: usize,
     running_apps: Option<HashSet<AppInstanceId>>,
     snapshot_count: usize,
     observed_apply_count: usize,
@@ -175,6 +185,10 @@ struct FakeBackend {
     displays_asleep: bool,
     /// When three or four fingers last touched the trackpad.
     space_gesture_at: Option<Instant>,
+    /// Whether Mission Control, App Exposé, or Show Desktop is currently on screen.
+    mission_control_active: bool,
+    /// When Mission Control, App Exposé, or Show Desktop was last seen on screen.
+    mission_control_at: Option<Instant>,
     /// How long ago the user last typed or clicked; `None` (unknown) reads as
     /// possible input, so a late sibling handoff is followed.
     recent_input: Option<macos::RecentInput>,
@@ -183,8 +197,11 @@ struct FakeBackend {
     space_change_on_position: bool,
     /// "Move Tab to New Window"; `None` when the window has one tab.
     tab_detach: Option<FakeTabDetach>,
+    launch_outcome: Option<bool>,
     /// Virtual time: it moves only when a test advances it.
     clock: FakeClock,
+    /// How long each Accessibility snapshot takes on the fake clock (#860).
+    snapshot_delay: Duration,
     /// Bundle ID, title and whether Accessibility resolved it, by window ID, for windows
     /// no observation lists.
     rule_probes: HashMap<u32, (&'static str, Option<&'static str>, bool)>,
@@ -288,6 +305,7 @@ impl WorkspaceBackend for FakeBackend {
     }
 
     fn confirms_native_fullscreen(&mut self, window: &crate::PhysicalWindowId) -> bool {
+        self.native_fullscreen_probes.push(window.clone());
         self.native_fullscreen.contains(window)
     }
 
@@ -297,6 +315,7 @@ impl WorkspaceBackend for FakeBackend {
         outputs: &macos::DisplayOutputs,
     ) -> Result<crate::NativeObservation, String> {
         self.snapshot_count += 1;
+        self.advance(self.snapshot_delay);
         if let Some(cancelled) = self.cancel_on_snapshot.take() {
             cancelled.store(true, Ordering::Release);
         }
@@ -366,6 +385,7 @@ impl WorkspaceBackend for FakeBackend {
     }
 
     fn window_server_frames(&mut self) -> Option<HashMap<u32, crate::Rect>> {
+        self.server_frames_calls += 1;
         if self.server_snapshot_unavailable {
             return None;
         }
@@ -515,6 +535,17 @@ impl WorkspaceBackend for FakeBackend {
         self.space_gesture_at
     }
 
+    fn mission_control_active(&mut self, _outputs: &macos::DisplayOutputs) -> bool {
+        if self.mission_control_active {
+            self.mission_control_at = Some(self.now());
+        }
+        self.mission_control_active
+    }
+
+    fn mission_control_at(&mut self) -> Option<Instant> {
+        self.mission_control_at
+    }
+
     fn raise_window(&mut self, window: &crate::PhysicalWindowId) -> bool {
         self.calls.push(BackendCall::Raise(window.clone()));
         true
@@ -560,11 +591,21 @@ impl WorkspaceBackend for FakeBackend {
         macos::TabDetachResult::Detached
     }
 
+    fn launch_application(&mut self, bundle_id: &str) -> bool {
+        self.calls
+            .push(BackendCall::LaunchApplication(bundle_id.to_owned()));
+        self.launch_outcome.unwrap_or(true)
+    }
+
     fn pointer_location(&mut self) -> Option<(i32, i32)> {
         self.pointer
     }
 
-    fn hover_window_at(&mut self, point: (i32, i32)) -> Option<u32> {
+    fn hover_window_at(
+        &mut self,
+        point: (i32, i32),
+        _outputs: &macos::DisplayOutputs,
+    ) -> Option<u32> {
         if let Some(front) = self.window_in_front {
             return front;
         }

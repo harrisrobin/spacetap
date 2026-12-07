@@ -4,14 +4,15 @@
 use super::{bridge::hud_preview_rect, *};
 
 impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
-    /// Per display, its visible workspace and every other workspace holding windows.
+    /// Per display (left to right then top to bottom), its visible workspace and every other
+    /// workspace holding windows.
     pub(super) fn workspace_menu(
         &self,
         visible: &[ResolvedWorkspace],
         outputs: &macos::DisplayOutputs,
     ) -> Vec<status_item::DisplayWorkspaces> {
-        let physical = self.config.labs().physical_displays;
-        menu_displays(outputs, physical)
+        outputs
+            .ordered()
             .into_iter()
             .filter_map(|display| {
                 let current = visible
@@ -36,40 +37,32 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
                     })
                     .collect::<Vec<_>>();
                 (!workspaces.is_empty()).then(|| status_item::DisplayWorkspaces {
-                    display: if physical {
-                        outputs.label(display)
-                    } else {
-                        display.name.clone()
-                    },
+                    display: outputs.label(display),
                     workspaces,
                 })
             })
             .collect()
     }
 
-    /// The menu-bar glyphs: each managed display's visible workspace. With `[labs]
-    /// physical_displays` they go left to right, a portrait display's glyph is tall, and each
-    /// names its display for VoiceOver. A compact menu bar icon (`settings.menu_bar_icon`, with
-    /// `[labs] menu_bar_icon_style`) keeps only the focused workspace's glyph.
+    /// The menu-bar glyphs: each managed display's visible workspace, left to right, with
+    /// portrait glyphs drawn tall and each display named for VoiceOver. A compact menu bar
+    /// icon (`settings.menu_bar_icon = "compact"`) keeps only the focused workspace's glyph.
     pub(super) fn status_layouts(
         &self,
         visible: &[ResolvedWorkspace],
         outputs: &macos::DisplayOutputs,
     ) -> Vec<status_item::WorkspaceLayout> {
-        let physical = self.config.labs().physical_displays;
-        let ordered = menu_displays(outputs, physical);
+        let ordered = outputs.ordered();
         let mut shown: Vec<&ResolvedWorkspace> = visible
             .iter()
             .filter(|resolved| self.scope.manages_selector(&resolved.selector))
             .collect();
-        if physical {
-            shown.sort_by_key(|resolved| {
-                ordered
-                    .iter()
-                    .position(|display| display.id == resolved.display_id)
-                    .unwrap_or(usize::MAX)
-            });
-        }
+        shown.sort_by_key(|resolved| {
+            ordered
+                .iter()
+                .position(|display| display.id == resolved.display_id)
+                .unwrap_or(usize::MAX)
+        });
         if self.config.menu_bar_icon() == crate::config::MenuBarIcon::Compact {
             // One glyph: the focused workspace's display, or the first one before any focus.
             let focused = self.focus.history().current;
@@ -85,14 +78,12 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
                 let display = ordered
                     .iter()
                     .find(|display| display.id == resolved.display_id);
-                let portrait = display.is_some_and(|display| shows_portrait(display, physical));
+                let portrait = display.copied().is_some_and(shows_portrait);
                 status_item::WorkspaceLayout {
                     workspace: resolved.workspace.to_string(),
                     mode: self.workspace_preview(resolved.workspace, hud_preview_rect(portrait)),
                     portrait,
-                    display: display
-                        .filter(|_| physical)
-                        .map(|display| outputs.label(display)),
+                    display: display.map(|display| outputs.label(display)),
                 }
             })
             .collect()
@@ -106,9 +97,8 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
         kind: UiHudKind,
         from: Option<WorkspaceId>,
         outputs: &macos::DisplayOutputs,
-    ) -> UiHudEvent {
+    ) -> Box<UiHudEvent> {
         let visible = self.visible_workspaces(outputs);
-        let physical = self.config.labs().physical_displays;
         let displays = outputs
             .displays()
             .iter()
@@ -123,7 +113,7 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
                         && current == Some(workspace)
                         && outputs.resolve(self.workspaces.assignment(*from)).id == display.id
                 });
-                let portrait = shows_portrait(display, physical);
+                let portrait = shows_portrait(display);
                 UiHudDisplay {
                     id: display.id.clone(),
                     visible: current,
@@ -133,16 +123,16 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
                         .into_iter()
                         .map(|workspace| self.hud_workspace(workspace, hud_preview_rect(portrait)))
                         .collect(),
-                    order: self.config.ordered_workspaces().collect(),
+                    order: self.ordered_workspaces_for_display(&display.id, outputs),
                     portrait,
                 }
             })
             .collect();
-        UiHudEvent {
+        Box::new(UiHudEvent {
             workspace,
             kind,
             displays,
-        }
+        })
     }
 
     /// `workspace` for the HUD, its tiles in `preview` space.
@@ -201,19 +191,8 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
     }
 }
 
-/// The displays in menu order: as macOS lists them, or left to right then top to bottom with
-/// `[labs] physical_displays` (`physical`), the order `Option+Shift+Tab` moves through.
-fn menu_displays(outputs: &macos::DisplayOutputs, physical: bool) -> Vec<&macos::DisplayOutput> {
-    if physical {
-        outputs.ordered()
-    } else {
-        outputs.displays().iter().collect()
-    }
-}
-
-/// Whether the menu bar and HUD draw `display` tall: with `[labs] physical_displays`
-/// (`physical`) on, when its frame stands taller than it is wide. The one test both use, so a
-/// nearly square display gets the same shape in each.
-const fn shows_portrait(display: &macos::DisplayOutput, physical: bool) -> bool {
-    physical && display.frame.height > display.frame.width
+/// Whether the menu bar and HUD draw `display` tall: when its frame stands taller than it
+/// is wide. The one test both use, so a nearly square display gets the same shape in each.
+const fn shows_portrait(display: &macos::DisplayOutput) -> bool {
+    display.frame.height > display.frame.width
 }

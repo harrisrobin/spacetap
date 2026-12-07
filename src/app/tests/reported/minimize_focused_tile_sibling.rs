@@ -193,3 +193,78 @@ fn minimizing_the_lone_tile_still_stays_on_its_workspace() {
     assert!(rt.is_visible(ws1, &outputs()));
     assert!(rt.parked.contains_key(&a2));
 }
+
+/// #876: closing the focused tile hands focus to the app's parked sibling the
+/// same way; the window server no longer listing it proves the close.
+#[test]
+fn closing_focused_tile_does_not_switch_to_parked_siblings_workspace() {
+    let a1 = app_win(1, 10);
+    let a2 = app_win(1, 11);
+    let b1 = app_win(2, 20);
+    let ws1 = WorkspaceId::ONE;
+    let ws2 = WorkspaceId::new(2).unwrap();
+
+    let backend = FakeBackend {
+        frames: [
+            (a1.clone(), frame(50)),
+            (b1.clone(), frame(500)),
+            (a2.clone(), main_parked_frame(frame(50))),
+        ]
+        .into(),
+        focused: Some(a1.clone()),
+        frontmost: Some(a1.app.clone()),
+        observation: Some(crate::NativeObservation {
+            cycle: 0,
+            mouse_down: false,
+            applications: vec![
+                app_obs("com.example.AppA", Some(&a1), &[(&a1, frame(50))], &a1.app),
+                app_obs("com.example.AppB", None, &[(&b1, frame(500))], &b1.app),
+            ],
+        }),
+        ..FakeBackend::default()
+    };
+    let mut rt = runtime_with_parked(backend, [(a2.clone(), frame(50))]);
+    bind(&mut rt, ws1, &a1);
+    bind(&mut rt, ws1, &b1);
+    bind(&mut rt, ws2, &a2);
+    let cancelled = AtomicBool::new(false);
+
+    rt.cycle(outputs(), &cancelled).unwrap();
+    assert!(rt.is_visible(ws1, &outputs()));
+
+    // User closes A1 (⌘W); macOS shifts app focus to parked sibling A2.
+    let b1_frame = rt.backend.frames[&b1];
+    rt.backend.frames.remove(&a1);
+    rt.backend.server_frames.remove(&a1);
+    rt.backend.focused = Some(a2.clone());
+    rt.backend.frontmost = Some(a2.app.clone());
+    rt.backend.observation = Some(crate::NativeObservation {
+        cycle: 0,
+        mouse_down: false,
+        applications: vec![app_obs(
+            "com.example.AppB",
+            None,
+            &[(&b1, b1_frame)],
+            &b1.app,
+        )],
+    });
+
+    rt.cycle(outputs(), &cancelled).unwrap();
+
+    assert!(rt.is_visible(ws1, &outputs()));
+    assert!(!rt.is_visible(ws2, &outputs()));
+    assert_eq!(rt.workspaces.workspace_of(&a1), None);
+    assert_eq!(rt.workspaces.workspace_of(&a2), Some(ws2));
+    assert!(rt.parked.contains_key(&a2));
+    assert_eq!(rt.backend.focused.as_ref(), Some(&b1));
+
+    // An explicit later activation of A2 still reveals workspace 2.
+    rt.backend.focused = Some(b1.clone());
+    rt.backend.frontmost = Some(b1.app.clone());
+    rt.cycle(outputs(), &cancelled).unwrap();
+    assert!(rt.is_visible(ws1, &outputs()));
+    rt.backend.focused = Some(a2.clone());
+    rt.backend.frontmost = Some(a2.app.clone());
+    rt.cycle(outputs(), &cancelled).unwrap();
+    assert!(rt.is_visible(ws2, &outputs()));
+}

@@ -49,7 +49,7 @@ impl MainThreadAgent {
                 }
                 ControlCommand::Resume if self.automatic => Ok("already automatic".into()),
                 ControlCommand::Resume => {
-                    self.queue_action(Action::ToggleAutomatic, "resume queued")
+                    self.queue_action(Action::ResumeAutomatic, "resume queued")
                 }
                 ControlCommand::Quit => self.queue_action(Action::Quit, "quit queued"),
                 ControlCommand::RestoreCommandTab => self.restore_command_tab(),

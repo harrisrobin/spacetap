@@ -74,32 +74,36 @@ pub fn track(
     icons: &Icons,
     p: Paint,
 ) -> Track {
-    track_with_mode(entries, focus, icons, p, false)
+    track_with_mode(entries, focus, None, icons, p, false)
 }
 
 pub fn track_with_mode(
     entries: &[UiHudWorkspace],
     focus: Option<WorkspaceId>,
+    scrub: Option<(&[UiHudWorkspace], f32)>,
     icons: &Icons,
     _p: Paint,
     interactive: bool,
 ) -> Track {
     let mut x = EDGE;
     let mut marker = None;
+    let mut cell_markers = Vec::with_capacity(entries.len());
     let mut cells = Vec::with_capacity(entries.len());
     for entry in entries {
         let label = entry.workspace.to_string();
         let number = number_width(&label);
         let apps = apps(entry);
         let width = group_width(number, apps.len());
+        let cell_marker = [
+            x - PAD,
+            (INNER - MARKER_H) / 2.0,
+            width + 2.0 * PAD,
+            MARKER_H,
+        ];
+        cell_markers.push((entry.workspace, cell_marker));
         let current = Some(entry.workspace) == focus;
         if current {
-            marker = Some([
-                x - PAD,
-                (INNER - MARKER_H) / 2.0,
-                width + 2.0 * PAD,
-                MARKER_H,
-            ]);
+            marker = Some(cell_marker);
         }
         cells.push(
             group(
@@ -121,6 +125,16 @@ pub fn track_with_mode(
             .transition(presence()),
         );
         x += width + GROUP_GAP;
+    }
+    if let Some((row_workspaces, position)) = scrub
+        && let Some(interpolated) = super::pill::scrub_marker(row_workspaces, position, |ws| {
+            cell_markers
+                .iter()
+                .find(|(id, _)| *id == ws)
+                .map(|(_, rect)| *rect)
+        })
+    {
+        marker = Some(interpolated);
     }
     let width = if entries.is_empty() {
         2.0 * EDGE

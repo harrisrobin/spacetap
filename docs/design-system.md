@@ -162,8 +162,9 @@ Shortcut rows show the chord the base modifier produces, never a hard-coded ⌥.
   ("Each workspace's apps"), not what the control is. Two sentences keep their periods.
 - One line per control. No intro paragraphs above cards, no state words beside switches, no hint
   that repeats a label.
-- Say a thing once: the version and the update check live in the sidebar foot; General's Updates
-  card adds a row only when there is something to act on.
+- Say a thing once: the version, the update check and the state's one action live in the
+  sidebar foot; General's Updates card repeats an action only with the explanation it needs
+  (`Download update`, `Review switch`, or a failed install's reason).
 - Exception: the native menu bar menu (`src/status_item.rs`) follows the macOS title-case
   convention ("Launch at Login", "Check for Updates...").
 
@@ -185,7 +186,7 @@ Shortcut rows show the chord the base modifier produces, never a hard-coded ⌥.
 ## Verification
 
 ```sh
-# The named fixture scenes (`SCENES` in agent/src/panes.rs):
+# The named fixture scenes (`SCENE_GROUPS` in agent/src/playground.rs):
 cargo run --locked -p spaceman-agent -- --list-scenes
 # One scene, headless:
 cargo run --locked -p spaceman-agent -- --size 920x660 --scene hud-customize --snap /tmp/hud.png

@@ -338,12 +338,18 @@ impl Switcher {
             SwitcherKey::Up => return Outcome::default(),
             SwitcherKey::Down if self.zone == Zone::Apps => self.zone = Zone::Desks,
             SwitcherKey::Down => self.step_in_workspace(false),
-            SwitcherKey::Workspace(number) => match WorkspaceId::new(number) {
-                Ok(workspace) if self.order().contains(&workspace) => {
-                    self.select_workspace(workspace);
+            SwitcherKey::Workspace(number) => {
+                let anchor = self.selected_workspace().or(self.choices.current);
+                let order = self.order();
+                let preferred = anchor
+                    .and_then(|ws| ws.with_number(number))
+                    .filter(|ws| order.contains(ws))
+                    .or_else(|| order.iter().copied().find(|ws| ws.number() == Some(number)));
+                match preferred {
+                    Some(workspace) => self.select_workspace(workspace),
+                    None => return Outcome::default(),
                 }
-                _ => return Outcome::default(),
-            },
+            }
             SwitcherKey::Bring => {
                 let command = self.bring_command();
                 let closed = self.close();

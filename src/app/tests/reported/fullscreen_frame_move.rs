@@ -95,7 +95,7 @@ fn drag(rt: &mut WorkspaceRuntime<FakeBackend>, from: (i32, i32), to: (i32, i32)
 fn fullscreen_tile_cross_drop() {
     let main = WorkspaceId::ONE;
     let right = WorkspaceId::new(9).unwrap();
-    let mut found = vec![];
+    // Releasing on another display moves the tile there from both Split and Fullscreen Layout.
     for fullscreen in [false, true] {
         let mut rt = setup(
             "columns",
@@ -109,25 +109,36 @@ fn fullscreen_tile_cross_drop() {
             action(&mut rt, WorkerAction::ToggleFullscreenLayout);
             assert!(rt.workspaces.deck(main).is_monocle());
         }
-        let start = rt.backend.frames[&window(10)];
         drag(&mut rt, (1700, 42), (3200, 42));
         for _ in 0..3 {
             action(&mut rt, WorkerAction::Retile);
         }
-        let expected = if fullscreen { main } else { right };
-        assert_eq!(rt.workspaces.workspace_of(&window(10)), Some(expected));
+        assert_eq!(rt.workspaces.workspace_of(&window(10)), Some(right));
         let frame = rt.backend.frames[&window(10)];
-        println!(
-            "fullscreen={fullscreen} frame={frame:?} constrained={:?}",
-            rt.constrained[expected.index()].get(&window(10))
+        assert!(
+            trio().displays()[2].frame.contains_center(frame),
+            "fullscreen={fullscreen} frame={frame:?}"
         );
-        found.push(if fullscreen {
-            frame == start
-        } else {
-            trio().displays()[2].frame.contains_center(frame)
-        });
     }
-    assert_eq!(found, vec![true; 2]);
+
+    // Releasing with the pointer still on the Fullscreen display restores the tile back onto
+    // `main` even when the dragged window's frame hangs onto `right` (#392).
+    let mut rt = setup(
+        "columns",
+        &[
+            (10, main, rect(0, 30, 2560, 1410)),
+            (90, right, rect(2560, -539, 1440, 2530)),
+        ],
+    );
+    action(&mut rt, WorkerAction::Retile);
+    action(&mut rt, WorkerAction::ToggleFullscreenLayout);
+    let start = rt.backend.frames[&window(10)];
+    drag(&mut rt, (200, 42), (2300, 42));
+    for _ in 0..3 {
+        action(&mut rt, WorkerAction::Retile);
+    }
+    assert_eq!(rt.workspaces.workspace_of(&window(10)), Some(main));
+    assert_eq!(rt.backend.frames[&window(10)], start);
 }
 
 #[test]

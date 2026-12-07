@@ -1,6 +1,6 @@
 //! Layout pane: one gap for everything by default, or the space between tiled windows and each
-//! screen edge on its own, and the width (and, with its Lab, the height) a lone window keeps on a
-//! wide display, under a live miniature of the result.
+//! screen edge on its own, and the width and height a lone window keeps on a wide display,
+//! under a live miniature of the result.
 
 mod preview;
 mod slider;
@@ -8,7 +8,7 @@ mod slider;
 use rune::{El, Tx, icon, text};
 use rune_kit::SegmentedControl;
 use spaceman::{
-    config::{LabFeature, LayoutMode},
+    config::LayoutMode,
     spacing::{Spacing, SpacingKey},
 };
 
@@ -112,12 +112,14 @@ pub(crate) fn customize_open(ui: &Ui, spacing: &Spacing) -> bool {
 enum Highlight {
     Gaps,
     MaxWidth,
+    MaxHeight,
 }
 
 fn highlight_target(ui: &Ui) -> Option<Highlight> {
     match ui.highlight_feature.as_deref() {
         Some("gaps") => Some(Highlight::Gaps),
         Some("max-width" | "single-width") => Some(Highlight::MaxWidth),
+        Some("single-window-height" | "max-height" | "single-height") => Some(Highlight::MaxHeight),
         _ => None,
     }
 }
@@ -128,12 +130,7 @@ fn apply_highlight(el: El, p: Paint, target: Option<Highlight>, wanted: Highligh
 
 pub fn pane(ui: &Ui, p: Paint) -> El {
     let layout = ui.doc.layout();
-    let height_lab = ui.doc.lab(LabFeature::SingleWindowHeight);
-    let mut spacing = ui.spacing_draft.unwrap_or_else(|| ui.doc.spacing());
-    // With its Lab off the height cap does nothing, so the preview leaves it out too.
-    if !height_lab {
-        spacing.single_window_max_height = 0;
-    }
+    let spacing = ui.spacing_draft.unwrap_or_else(|| ui.doc.spacing());
     let open = customize_open(ui, &spacing);
     let target = highlight_target(ui);
     let new_windows = controls::card(
@@ -185,9 +182,8 @@ pub fn pane(ui: &Ui, p: Paint) -> El {
         target,
         Highlight::MaxWidth,
     );
-    let mut wide = vec![width];
-    if height_lab {
-        wide.push(controls::setting_row(
+    let height = apply_highlight(
+        controls::setting_row(
             p,
             "single-height",
             "Single-window height",
@@ -202,8 +198,12 @@ pub fn pane(ui: &Ui, p: Paint) -> El {
                 spacing.single_window_max_height,
                 with_height,
             ),
-        ));
-    }
+        ),
+        p,
+        target,
+        Highlight::MaxHeight,
+    );
+    let wide = vec![width, height];
     scroll_body(
         "layout-body",
         controls::page(

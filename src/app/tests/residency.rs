@@ -216,6 +216,7 @@ fn recalled_float_returns_to_remembered_display() {
                 workspace: ws(9),
                 frame: inset(RIGHT),
                 floating,
+                tile: None,
                 document: None,
                 title: None,
             }],
@@ -270,6 +271,7 @@ fn recalled_float_on_hidden_workspace_reveals_at_remembered_frame() {
             workspace: ws(9),
             frame: remembered,
             floating: true,
+            tile: None,
             document: None,
             title: None,
         }],
@@ -284,10 +286,6 @@ fn recalled_float_on_hidden_workspace_reveals_at_remembered_frame() {
     act(&mut rt, WorkerAction::SwitchWorkspace(ws(9)));
     assert!(!rt.parked.contains_key(&reopened));
     let revealed = rt.backend.frames[&reopened];
-    assert_eq!(
-        (revealed.x, revealed.y),
-        (remembered.x, remembered.y),
-        "revealed={revealed:?}"
-    );
+    assert_eq!(revealed, remembered, "revealed={revealed:?}");
     assert_eq!(rt.workspaces.floating_workspace_of(&reopened), Some(ws(9)));
 }

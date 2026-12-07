@@ -73,7 +73,8 @@ for (const comparison of COMPARISONS) {
     }
     expect(comparison.fits.length).toBeGreaterThanOrEqual(3);
     // the install section warns about the Homebrew name collision
-    expect(html).toContain("<strong>Spaceman isn't on Homebrew.</strong>");
+    expect(html).toContain("<strong>Watch the Homebrew cask name.</strong>");
+    expect(html).toContain("anomalyco/tap/spaceman");
     expect(html).toContain("anomaly.spaceman");
     // no script but the structured data
     expect(html.match(/<script/g)).toHaveLength(1);
@@ -106,10 +107,10 @@ test("the sitemap, llms.txt and llms-full.txt list every comparison page", () =>
   }
 });
 
-test("every install guide says Spaceman isn't on Homebrew", () => {
+test("every install guide warns about the Homebrew cask name collision", () => {
   for (const file of ["./public/llms.txt", "./public/llms-full.txt", "../skills/spaceman-setup/SKILL.md"]) {
     const body = read(file);
-    expect([file, body.includes("brew install spaceman"), body.includes("dev.jaysce.Spaceman"), body.includes("anomaly.spaceman")]).toEqual([file, true, true, true]);
+    expect([file, body.includes("anomalyco/tap/spaceman"), body.includes("brew install spaceman"), body.includes("dev.jaysce.Spaceman"), body.includes("anomaly.spaceman")]).toEqual([file, true, true, true, true]);
   }
 });
 

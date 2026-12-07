@@ -115,9 +115,14 @@ impl SwitcherTap {
         })
     }
 
-    /// Turns the tap on or off; turning it on reads the layout's letter keys first.
+    /// Turns the tap on or off; turning it on reads the layout's letter keys first. Only a
+    /// change reaches macOS: on macOS 26 every `tap_enable(false)`, even on a tap already off,
+    /// calls back with `TapDisabledByUserInput`.
     pub fn set_enabled(&self, enabled: bool) {
-        if enabled && !self.context.enabled.get() {
+        if self.context.enabled.get() == enabled {
+            return;
+        }
+        if enabled {
             self.context.refresh_letters();
         }
         self.context.enabled.set(enabled);
@@ -253,11 +258,18 @@ unsafe extern "C-unwind" fn tap_callback(
         event_type,
         CGEventType::TapDisabledByTimeout | CGEventType::TapDisabledByUserInput
     ) {
-        // Left off: the agent cancels the session, which keeps it off.
+        // A tap already off has no session to close: this is the echo of the agent's own
+        // `tap_enable(false)` (macOS 26 sends one per call), and reporting it would loop.
+        if !context.enabled.get() {
+            return event.as_ptr();
+        }
+        // macOS turned it off; the agent cancels the session and turns it off for good, whose
+        // echo the check above ignores.
         (context.report)(SwitcherTapEvent::Disabled);
         return event.as_ptr();
     }
-    if event_type != CGEventType::KeyDown {
+    // Keys pass untouched unless the agent turned the tap on for a showing switcher.
+    if event_type != CGEventType::KeyDown || !context.enabled.get() {
         return event.as_ptr();
     }
     // SAFETY: the tap passes a live event for the duration of the callback.

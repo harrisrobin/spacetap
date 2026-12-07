@@ -18,7 +18,7 @@ use crate::{
     deep_link::OpenTarget,
     hotkeys::{HotkeyPlan, HotkeyWake, Hotkeys},
     live, login_item, macos, permission_guide, status_item,
-    swipe::{Fingers, Swipe},
+    swipe::{Fingers, ScrubEvent, Swipe, SwipeThreshold},
     termination, url_handler,
 };
 
@@ -26,18 +26,17 @@ use crate::{
 /// launches). Never include window titles or other user content.
 ///
 /// Unlike `eprintln!`, a failed write (such as a full disk) is ignored rather
-/// than panicking the calling thread, and each line is written in one call.
+/// than panicking the calling thread, each line is written in one call, and a
+/// redirected log stays capped while the agent runs (`crate::agent_log`).
 macro_rules! log_event {
     ($($arg:tt)*) => {{
         let now = $crate::config::now();
-        let line = format!(
+        $crate::agent_log::write_line(&format!(
             "[{}.{:03}] {}\n",
             now.as_secs(),
             now.subsec_millis(),
             format_args!($($arg)*)
-        );
-        // Writing to stderr itself has no fallback sink when the pipe or disk is full.
-        drop(std::io::Write::write_all(&mut std::io::stderr().lock(), line.as_bytes()));
+        ));
     }};
 }
 
@@ -72,9 +71,9 @@ pub use app_loop::{MainThreadAgent, TickOutcome};
 pub use arrange::undo_partial_restore_message;
 pub use bridge::{
     HUD_MAX_DISPLAYS, HUD_MAX_FLOATING, HUD_MAX_TILES, HUD_PORTRAIT_PREVIEW_RECT, HUD_PREVIEW_RECT,
-    UiAction, UiAgentSnapshot, UiBridge, UiHudDisplay, UiHudEvent, UiHudKind, UiHudLayout,
-    UiHudTile, UiHudToast, UiHudWorkspace, UiLaunchAtLogin, UiNews, UiUpdateStatus,
-    UiWindowOverlayNews, hud_preview_rect,
+    UiAction, UiAgentSnapshot, UiBridge, UiDragOutline, UiHudDisplay, UiHudEvent, UiHudKind,
+    UiHudLayout, UiHudScrub, UiHudTile, UiHudToast, UiHudWorkspace, UiLaunchAtLogin, UiNews,
+    UiSecureInput, UiUpdateStatus, UiWindowOverlayNews, hud_preview_rect,
 };
 pub use switcher::{
     UiSwitcherApp, UiSwitcherDisplay, UiSwitcherDrop, UiSwitcherFloat, UiSwitcherSelection,
@@ -89,6 +88,7 @@ pub struct HostCallbacks {
     pub open_settings: Box<dyn FnMut() -> Result<(), String>>,
     pub open_target: Box<dyn FnMut(OpenTarget) -> Result<(), String>>,
     pub open_setup: Box<dyn FnMut() -> Result<(), String>>,
+    pub open_arrange: Box<dyn FnMut() -> Result<(), String>>,
     pub save_hud: Box<dyn FnMut(bool) -> Result<(), String>>,
     /// Signals the main run loop's fast-path `CFRunLoopSource` when a global hotkey fires.
     pub wake_main_loop: Arc<dyn Fn() + Send + Sync>,
@@ -96,7 +96,7 @@ pub struct HostCallbacks {
 
 use app_loop::AppLoopInit;
 use backend::*;
-use input::{GestureTracker, InputQueue, QueuedInput, held_by_space_change};
+use input::{GestureTracker, InputQueue, QueuedInput, held_by_space_change, is_focused_command};
 use journal::JournalState;
 use memory::MemoryState;
 use parking::{ParkRecord, ParkTable};
@@ -146,6 +146,12 @@ const SPACE_TRANSITION_SETTLE: Duration = Duration::from_millis(700);
 /// second after the fingers lift, and the arriving desktop's windows are on
 /// screen the whole time, so this outlasts that delay (#572).
 const SPACE_GESTURE_SETTLE: Duration = Duration::from_millis(1500);
+/// Recheck cadence while Mission Control, App Exposé, or Show Desktop stays open.
+const MISSION_CONTROL_RECHECK: Duration = Duration::from_millis(250);
+/// How long after Mission Control, App Exposé, or Show Desktop leaves the
+/// screen background cycles hold layout while WindowServer finishes zooming
+/// thumbnails and edge-pushed windows back to their real frames.
+const MISSION_CONTROL_SETTLE: Duration = Duration::from_millis(350);
 
 // AX creation and app activation can both precede the first on-screen frame.
 const WINDOW_OPENING_SETTLE: Duration = Duration::from_millis(500);
@@ -243,9 +249,11 @@ impl ManagementScope {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Action {
     Worker(WorkerAction),
+    /// Interactive finger-tracked workspace scrub event (`[labs] swipe_scrub`, #831).
+    SwipeScrub(ScrubEvent, (i32, i32)),
     /// Carbon delivered the hotkey with this ID.
     Hotkey(u32),
     /// What the passive key tap heard: an Option chord, Option going down (heard even under
@@ -264,6 +272,8 @@ pub(crate) enum Action {
     /// Pointer dropped a window on a workspace or its float shelf in the open Desk Switcher.
     SwitcherDrop(UiSwitcherDrop),
     ToggleAutomatic,
+    /// Explicit headless resume (`spaceman ctl resume`), clearing any post-skip pause marker.
+    ResumeAutomatic,
     /// The first-run setup tour finished, so its hold on tiling ends.
     FinishSetup,
     /// The first-run setup tour ended without starting tiling: its hold ends, paused.
@@ -280,6 +290,8 @@ pub(crate) enum Action {
     OpenAccessibility,
     ToggleHud,
     SetHud(bool),
+    SetSwipeMode(Option<Fingers>),
+    SetSwipeThreshold(SwipeThreshold),
     SetPauseOnBuiltinDisplay(bool),
     CheckForUpdates,
     InstallUpdate,
@@ -287,6 +299,7 @@ pub(crate) enum Action {
     DownloadUpdate,
     Terminate,
     ToggleLaunchAtLogin,
+    SetLaunchAtLogin(bool),
     Restart,
     Quit,
 }
@@ -545,11 +558,15 @@ pub struct PreparedAgent {
     hotkey_workspaces: Vec<WorkspaceId>,
     shortcuts: crate::shortcuts::Shortcuts,
     hud: bool,
+    trackpad_swipe: bool,
     swipe_fingers: Fingers,
+    swipe_threshold: SwipeThreshold,
+    trackpad_swipe_suppress_scroll: bool,
     menu_bar_icon: crate::config::MenuBarIcon,
     focus_follows_mouse: bool,
     window_overlay: bool,
     command_tab: bool,
+    swipe_scrub: bool,
     pause_on_builtin_display: bool,
     controls: Receiver<ControlRequest>,
     control_server: control::Server,
@@ -564,15 +581,28 @@ pub fn prepare() -> Result<(PreparedAgent, UiBridge), String> {
         crate::updater::build_version()
     );
     let scope = ManagementScope::from_environment()?;
+    let (control_requests, controls) = channel();
+    let control_server = control::listen(control_requests)?;
+    match crate::config::seed_first_run_config() {
+        Ok(true) => log_event!(
+            "shortcuts: defaulted base modifier to ctrl+alt on first run (keyboard layout types ASCII punctuation with Option)"
+        ),
+        Ok(false) => {}
+        Err(error) => log_event!("shortcuts: could not write first-run config: {error}"),
+    }
     let parked = load_parked()?;
     let (config, workspace_state) =
         recover_startup_metadata(Config::load(), load_workspace_state());
     let hud = config.hud();
+    let trackpad_swipe = config.trackpad_swipe();
     let swipe_fingers = config.swipe_fingers();
+    let swipe_threshold = config.trackpad_swipe_threshold();
+    let trackpad_swipe_suppress_scroll = config.trackpad_swipe_suppress_scroll();
     let menu_bar_icon = config.menu_bar_icon();
     let focus_follows_mouse = config.labs().focus_follows_mouse;
     let window_overlay = config.labs().window_overlay;
     let command_tab = config.labs().command_tab;
+    let swipe_scrub = config.labs().swipe_scrub;
     let pause_on_builtin_display = config.pause_on_builtin_display();
     let shortcuts = config.shortcuts().clone();
     let mut configured_workspaces = Workspaces::default();
@@ -593,8 +623,6 @@ pub fn prepare() -> Result<(PreparedAgent, UiBridge), String> {
     let (commands, worker_commands) = channel();
     let (worker_results, results) = channel();
     let (actions_sender, actions) = channel();
-    let (control_requests, controls) = channel();
-    let control_server = control::listen(control_requests)?;
     // Only the one agent holding the lock: a ⌘Tab an earlier agent left off comes back on,
     // whatever the Lab says.
     macos::symbolic_hotkeys::install_panic_hook();
@@ -630,11 +658,15 @@ pub fn prepare() -> Result<(PreparedAgent, UiBridge), String> {
             hotkey_workspaces,
             shortcuts,
             hud,
+            trackpad_swipe,
             swipe_fingers,
+            swipe_threshold,
+            trackpad_swipe_suppress_scroll,
             menu_bar_icon,
             focus_follows_mouse,
             window_overlay,
             command_tab,
+            swipe_scrub,
             pause_on_builtin_display,
             controls,
             control_server,
@@ -701,13 +733,18 @@ impl PreparedAgent {
                 hotkey_workspaces: self.hotkey_workspaces,
                 shortcuts: self.shortcuts,
                 hud: self.hud,
+                trackpad_swipe: self.trackpad_swipe,
                 swipe_fingers: self.swipe_fingers,
+                swipe_threshold: self.swipe_threshold,
+                trackpad_swipe_suppress_scroll: self.trackpad_swipe_suppress_scroll,
                 focus_follows_mouse: self.focus_follows_mouse,
                 window_overlay: self.window_overlay,
                 command_tab: self.command_tab,
+                swipe_scrub: self.swipe_scrub,
                 pause_on_builtin_display: self.pause_on_builtin_display,
                 trusted,
                 setup_tour_open,
+                paused_after_skip: crate::config::paused_after_skip(),
                 controls: self.controls,
                 control_server: self.control_server,
                 bridge: self.bridge,
@@ -715,6 +752,7 @@ impl PreparedAgent {
                     open_settings: Box::new(|| Ok(())),
                     open_target: Box::new(|_| Ok(())),
                     open_setup: Box::new(|| Ok(())),
+                    open_arrange: Box::new(|| Ok(())),
                     save_hud: Box::new(|_| Ok(())),
                     wake_main_loop: hotkey_wake,
                 },
@@ -722,7 +760,7 @@ impl PreparedAgent {
             launch_status,
         );
         if !trusted {
-            status_item::set_status("Paused · Accessibility required");
+            status_item::set_status(&permission_guide::paused_status());
             if let Err(error) = (callbacks.open_settings)() {
                 status_item::set_status(&format!("Could not open Settings: {error}"));
             }

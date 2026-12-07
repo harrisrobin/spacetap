@@ -33,9 +33,23 @@ pub(super) struct SpaceTransitionState {
     probed: Option<(Option<AppInstanceId>, Option<crate::PhysicalWindowId>)>,
     /// Start of a pre-notification cross-Space activation hold and its app.
     activation_hold: Option<(Instant, AppInstanceId)>,
+    /// Whether the latest Mission Control / Exposé / Show Desktop check saw an
+    /// active overlay on screen, and when the worker last observed it open.
+    pub(super) mission_control_active: bool,
+    mission_control_seen_at: Option<Instant>,
+    /// Until when Mission Control / Exposé / Show Desktop (or its exit zoom)
+    /// holds background cycles and gestures.
+    mission_control_until: Option<Instant>,
     /// Ordinary WindowServer IDs (`.optionAll`) alive at the end of the last
     /// settled cycle, inactive native tabs included (#615).
     known_server_windows: Option<HashSet<u32>>,
+    /// In-memory layouts released by a macOS Space departure, keyed by
+    /// `(workspace, display_id)` (#826).
+    pub(super) departed_layouts: cycle::DepartedSpaces,
+    /// When the running background cycle started. A slow Accessibility
+    /// snapshot must not push that cycle's arrival decisions past
+    /// [`SLIDE_ARRIVAL_WINDOW`] (#860).
+    pub(super) cycle_started_at: Option<Instant>,
 }
 
 impl SpaceTransitionState {
@@ -43,6 +57,10 @@ impl SpaceTransitionState {
         let (started, _) = self.activation_hold.as_ref()?;
         let until = *started + SPACE_TRANSITION_SETTLE;
         (now < until).then_some(until)
+    }
+
+    fn mission_control_until(&self, now: Instant) -> Option<Instant> {
+        self.mission_control_until.filter(|&until| now < until)
     }
 }
 
@@ -70,8 +88,66 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
         let now = self.backend.now();
         let reported_or_gesture = self.space_transition_settled_at();
         let activation = self.space_transition.activation_until(now);
-        let until = reported_or_gesture.max(activation)?;
+        let mission_control = self.space_transition.mission_control_until(now);
+        let until = reported_or_gesture.max(activation).max(mission_control)?;
         (now < until).then_some(until)
+    }
+
+    /// Updates the Mission Control / App Exposé / Show Desktop hold from the
+    /// live overlay surface and any main-thread sighting, holding while the
+    /// overview is up and for [`MISSION_CONTROL_SETTLE`] after it closes.
+    pub(super) fn probe_mission_control(&mut self, outputs: &macos::DisplayOutputs) {
+        let now = self.backend.now();
+        if self.backend.mission_control_active(outputs) {
+            self.space_transition.mission_control_active = true;
+            self.space_transition.mission_control_seen_at = Some(now);
+            self.space_transition.mission_control_until = Some(now + MISSION_CONTROL_RECHECK);
+            return;
+        }
+        if std::mem::take(&mut self.space_transition.mission_control_active)
+            && let Some(seen_at) = self.space_transition.mission_control_seen_at.take()
+        {
+            // While open, rechecks run every `MISSION_CONTROL_RECHECK`, so exit
+            // happened no later than `seen_at + MISSION_CONTROL_RECHECK`: a fast
+            // exit still gets its full `MISSION_CONTROL_SETTLE`, while a longer
+            // Space slide (700 ms) has already outlasted it.
+            let exit_at = now.min(seen_at + MISSION_CONTROL_RECHECK);
+            self.space_transition.mission_control_until = Some(exit_at + MISSION_CONTROL_SETTLE);
+        }
+        if let Some(seen_at) = self.backend.mission_control_at() {
+            let settle_until = seen_at + MISSION_CONTROL_SETTLE;
+            if now < settle_until {
+                self.space_transition.mission_control_until = Some(
+                    self.space_transition
+                        .mission_control_until
+                        .map_or(settle_until, |until| until.max(settle_until)),
+                );
+            }
+        }
+        if self
+            .space_transition
+            .mission_control_until
+            .is_some_and(|until| now >= until)
+        {
+            self.space_transition.mission_control_until = None;
+        }
+    }
+
+    pub(super) fn mission_control_until(
+        &mut self,
+        outputs: &macos::DisplayOutputs,
+    ) -> Option<Instant> {
+        self.probe_mission_control(outputs);
+        self.space_transition
+            .mission_control_until(self.backend.now())
+    }
+
+    pub(super) fn active_space_hold(&mut self, outputs: &macos::DisplayOutputs) -> Option<Instant> {
+        self.probe_mission_control(outputs);
+        if !self.space_transition.mission_control_active {
+            self.probe_activation_space_transition(outputs);
+        }
+        self.space_transition_until()
     }
 
     /// Probes whether an application activation has begun a cross-Space desktop
@@ -296,14 +372,41 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
         focused == Some(window) && self.backend.window_has_multiple_tabs(window)
     }
 
+    /// Whether the last settled cycle saw `window_id` known to the window
+    /// server but off screen, on another desktop or hidden.
+    pub(super) fn settled_offscreen(&self, window_id: u32) -> bool {
+        self.space_transition.settled_offscreen.contains(&window_id)
+    }
+
+    /// Runs one background cycle, judging its Space-arrival decisions at the
+    /// time it started rather than after its Accessibility snapshot (#860).
+    pub(super) fn cycle(
+        &mut self,
+        outputs: macos::DisplayOutputs,
+        cancelled: &AtomicBool,
+    ) -> Result<CycleStatus, String> {
+        let started = Some(self.backend.now());
+        let outer = std::mem::replace(&mut self.space_transition.cycle_started_at, started);
+        let status = self.run_cycle(outputs, cancelled);
+        self.space_transition.cycle_started_at = outer;
+        status
+    }
+
     /// Whether a macOS Space slide settled moments ago. The first cycles after
     /// it see the desktop it brought on screen; a window it ordered out is on
-    /// the desktop it left, not a flaky snapshot (#431).
+    /// the desktop it left, not a flaky snapshot (#431). Inside a cycle this is
+    /// judged at the cycle's start, so one that began within the arrival window
+    /// keeps treating its observation as the arrival however long the
+    /// Accessibility snapshot took (#860).
     pub(super) fn space_slide_just_settled(&mut self) -> bool {
         let Some(settled) = self.space_transition_settled_at() else {
             return false;
         };
-        self.backend.now() < settled + SLIDE_ARRIVAL_WINDOW
+        let at = self
+            .space_transition
+            .cycle_started_at
+            .unwrap_or_else(|| self.backend.now());
+        at < settled + SLIDE_ARRIVAL_WINDOW
     }
 
     /// Whether a parked window of the frontmost app that is back on screen was

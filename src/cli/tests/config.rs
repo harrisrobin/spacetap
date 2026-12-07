@@ -245,7 +245,6 @@ fn config_gets_sets_and_shows_spacing() {
         ("gaps.right", "12"),
         ("single_window_max_width", "1600"),
         ("single_window_max_height", "1050"),
-        ("labs.single_window_height", "true"),
     ] {
         let set = temp.run(&["config", "set", key, value]);
         assert_eq!(set.exit_code, 0, "{:?}", set.stderr);
@@ -557,4 +556,94 @@ fn config_commands_accept_and_preserve_shortcuts_base_modifier() {
     assert!(parsed.shortcuts().modifier.option);
     assert!(!parsed.shortcuts().modifier.command);
     assert!(!parsed.shortcuts().modifier.shift);
+}
+
+#[test]
+fn config_gets_sets_resets_and_validates_trackpad_swipe_threshold() {
+    let temp = TempConfig::new("config-swipe-threshold");
+    assert_eq!(get(&temp, "trackpad_swipe_threshold"), "15");
+    assert_eq!(get(&temp, "settings.trackpad_swipe_threshold"), "15");
+
+    for valid in ["3", "6", "15", "25", "40"] {
+        set(&temp, "trackpad_swipe_threshold", valid);
+        assert_eq!(
+            Config::parse(&temp.read())
+                .unwrap()
+                .trackpad_swipe_threshold()
+                .percent()
+                .to_string(),
+            valid
+        );
+    }
+
+    let set_json: Value = serde_json::from_str(
+        temp.run(&[
+            "config",
+            "set",
+            "settings.trackpad_swipe_threshold",
+            "6",
+            "--json",
+        ])
+        .stdout
+        .as_deref()
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(set_json["key"], "trackpad_swipe_threshold");
+    assert_eq!(set_json["value"], 6);
+
+    let show_json: Value = serde_json::from_str(
+        temp.run(&["config", "show", "--json"])
+            .stdout
+            .as_deref()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(show_json["settings"]["trackpad_swipe_threshold"], 6);
+    let show_toml = temp.run(&["config", "show"]).stdout.unwrap();
+    assert_eq!(
+        Config::parse(&show_toml)
+            .unwrap()
+            .trackpad_swipe_threshold()
+            .percent(),
+        6
+    );
+
+    for (invalid, message) in [
+        (
+            "2",
+            "settings.trackpad_swipe_threshold must be between 3 and 40%, got 2",
+        ),
+        (
+            "41",
+            "settings.trackpad_swipe_threshold must be between 3 and 40%, got 41",
+        ),
+        (
+            "15.5",
+            "invalid value for trackpad_swipe_threshold: expected a whole number between 3 and 40",
+        ),
+        (
+            "short",
+            "invalid value for trackpad_swipe_threshold: expected a whole number between 3 and 40",
+        ),
+    ] {
+        let refused = temp.run(&["config", "set", "trackpad_swipe_threshold", invalid]);
+        assert_eq!(refused.exit_code, 1, "{invalid}");
+        let err = refused.stderr.unwrap();
+        assert!(err.contains(message), "{invalid}: {err}");
+    }
+    assert_eq!(get(&temp, "trackpad_swipe_threshold"), "6");
+
+    let reset = temp.run(&["config", "reset", "trackpad_swipe_threshold"]);
+    assert_eq!(reset.exit_code, 0);
+    assert_eq!(
+        reset.stdout.as_deref(),
+        Some("reset trackpad_swipe_threshold = 15")
+    );
+    assert!(!temp.read().contains("trackpad_swipe_threshold"));
+    assert!(!temp.read().contains("[settings]"));
+    assert_eq!(get(&temp, "trackpad_swipe_threshold"), "15");
+
+    let help = temp.run(&["config", "--help"]).stdout.unwrap();
+    assert!(help.contains("trackpad_swipe_threshold"), "{help}");
 }

@@ -322,6 +322,7 @@ fn start_main_thread() {
     let settings_window = window.clone();
     let target_window = window.clone();
     let setup_window = window.clone();
+    let arrange_window = window.clone();
     let callbacks = HostCallbacks {
         open_settings: Box::new(move || {
             bring_window_forward(&settings_window);
@@ -343,6 +344,14 @@ fn start_main_thread() {
                 true
             });
             bring_window_forward(&setup_window);
+            Ok(())
+        }),
+        open_arrange: Box::new(move || {
+            arrange_window.update_if(|ui, _| {
+                ui.open_arrange_preview();
+                true
+            });
+            bring_window_forward(&arrange_window);
             Ok(())
         }),
         save_hud: Box::new(|enabled| {

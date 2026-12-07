@@ -124,6 +124,26 @@ pub fn add_instructions() -> String {
     instructions(list_name(), drag_supported())
 }
 
+/// Error string naming the current macOS Privacy & Security list when permission is missing.
+#[must_use]
+pub fn required_error() -> String {
+    required_error_for(list_name())
+}
+
+/// Menu-bar status line naming the current macOS Privacy & Security list when permission is missing.
+#[must_use]
+pub fn paused_status() -> String {
+    paused_status_for(list_name())
+}
+
+fn required_error_for(list: &str) -> String {
+    format!("{list} permission is required")
+}
+
+fn paused_status_for(list: &str) -> String {
+    format!("Paused · {list} required")
+}
+
 fn instructions(list: &str, drag: bool) -> String {
     if drag {
         format!("Drag Spaceman into the {list} list, or switch it on in System Settings.")
@@ -348,6 +368,22 @@ mod tests {
         let copy = add_instructions();
         assert!(copy.contains(list_name()));
         assert_eq!(copy.contains("Drag"), drag_supported());
+        assert_eq!(
+            required_error(),
+            format!("{} permission is required", list_name())
+        );
+        assert_eq!(
+            paused_status(),
+            format!("Paused · {} required", list_name())
+        );
+        assert_eq!(
+            required_error_for("Device Control and Data Access"),
+            "Device Control and Data Access permission is required"
+        );
+        assert_eq!(
+            paused_status_for("System & App Protection Override"),
+            "Paused · System & App Protection Override required"
+        );
     }
 
     #[test]

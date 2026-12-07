@@ -76,7 +76,7 @@ impl Workspaces {
             self.displays.set_lane(display, workspace);
         }
         if was_active {
-            if let Some(replacement) = WorkspaceId::all().find(|candidate| {
+            if let Some(replacement) = WorkspaceId::all_slots().find(|candidate| {
                 self.is_enabled(*candidate) && self.assignment(*candidate) == &previous
             }) {
                 self.displays.set_lane(previous.clone(), replacement);
@@ -128,7 +128,7 @@ impl Workspaces {
             let replacement = source_replacement
                 .filter(|candidate| on_source(*candidate))
                 .or_else(|| self.displays.previous(&source).filter(|c| on_source(*c)))
-                .or_else(|| WorkspaceId::all().find(|candidate| on_source(*candidate)));
+                .or_else(|| WorkspaceId::all_slots().find(|candidate| on_source(*candidate)));
             match replacement {
                 Some(replacement) => {
                     self.displays.set_lane(source.clone(), replacement);

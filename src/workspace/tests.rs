@@ -694,3 +694,70 @@ fn pinned_floats_do_not_place_their_app_on_a_workspace() {
         Some(WorkspaceId::SIX)
     );
 }
+
+#[test]
+fn per_display_workspace_pools_format_and_persist_cleanly() {
+    for pool in 0..=WorkspaceId::EXTRA_DISPLAY_POOLS {
+        for n in 1..=10u8 {
+            let ws = WorkspaceId::for_pool(pool, n).unwrap();
+            assert_eq!(ws.pool(), Some(pool));
+            assert_eq!(ws.number(), Some(n));
+            assert_eq!(ws.letter(), None);
+            assert_eq!(ws.canonical(), WorkspaceId::new(n).unwrap());
+            assert_eq!(ws.to_string(), n.to_string());
+        }
+    }
+    let named = WorkspaceId::named('D').unwrap();
+    assert_eq!(named.pool(), None);
+    assert_eq!(named.canonical(), named);
+
+    // Default mode emits no display_pools key (100% byte-for-byte compatible).
+    let default_json = serde_json::to_string(&Workspaces::default().state()).unwrap();
+    assert!(!default_json.contains("display_pools"), "{default_json}");
+
+    // Per-display mode persists extra display pools and validates cleanly.
+    let mut workspaces = Workspaces::default();
+    workspaces.set_per_display(true);
+    let ext = DisplaySelector::Preferred("ext-uuid".into());
+    workspaces.upgrade_pool_selector(1, &DisplaySelector::Secondary, ext.clone());
+    let main_win = window(101);
+    let ext_win = window(202);
+    let ext_float = window(203);
+    workspaces.engine_mut(WorkspaceId::TWO).insert_slot(Slot {
+        id: SlotId(1),
+        binding: BindingState::Bound(main_win.clone()),
+    });
+    let ext_ws2 = WorkspaceId::for_pool(1, 2).unwrap();
+    let ext_ws4 = WorkspaceId::for_pool(1, 4).unwrap();
+    workspaces.engine_mut(ext_ws2).insert_slot(Slot {
+        id: SlotId(1),
+        binding: BindingState::Bound(ext_win.clone()),
+    });
+    workspaces.own_floating(ext_float.clone(), ext_ws4);
+    workspaces.switch(ext_ws2);
+
+    let state = workspaces.state();
+    state.validate().unwrap();
+    let json = serde_json::to_string(&state).unwrap();
+    assert!(json.contains("display_pools"), "{json}");
+
+    let mut restored = Workspaces::default();
+    restored.set_per_display(true);
+    restored.restore(serde_json::from_str(&json).unwrap());
+    assert_eq!(restored.workspace_of(&main_win), Some(WorkspaceId::TWO));
+    assert_eq!(restored.workspace_of(&ext_win), Some(ext_ws2));
+    assert_eq!(restored.floating_workspace_of(&ext_float), Some(ext_ws4));
+    assert_eq!(restored.active_for(&ext), Some(ext_ws2));
+
+    // If per_display_workspaces was turned off while stopped, saved pool windows merge into
+    // Main's 1..=10 so no parked window is left unowned.
+    let mut merged = Workspaces::default();
+    merged.restore(serde_json::from_str(&json).unwrap());
+    assert_eq!(merged.workspace_of(&main_win), Some(WorkspaceId::TWO));
+    assert_eq!(merged.workspace_of(&ext_win), Some(WorkspaceId::TWO));
+    assert_eq!(
+        merged.floating_workspace_of(&ext_float),
+        Some(WorkspaceId::FOUR)
+    );
+    merged.state().validate().unwrap();
+}
