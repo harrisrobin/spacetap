@@ -13,7 +13,7 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
         step: WorkspaceStep,
         outputs: macos::DisplayOutputs,
         cancelled: &AtomicBool,
-    ) -> Result<CycleStatus, String> {
+    ) -> Result<CycleStatus, WorkerError> {
         let visible = self.visible_workspaces(&outputs);
         // The display the focused window (including a dragged pin) is seen on, or with no
         // visible window focused, the workspace switched to last.
@@ -40,7 +40,7 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
         follow: bool,
         outputs: macos::DisplayOutputs,
         cancelled: &AtomicBool,
-    ) -> Result<CycleStatus, String> {
+    ) -> Result<CycleStatus, WorkerError> {
         let visible = self.visible_workspaces(&outputs);
         let (focused, window) = self.focused_visible_workspace(&visible, &outputs)?;
         let window = window.ok_or("Focused window is unavailable")?;

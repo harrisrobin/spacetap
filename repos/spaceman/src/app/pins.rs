@@ -130,7 +130,7 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
         &mut self,
         outputs: macos::DisplayOutputs,
         cancelled: &AtomicBool,
-    ) -> Result<CycleStatus, String> {
+    ) -> Result<CycleStatus, WorkerError> {
         let window = self
             .current_focus()
             .ok_or("Focused window is unavailable")?;
@@ -143,7 +143,7 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
         window: crate::PhysicalWindowId,
         outputs: macos::DisplayOutputs,
         cancelled: &AtomicBool,
-    ) -> Result<CycleStatus, String> {
+    ) -> Result<CycleStatus, WorkerError> {
         if self.workspaces.workspace_of_any(&window).is_none() {
             // A window observed for the first time may not be bound yet.
             self.cycle(outputs.clone(), cancelled)?;

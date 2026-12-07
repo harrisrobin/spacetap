@@ -35,6 +35,7 @@ impl MainThreadAgent {
             // once the slide settles (#334).
             self.last_activity = Instant::now();
             self.set_drag_outline(None);
+            self.clear_focus_cues();
             if self.worker.is_interruptible_busy() {
                 self.cancelled.store(true, Ordering::Release);
             }
@@ -54,15 +55,38 @@ impl MainThreadAgent {
         if mouse_down {
             self.last_activity = Instant::now();
         }
+        let mut tick_outputs: Option<macos::DisplayOutputs> = None;
         let pointer = (mouse_down || self.mouse_was_down)
             .then(macos::mouse_position)
             .flatten();
-        let expose_active = (mouse_down || self.mouse_was_down)
-            && macos::outputs()
-                .is_ok_and(|outputs| macos::mission_control_active(&outputs.screens()));
+        // Probe Mission Control on press/release edges and every
+        // MISSION_CONTROL_RECHECK while held rather than 40 times a second.
+        let expose_active = if mouse_down || self.mouse_was_down {
+            let edge = mouse_down != self.mouse_was_down;
+            let now = Instant::now();
+            let due = edge
+                || self
+                    .last_mc_probe
+                    .is_none_or(|at| now.saturating_duration_since(at) >= MISSION_CONTROL_RECHECK);
+            if due {
+                self.last_mc_probe = Some(now);
+                if tick_outputs.is_none() {
+                    tick_outputs = macos::outputs().ok();
+                }
+                self.last_expose_active = tick_outputs
+                    .as_ref()
+                    .is_some_and(|outputs| macos::mission_control_active(&outputs.screens()));
+            }
+            self.last_expose_active
+        } else {
+            self.last_expose_active = false;
+            false
+        };
         if expose_active {
             self.gesture_tracker.clear();
+            self.worker_gesture_in_flight = false;
             self.set_drag_outline(None);
+            self.clear_focus_cues();
             if self.worker.is_interruptible_busy() {
                 self.cancelled.store(true, Ordering::Release);
             }
@@ -83,7 +107,7 @@ impl MainThreadAgent {
             && self.gesture_tracker.is_active()
             && let Some(point) = pointer
         {
-            self.gesture_tracker.observe_point(point);
+            self.gesture_tracker.observe_point_at(point, Instant::now());
         }
         if !expose_active && self.mouse_was_down && !mouse_down {
             let frames = self
@@ -98,24 +122,40 @@ impl MainThreadAgent {
                 self.queue_worker_input(QueuedInput::Gesture(gesture));
             }
             self.events.invalidate();
+            self.sync_focus_cues();
         } else if !expose_active
             && mouse_down
             && !self.worker.is_busy()
             && self.pending_inputs.is_empty()
             && self.gesture_tracker.is_active()
-            // One window-list copy per tick, however many windows the gesture may be about.
-            && let Some(frames) = macos::window_server_frames()
+            && self
+                .gesture_tracker
+                .should_sample_frames(pointer, Instant::now())
+            // One window-list copy per moved/settling preview tick, however many candidates exist.
+            && let Some(frames) = macos::window_server_frames().inspect(|_| {
+                self.gesture_tracker.note_frames_sampled(pointer);
+            })
             && let Some(gesture) = self.gesture_tracker.preview(
                 |window| frames.get(&window.window_id).copied(),
                 pointer,
             )
         {
-            self.worker
-                .send_with_outputs(|outputs| WorkerCommand::Gesture(gesture, true, outputs));
+            let sent = match tick_outputs.take() {
+                Some(outputs) => self
+                    .worker
+                    .send(WorkerCommand::Gesture(gesture, true, outputs)),
+                None => self
+                    .worker
+                    .send_with_outputs(|outputs| WorkerCommand::Gesture(gesture, true, outputs)),
+            };
+            if sent {
+                self.worker_gesture_in_flight = true;
+            }
+            self.sync_focus_cues();
         }
-        self.tick_hover(mouse_down || self.mouse_was_down);
+        self.tick_hover(mouse_down || self.mouse_was_down, &mut tick_outputs);
         self.mouse_was_down = mouse_down;
-        self.dispatch_pending_input();
+        self.dispatch_pending_input_with(&mut tick_outputs);
         if !mouse_down || !self.gesture_tracker.has_drop_preview() {
             self.set_drag_outline(None);
         }
@@ -142,9 +182,14 @@ impl MainThreadAgent {
                     activation_ready,
                 )
             }
-            && self
-                .worker
-                .send_with_outputs(|outputs| WorkerCommand::Action(WorkerAction::Retile, outputs))
+            && match tick_outputs.take() {
+                Some(outputs) => self
+                    .worker
+                    .send(WorkerCommand::Action(WorkerAction::Retile, outputs)),
+                None => self.worker.send_with_outputs(|outputs| {
+                    WorkerCommand::Action(WorkerAction::Retile, outputs)
+                }),
+            }
         {
             self.last_refresh = Instant::now();
             if self
@@ -159,50 +204,79 @@ impl MainThreadAgent {
     /// Dispatches the front pending user input to the worker if it is idle and not held by a
     /// Space slide. Called by both the 25 ms timer tick and the fast-path hotkey wake.
     pub(super) fn dispatch_pending_input(&mut self) {
+        let mut outputs = None;
+        self.dispatch_pending_input_with(&mut outputs);
+    }
+
+    fn dispatch_pending_input_with(&mut self, tick_outputs: &mut Option<macos::DisplayOutputs>) {
+        if self.worker.is_busy() || (self.pending_inputs.is_empty() && !self.retile_before_input) {
+            return;
+        }
         let now = Instant::now();
         let mut hold_until = macos::last_mission_control()
             .map(|at| at + MISSION_CONTROL_SETTLE)
             .max(self.space_hold_until);
-        if self.pending_inputs.front().is_some_and(is_focused_command)
-            && hold_until.is_none_or(|until| now >= until)
-            && macos::outputs()
-                .is_ok_and(|outputs| macos::mission_control_active(&outputs.screens()))
-        {
-            hold_until = macos::last_mission_control()
-                .map(|at| at + MISSION_CONTROL_SETTLE)
-                .max(self.space_hold_until);
-        }
-        let held = self.pending_inputs.front().and_then(|input| {
-            held_by_space_change(
-                input,
-                macos::last_active_space_change(),
-                macos::last_space_gesture(),
-                hold_until,
-                now,
-            )
+        let space_changed = macos::last_active_space_change();
+        let space_gesture = macos::last_space_gesture();
+        let mut held = self.pending_inputs.front().and_then(|input| {
+            held_by_space_change(input, space_changed, space_gesture, hold_until, now)
         });
+        // Focused-window commands have no Mission Control check on the worker;
+        // probe live right before dispatching one whenever no existing hold
+        // already blocks it (#869).
+        if held.is_none()
+            && self.pending_inputs.front().is_some_and(is_focused_command)
+            && hold_until.is_none_or(|until| now >= until)
+        {
+            if tick_outputs.is_none() {
+                *tick_outputs = macos::outputs().ok();
+            }
+            if tick_outputs
+                .as_ref()
+                .is_some_and(|outputs| macos::mission_control_active(&outputs.screens()))
+            {
+                hold_until = macos::last_mission_control()
+                    .map(|at| at + MISSION_CONTROL_SETTLE)
+                    .max(self.space_hold_until);
+                held = self.pending_inputs.front().and_then(|input| {
+                    held_by_space_change(input, space_changed, space_gesture, hold_until, now)
+                });
+            }
+        }
         if held.is_some() {
             // A command on the focused window waits out the Space slide's
             // layout hold, or a desktop swipe's before macOS reports it, then
             // runs after a retile binds the arriving desktop's windows (#770, #777).
             self.retile_before_input = true;
-        } else if self.retile_before_input && !self.worker.is_busy() {
+        } else if self.retile_before_input {
             self.cancelled.store(false, Ordering::Release);
-            if self
-                .worker
-                .send_with_outputs(|outputs| WorkerCommand::Action(WorkerAction::Retile, outputs))
-            {
+            let sent = match tick_outputs.take() {
+                Some(outputs) => self
+                    .worker
+                    .send(WorkerCommand::Action(WorkerAction::Retile, outputs)),
+                None => self.worker.send_with_outputs(|outputs| {
+                    WorkerCommand::Action(WorkerAction::Retile, outputs)
+                }),
+            };
+            if sent {
                 self.retile_before_input = false;
                 self.last_refresh = Instant::now();
             }
-        } else if !self.worker.is_busy()
-            && let Some(input) = self.pending_inputs.front().cloned()
-        {
+        } else if let Some(input) = self.pending_inputs.front().cloned() {
             self.cancelled.store(false, Ordering::Release);
-            if self.worker.send_with_outputs(|outputs| match input {
+            let is_gesture = matches!(input, QueuedInput::Gesture(_));
+            let switch = switch_target(&input);
+            let build = |outputs| match input {
                 QueuedInput::Action(action) => WorkerCommand::Action(action, outputs),
                 QueuedInput::Gesture(gesture) => WorkerCommand::Gesture(gesture, false, outputs),
-            }) {
+            };
+            let sent = match tick_outputs.take() {
+                Some(outputs) => self.worker.send(build(outputs)),
+                None => self.worker.send_with_outputs(build),
+            };
+            if sent {
+                self.worker_gesture_in_flight = is_gesture;
+                self.switch_in_flight = switch;
                 self.pending_inputs.pop();
             }
         }

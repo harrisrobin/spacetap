@@ -29,8 +29,8 @@ use std::{
 };
 
 use rune::{
-    Align, Cx, DisplayTarget, El, KeyPolicy, NativeDisplayId, OverlayHandle, OverlayInput,
-    OverlayLevel, OverlayOptions, OverlayPlacement, OverlaySpec, ScreenEdge, Tx, row,
+    Align, Cx, DisplayTarget, El, KeyPolicy, OverlayHandle, OverlayInput, OverlayLevel,
+    OverlayOptions, OverlayPlacement, OverlaySpec, ScreenEdge, Tx, row,
 };
 use spaceman::app::{UiSwitcherDrop, UiSwitcherSelection, UiSwitcherSnapshot, UiSwitcherState};
 
@@ -38,7 +38,8 @@ pub(crate) use stage::{SCENES, SwitcherPreview, stage};
 
 use crate::{
     apps,
-    hud::{self, Icons},
+    hud::Icons,
+    overlay::{self, DISPLAY_CHECK, REVEAL_FADE},
 };
 
 /// Generous fixed panel size, centred on the active display (still below a 1440 × 900 laptop
@@ -52,9 +53,7 @@ const PANEL_SIZE: (f32, f32) = (1440.0, 760.0);
 const MAX_GLASS: usize = 32;
 /// What each glass surface's Core Animation shadow needs past its edge (14 pt drop, 32 pt blur).
 const SHADOW_REACH: f32 = 48.0;
-/// Brief fade (>= 33 ms) so AppKit marks the panel visible before Rune's occlusion check runs
-/// (avoiding its 250 ms retry), while the stage's own entrance spring carries the motion.
-const REVEAL_FADE: Duration = Duration::from_millis(33);
+
 /// Fast exit fade long enough for the collapse spring to settle before ordering out.
 const LEAVE_FADE: Duration = Duration::from_millis(110);
 /// First frame after opening settles the focus ring in place; the next frame enables spring travel.
@@ -65,6 +64,8 @@ const FRESH_MS: u64 = 16;
 pub enum SwitcherAction {
     Hover(UiSwitcherSelection),
     Commit(UiSwitcherSelection),
+    /// The display hosting the panel disconnected; cancel the session and disarm the tap.
+    Cancel,
     /// A window dropped on a desk or the float orbs; the switcher stays open.
     Drop(UiSwitcherDrop),
 }
@@ -84,12 +85,18 @@ pub(super) struct SwitcherOverlay {
     icons: Icons,
     names: HashMap<String, String>,
     reduce_motion: bool,
+    display: Option<u32>,
+    /// Last `(native_id, top_margin.to_bits())` applied to the Rune panel, cleared whenever
+    /// the panel closes or its display disconnects so reopening (including onto `Primary`) or
+    /// resizing/rotating the display always re-applies `set_display` and `set_placement`.
+    applied_placement: Option<(Option<u32>, u32)>,
+    open_flag: Arc<AtomicBool>,
     handle: Option<OverlayHandle<SwitcherOverlay>>,
     send: CommandSink,
 }
 
 impl SwitcherOverlay {
-    fn new(send: CommandSink) -> Self {
+    fn new(open_flag: Arc<AtomicBool>, send: CommandSink) -> Self {
         Self {
             state: UiSwitcherState::default(),
             shown: false,
@@ -100,9 +107,30 @@ impl SwitcherOverlay {
             icons: Icons::new(),
             names: HashMap::new(),
             reduce_motion: false,
+            display: None,
+            applied_placement: None,
+            open_flag,
             handle: None,
             send,
         }
+    }
+
+    fn needs_placement_update(&self, native_id: Option<u32>, top_margin: f32) -> bool {
+        self.applied_placement != Some((native_id, top_margin.to_bits()))
+    }
+
+    fn handle_display_disconnected(&mut self) {
+        self.shown = false;
+        self.display = None;
+        self.applied_placement = None;
+        self.hovered = None;
+        self.dock_hovered = false;
+        self.drag = None;
+        self.open_flag.store(false, Ordering::Release);
+        if let Some(handle) = &self.handle {
+            handle.hide();
+        }
+        (self.send)(SwitcherAction::Cancel);
     }
 
     fn dragging(&self) -> bool {
@@ -175,6 +203,7 @@ pub fn install<S: 'static>(
     app: &mut rune::App<S>,
     prewarm: bool,
     send: &CommandSink,
+    shared_apps: apps::SharedCatalog,
 ) -> SwitcherDriver {
     let spec = OverlaySpec {
         name: "Spaceman Desk Switcher",
@@ -201,7 +230,11 @@ pub fn install<S: 'static>(
     .animate_reveal()
     .poll(overlay_poll);
 
-    let handle = app.overlay(spec, SwitcherOverlay::new(Arc::clone(send)));
+    let open = Arc::new(AtomicBool::new(false));
+    let handle = app.overlay(
+        spec,
+        SwitcherOverlay::new(Arc::clone(&open), Arc::clone(send)),
+    );
     let inner_handle = handle.clone();
     handle.update(move |overlay, _| {
         overlay.handle = Some(inner_handle);
@@ -210,10 +243,10 @@ pub fn install<S: 'static>(
     SwitcherDriver {
         inner: Arc::new(Mutex::new(DriverInner {
             handle,
-            apps: apps::Catalog::default(),
+            apps: apps::Catalog::with_shared(shared_apps),
             display: None,
         })),
-        open: Arc::new(AtomicBool::new(false)),
+        open,
     }
 }
 
@@ -232,11 +265,14 @@ impl SwitcherDriver {
             return;
         };
         if !state.open {
+            inner.display = None;
             if !was_open {
                 return;
             }
             inner.handle.update(move |overlay, _| {
                 overlay.shown = false;
+                overlay.display = None;
+                overlay.applied_placement = None;
                 overlay.hovered = None;
                 overlay.dock_hovered = false;
                 overlay.drag = None;
@@ -247,7 +283,7 @@ impl SwitcherDriver {
             return;
         }
 
-        let reduce_motion = hud::reduce_motion();
+        let reduce_motion = overlay::reduce_motion();
         let (icons, names) = inner.apps.icons_and_names(bundles(&state.snapshot));
         let sizes = display_sizes();
         let placement = target_display(&state.snapshot, &sizes);
@@ -256,7 +292,8 @@ impl SwitcherDriver {
 
         let handle = inner.handle.clone();
         inner.handle.update(move |overlay, tx| {
-            if retarget {
+            if retarget || overlay.needs_placement_update(placement.native_id, placement.top_margin)
+            {
                 handle.set_display(placement.target);
                 handle.set_placement(Some(OverlayPlacement::Edge {
                     edge: ScreenEdge::Top,
@@ -264,8 +301,11 @@ impl SwitcherDriver {
                     align: Align::Center,
                     inset: 0.0,
                 }));
+                overlay.applied_placement =
+                    Some((placement.native_id, placement.top_margin.to_bits()));
             }
             let opening = !overlay.shown;
+            overlay.display = placement.native_id;
             overlay.state = state;
             overlay.icons.extend(icons);
             overlay.names.extend(names);
@@ -279,6 +319,8 @@ impl SwitcherDriver {
                 overlay.fresh = true;
                 handle.fade_in(REVEAL_FADE);
                 tx.wake_after(Duration::from_millis(FRESH_MS));
+            } else {
+                tx.wake_after(DISPLAY_CHECK);
             }
         });
     }
@@ -286,6 +328,7 @@ impl SwitcherDriver {
 
 struct TargetPlacement {
     id: Option<String>,
+    native_id: Option<u32>,
     target: DisplayTarget,
     top_margin: f32,
 }
@@ -312,13 +355,15 @@ fn target_display(
     {
         return TargetPlacement {
             id: Some(display.id.clone()),
-            target: DisplayTarget::Native(NativeDisplayId::MacOS(native_id)),
+            native_id: Some(native_id),
+            target: overlay::native(native_id),
             top_margin: ((height - PANEL_SIZE.1) / 2.0).max(0.0),
         };
     }
 
     TargetPlacement {
         id: None,
+        native_id: None,
         target: DisplayTarget::Primary,
         top_margin: 140.0,
     }
@@ -353,8 +398,18 @@ fn display_sizes() -> HashMap<String, (u32, (f32, f32))> {
     HashMap::new()
 }
 
-fn overlay_poll(overlay: &mut SwitcherOverlay, _clock: f64, _tx: &mut Tx) -> bool {
-    if overlay.shown && overlay.fresh {
+fn overlay_poll(overlay: &mut SwitcherOverlay, _clock: f64, tx: &mut Tx) -> bool {
+    if !overlay.shown {
+        return false;
+    }
+    if let Some(display) = overlay.display
+        && !overlay::display_is_connected(display)
+    {
+        overlay.handle_display_disconnected();
+        return true;
+    }
+    tx.wake_after(DISPLAY_CHECK);
+    if overlay.fresh {
         overlay.fresh = false;
         return true;
     }

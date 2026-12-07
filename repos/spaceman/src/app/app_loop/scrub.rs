@@ -298,6 +298,7 @@ mod tests {
             .map(|&workspace| crate::app::switcher::UiSwitcherWorkspace {
                 workspace,
                 fullscreen: false,
+                front_tile: None,
                 tiles: Vec::new(),
                 floating: Vec::new(),
                 rank: None,
@@ -411,6 +412,7 @@ mod tests {
         assert!(changes_workspace(&WorkerAction::SwitchTarget {
             workspace: ws1,
             target: None,
+            from_control: false,
         }));
         assert!(changes_workspace(&WorkerAction::SwitcherBring {
             workspace: ws1,

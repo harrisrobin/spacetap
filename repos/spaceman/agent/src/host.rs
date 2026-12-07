@@ -356,8 +356,10 @@ fn start_main_thread() {
         }),
         save_hud: Box::new(|enabled| {
             let mut doc = crate::rules::Doc::load();
-            doc.set_hud(enabled);
-            doc.save()
+            doc.edit_and_save(|doc| {
+                doc.set_hud(enabled);
+                Ok(())
+            })
         }),
         wake_main_loop: Arc::new(signal_fast_wake),
     };

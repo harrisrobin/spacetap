@@ -17,7 +17,7 @@ fn hover_result(
     rt: &mut WorkspaceRuntime<FakeBackend>,
     window: &crate::PhysicalWindowId,
     point: (i32, i32),
-) -> Result<(), String> {
+) -> Result<(), WorkerError> {
     let action = WorkerAction::FocusHovered {
         window_id: window.window_id,
         point,

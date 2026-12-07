@@ -5,10 +5,6 @@
 
 use super::*;
 
-fn ws(n: u8) -> WorkspaceId {
-    WorkspaceId::new(n).unwrap()
-}
-
 fn act(
     rt: &mut WorkspaceRuntime<FakeBackend>,
     outputs: macos::DisplayOutputs,

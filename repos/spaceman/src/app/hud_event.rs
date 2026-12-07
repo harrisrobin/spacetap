@@ -139,31 +139,46 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
     fn hud_workspace(&self, workspace: WorkspaceId, preview: crate::Rect) -> UiHudWorkspace {
         let fullscreen = self.workspaces.deck(workspace).is_monocle();
         let engine = self.workspaces.engine(workspace);
-        let mut tiles: Vec<UiHudTile> = engine
-            .preview_placements(preview)
-            .into_iter()
-            .take(HUD_MAX_TILES)
-            .map(|placement| UiHudTile {
-                key: placement.slot.0,
-                rect: placement.frame,
-                bundle: placement
-                    .window
-                    .as_ref()
-                    .and_then(|window| self.bundle_id(&window.app))
-                    .map(str::to_owned),
+        let preferred_slot = fullscreen
+            .then(|| {
+                self.workspaces
+                    .preferred_focus(workspace)
+                    .and_then(|window| engine.slot_for_window(&window))
             })
+            .flatten();
+        let to_hud_tile = |placement: crate::Placement| UiHudTile {
+            key: placement.slot.0,
+            rect: placement.frame,
+            bundle: placement
+                .window
+                .as_ref()
+                .and_then(|window| self.bundle_id(&window.app))
+                .map(str::to_owned),
+        };
+        let mut placements = engine.preview_placements(preview).into_iter();
+        let mut tiles: Vec<UiHudTile> = placements
+            .by_ref()
+            .take(HUD_MAX_TILES)
+            .map(&to_hud_tile)
             .collect();
-        // Fullscreen Layout shows the window in front first.
-        if fullscreen
-            && let Some(front) = self
-                .workspaces
-                .preferred_focus(workspace)
-                .and_then(|window| engine.slot_for_window(&window))
-            && let Some(index) = tiles.iter().position(|tile| tile.key == front.0)
+        // If a Fullscreen Layout workspace has more than HUD_MAX_TILES windows and the
+        // front window sits past the cap, keep it in the last visible slot so front_tile
+        // never misreports tiles[0] as front.
+        if let Some(slot) = preferred_slot
+            && !tiles.iter().any(|tile| tile.key == slot.0)
+            && let Some(front) = placements.find(|placement| placement.slot == slot)
+            && let Some(last) = tiles.last_mut()
         {
-            let tile = tiles.remove(index);
-            tiles.insert(0, tile);
+            *last = to_hud_tile(front);
         }
+        let front_tile = if fullscreen {
+            preferred_slot
+                .map(|slot| slot.0)
+                .filter(|key| tiles.iter().any(|tile| tile.key == *key))
+                .or_else(|| tiles.first().map(|tile| tile.key))
+        } else {
+            None
+        };
         let mut owned: Vec<_> = self
             .workspaces
             .floating_entries()
@@ -185,6 +200,7 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
         UiHudWorkspace {
             workspace,
             fullscreen,
+            front_tile,
             tiles,
             floating,
         }

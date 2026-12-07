@@ -251,14 +251,15 @@ pub fn section(ui: &Ui, p: Paint) -> El {
         ));
     }
     let current = ui.doc.update_channel();
+    let channel_copy = match current {
+        UpdateChannel::Stable => "Tested releases",
+        UpdateChannel::Dev => "Every change merged to dev",
+    };
     rows.push(controls::setting_row(
         p,
         "channel",
         "Update channel",
-        Some((
-            "Stable gets releases. Dev gets a build of every change merged to dev.".into(),
-            p.muted(),
-        )),
+        Some((channel_copy.into(), p.muted())),
         SegmentedControl::new(
             &CHANNELS.map(|(label, _)| label.to_owned()),
             CHANNELS.iter().position(|(_, channel)| *channel == current),

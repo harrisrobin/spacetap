@@ -678,6 +678,46 @@ fn leaving_native_fullscreen_returns_a_split_tile_to_its_place() {
     assert_eq!(runtime.backend.frames[&second], right);
 }
 
+/// #884: a workspace's one tile spends long enough in native fullscreen for
+/// its slot to be released, and a switch to another workspace lands right
+/// as it leaves fullscreen. It goes back to the workspace it left, parked
+/// there, instead of joining the workspace now on screen.
+#[test]
+fn leaving_native_fullscreen_returns_to_the_workspace_it_left() {
+    let browser = app_window(10, 1, 100);
+    let full = column(0, 2560);
+    let mut runtime = runtime(FakeBackend {
+        focused: Some(browser.clone()),
+        frames: [(browser.clone(), full)].into(),
+        observation: Some(apps_observation(&[("com.example.Browser", &browser, full)])),
+        ..FakeBackend::default()
+    });
+    bind(&mut runtime, WorkspaceId::ONE, &browser);
+    let cancelled = AtomicBool::new(false);
+    runtime.cycle(studio_display(), &cancelled).unwrap();
+
+    // It enters native fullscreen and stays there past the settle.
+    runtime.backend.frames.remove(&browser);
+    runtime.backend.server_frames.insert(browser.clone(), full);
+    runtime.backend.native_fullscreen.insert(browser.clone());
+    runtime.backend.focused = None;
+    runtime.cycle(studio_display(), &cancelled).unwrap();
+    runtime.backend.advance(OMISSION_SETTLE * 2);
+    runtime.cycle(studio_display(), &cancelled).unwrap();
+    assert_eq!(runtime.workspaces.workspace_of(&browser), None);
+
+    let two = WorkspaceId::new(2).unwrap();
+    runtime.switch(two, studio_display(), &cancelled).unwrap();
+    runtime.backend.native_fullscreen.remove(&browser);
+    bring_back(&mut runtime, &[("com.example.Browser", &browser)]);
+
+    assert_eq!(
+        runtime.workspaces.workspace_of(&browser),
+        Some(WorkspaceId::ONE)
+    );
+    assert!(runtime.parked.contains_key(&browser));
+}
+
 /// #874: an unavailable app's tiles are held this cycle, so their windows are
 /// not asked whether they are in native fullscreen (each ask is an
 /// Accessibility query a hung app can stall).

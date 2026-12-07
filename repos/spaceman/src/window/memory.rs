@@ -186,6 +186,26 @@ impl RememberedWindow {
                 == normalized_identity_title(other.title.as_deref())
     }
 
+    /// Borrowed equivalent of [`Self::same_identity`] so steady-state cycles
+    /// can verify unchanged windows before allocating owned `String` fields.
+    #[must_use]
+    pub(crate) fn matches_borrowed(
+        &self,
+        workspace: WorkspaceId,
+        frame: Rect,
+        floating: bool,
+        tile: Option<&RememberedTile>,
+        document: Option<&str>,
+        title: Option<&str>,
+    ) -> bool {
+        self.workspace == workspace
+            && self.frame == frame
+            && self.floating == floating
+            && self.tile.as_ref() == tile
+            && self.document.as_deref() == document
+            && normalized_identity_title(self.title.as_deref()) == normalized_identity_title(title)
+    }
+
     fn normalize(&mut self) {
         if self.floating
             || self
@@ -197,16 +217,6 @@ impl RememberedWindow {
         }
         self.document = self.document.as_deref().and_then(normalize_document);
         self.title = self.title.as_deref().and_then(normalize_title);
-    }
-
-    /// Drop the local `AXDocument` and title, leaving only the placement.
-    ///
-    /// Titles and documents exist to tell a multi-window application's windows
-    /// apart across restarts ([docs/security-and-privacy.md]); a lone window
-    /// needs no disambiguation, so it keeps nothing local beyond its placement.
-    pub(crate) fn clear_identity(&mut self) {
-        self.document = None;
-        self.title = None;
     }
 }
 

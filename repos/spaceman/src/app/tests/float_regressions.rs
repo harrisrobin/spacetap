@@ -4,7 +4,10 @@
 //! left on another macOS desktop (#768).
 use super::*;
 
-fn act(runtime: &mut WorkspaceRuntime<FakeBackend>, action: WorkerAction) -> Result<(), String> {
+fn act(
+    runtime: &mut WorkspaceRuntime<FakeBackend>,
+    action: WorkerAction,
+) -> Result<(), WorkerError> {
     match runtime.execute(
         WorkerCommand::Action(action, outputs()),
         &AtomicBool::new(false),

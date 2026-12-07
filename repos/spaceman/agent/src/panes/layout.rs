@@ -26,15 +26,23 @@ const SLIDER_MAX: i32 = 32;
 const WIDTHS: [i32; 3] = [1440, 1680, 1920];
 /// Single-window heights offered besides Off: the 16:10 counterparts of [`WIDTHS`].
 const HEIGHTS: [i32; 3] = [900, 1050, 1200];
-const LAYOUT_MODES: [(&str, LayoutMode); 2] = [
-    ("Dwindle", LayoutMode::Dwindle),
-    ("Columns", LayoutMode::Columns),
+const LAYOUT_MODES: [(&str, LayoutMode, &str); 2] = [
+    (
+        "Dwindle",
+        LayoutMode::Dwindle,
+        "Splits the longer side of each tile",
+    ),
+    (
+        "Columns",
+        LayoutMode::Columns,
+        "Places windows side by side",
+    ),
 ];
 
 fn layout_mode_index(mode: LayoutMode) -> usize {
     LAYOUT_MODES
         .iter()
-        .position(|(_, candidate)| *candidate == mode)
+        .position(|(_, candidate, _)| *candidate == mode)
         .unwrap_or(0)
 }
 
@@ -133,6 +141,7 @@ pub fn pane(ui: &Ui, p: Paint) -> El {
     let spacing = ui.spacing_draft.unwrap_or_else(|| ui.doc.spacing());
     let open = customize_open(ui, &spacing);
     let target = highlight_target(ui);
+    let mode_index = layout_mode_index(layout);
     let new_windows = controls::card(
         p,
         "new-windows-card",
@@ -140,14 +149,14 @@ pub fn pane(ui: &Ui, p: Paint) -> El {
             p,
             "new-windows",
             "New windows",
-            None,
+            Some((LAYOUT_MODES[mode_index].2.to_owned(), p.muted())),
             SegmentedControl::new(
-                &LAYOUT_MODES.map(|(label, _)| label.to_owned()),
-                Some(layout_mode_index(layout)),
+                &LAYOUT_MODES.map(|(label, _, _)| label.to_owned()),
+                Some(mode_index),
             )
             .fit()
             .on_pick(|ui: &mut Ui, index, _: &mut Tx| {
-                if let Some((_, mode)) = LAYOUT_MODES.get(index) {
+                if let Some((_, mode, _)) = LAYOUT_MODES.get(index) {
                     ui.edit(|doc| doc.set_layout(*mode));
                 }
             })
@@ -166,10 +175,7 @@ pub fn pane(ui: &Ui, p: Paint) -> El {
             p,
             "single-width",
             "Single-window width",
-            Some((
-                "Centers a lone window, and Fullscreen Layout, at this width".to_owned(),
-                p.muted(),
-            )),
+            None,
             cap_picker(
                 p,
                 "width-picker",
@@ -187,10 +193,7 @@ pub fn pane(ui: &Ui, p: Paint) -> El {
             p,
             "single-height",
             "Single-window height",
-            Some((
-                "Centers a lone window, and Fullscreen Layout, at this height".to_owned(),
-                p.muted(),
-            )),
+            None,
             cap_picker(
                 p,
                 "height-picker",
@@ -212,7 +215,13 @@ pub fn pane(ui: &Ui, p: Paint) -> El {
                 preview::card(p, layout, spacing),
                 new_windows,
                 gaps,
-                controls::section(p, "wide", "Wide displays", wide),
+                controls::section_with(
+                    p,
+                    "wide",
+                    "Wide displays",
+                    controls::caption(p, "Lone window and Fullscreen Layout"),
+                    wide,
+                ),
             ],
         ),
     )

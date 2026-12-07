@@ -176,9 +176,8 @@ fn parse_add_options(args: &[&str]) -> Result<AddOptions, String> {
                     return Err(format!("{flag} specified more than once"));
                 }
                 let value = next_value(flag, inline_value, &mut index)?;
-                if value.trim().is_empty() {
-                    return Err(format!("{flag} cannot be empty"));
-                }
+                spaceman::config::validate_bundle_id(&value)
+                    .map_err(|reason| format!("{flag} {reason}"))?;
                 app = Some(value);
             }
             "--title" => {

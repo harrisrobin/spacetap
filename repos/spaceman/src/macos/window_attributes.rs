@@ -122,33 +122,45 @@ impl<'a> WindowAttributes<'a> {
 
     /// The same result [`super::ax::window_frame`] gives.
     pub(super) fn frame(&self) -> Option<Rect> {
-        let position = self.ax_value(
+        self.frame_result().ok().flatten()
+    }
+
+    /// Reads position and size while preserving any Accessibility error on either attribute.
+    pub(super) fn frame_result(&self) -> Result<Option<Rect>, AXError> {
+        let position = match self.ax_value_result(
             WindowAttribute::Position,
             AXValueType::CGPoint,
             CGPoint::ZERO,
-        )?;
-        let size = self.ax_value(WindowAttribute::Size, AXValueType::CGSize, CGSize::ZERO)?;
-        Some(Rect {
+        )? {
+            Some(position) => position,
+            None => return Ok(None),
+        };
+        let size =
+            match self.ax_value_result(WindowAttribute::Size, AXValueType::CGSize, CGSize::ZERO)? {
+                Some(size) => size,
+                None => return Ok(None),
+            };
+        Ok(Some(Rect {
             x: position.x.round() as i32,
             y: position.y.round() as i32,
             width: size.width.round() as i32,
             height: size.height.round() as i32,
-        })
+        }))
     }
 
-    fn ax_value<T: Copy>(
+    fn ax_value_result<T: Copy>(
         &self,
         attribute_name: WindowAttribute,
         kind: AXValueType,
         mut zero: T,
-    ) -> Option<T> {
-        let value = self.get::<AXValue>(attribute_name).ok()?;
+    ) -> Result<Option<T>, AXError> {
+        let value = self.get::<AXValue>(attribute_name)?;
         // SAFETY: `zero` matches the layout expected by `kind` (`CGPoint` or `CGSize`).
-        unsafe {
+        Ok(unsafe {
             value
                 .value(kind, NonNull::from(&mut zero).cast::<c_void>())
                 .then_some(zero)
-        }
+        })
     }
 }
 

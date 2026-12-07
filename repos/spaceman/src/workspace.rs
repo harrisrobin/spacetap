@@ -156,17 +156,34 @@ impl Workspaces {
             .iter()
             .map(|deck| deck.is_monocle())
             .collect();
+        let has_fronts = self.displays.fronts().next().is_some();
+        let active_keeps = |lane: &DisplaySelector, ws: WorkspaceId| {
+            ws.index() < WorkspaceId::COUNT
+                && !(self.per_display
+                    && has_fronts
+                    && *lane != DisplaySelector::Main
+                    && ws.letter().is_some()
+                    && !self
+                        .displays
+                        .fronts()
+                        .any(|(_, front_lane, _)| front_lane == lane))
+        };
         WorkspaceState {
             active: sorted(
                 self.displays
                     .lanes()
-                    .filter(|(_, ws)| ws.index() < WorkspaceId::COUNT)
+                    .filter(|(lane, ws)| active_keeps(lane, *ws))
                     .map(|(lane, ws)| (lane.clone(), ws)),
             ),
             previous: sorted(
                 self.displays
                     .previous_lanes()
-                    .filter(|(_, ws)| ws.index() < WorkspaceId::COUNT)
+                    .filter(|(lane, ws)| {
+                        ws.index() < WorkspaceId::COUNT
+                            && self.displays.lane(lane).is_some_and(|active_ws| {
+                                active_ws.pool().is_some() || active_keeps(lane, active_ws)
+                            })
+                    })
                     .map(|(lane, ws)| (lane.clone(), ws)),
             ),
             fronts: self.displays.fronts_in_order(),
@@ -234,16 +251,39 @@ impl Workspaces {
             });
             self.engine_mut(workspace).restore_layout(layout);
         }
+        let mut restored_named_lanes = HashSet::new();
         for (selector, workspace) in active {
             if self.assignment(workspace) == &selector {
+                if (self.per_display || !display_pools.is_empty())
+                    && selector != DisplaySelector::Main
+                    && workspace.letter().is_some()
+                    && !fronts.is_empty()
+                    && !fronts.iter().any(|(_, lane)| lane == &selector)
+                {
+                    continue;
+                }
+                if workspace.letter().is_some() {
+                    restored_named_lanes.insert(selector.clone());
+                }
                 self.displays.set_lane(selector, workspace);
             }
         }
-        // A lane's previous workspace is what its display showed before, which
-        // another selector naming the same display may assign (#401).
-        for (selector, workspace) in previous {
-            if self.is_enabled(workspace) && self.active_for(&selector) != Some(workspace) {
-                self.displays.set_previous(selector, workspace);
+        if self.per_display {
+            // Clear cold-boot non-Main named-workspace seeds that were not actually
+            // active in saved state so restore_fronts / sync_display_pools never
+            // mistake them for user-selected named lanes.
+            let stale_named: Vec<DisplaySelector> = self
+                .displays
+                .lanes()
+                .filter(|(selector, ws)| {
+                    **selector != DisplaySelector::Main
+                        && ws.letter().is_some()
+                        && !restored_named_lanes.contains(*selector)
+                })
+                .map(|(selector, _)| selector.clone())
+                .collect();
+            for selector in stale_named {
+                self.displays.remove_lane(&selector);
             }
         }
         // The saved state does not say why a window floated, so every restored float floats
@@ -268,7 +308,19 @@ impl Workspaces {
                 || legacy_maximized.is_some();
             self.set_deck(workspace, DeckMode::from_fullscreen(monocle));
         }
-        self.restore_display_pools(display_pools);
+        self.restore_display_pools(display_pools, &restored_named_lanes);
+        // A lane's previous workspace is what its display showed before, which
+        // another selector naming the same display may assign (#401). Restored
+        // after display pools so pool active lanes are in place before comparing.
+        for (selector, workspace) in previous {
+            if self.is_enabled(workspace)
+                && self
+                    .active_for(&selector)
+                    .is_some_and(|active| active != workspace)
+            {
+                self.displays.set_previous(selector, workspace);
+            }
+        }
         self.displays.restore_fronts(fronts);
         for window in pinned {
             let _: bool = self.pin(window);
@@ -296,9 +348,42 @@ impl Workspaces {
     /// more: no window, no display history, no Fullscreen Layout (#424).
     pub(crate) fn retain_named(&mut self, keep: impl Fn(WorkspaceId) -> bool) {
         let in_use = self.state().named_workspaces_in_use();
-        self.enabled.retain(|workspace| {
-            workspace.letter().is_none() || keep(*workspace) || in_use.contains(workspace)
-        });
+        let disabled: Vec<WorkspaceId> = self
+            .enabled
+            .iter()
+            .copied()
+            .filter(|workspace| {
+                workspace.letter().is_some() && !keep(*workspace) && !in_use.contains(workspace)
+            })
+            .collect();
+        if disabled.is_empty() {
+            return;
+        }
+        for workspace in disabled {
+            self.enabled.remove(&workspace);
+            self.engines[workspace.index()]
+                .restore_layout(crate::layout_tree::LayoutTree::default());
+            self.assignments[workspace.index()] = Self::default_assignment(workspace);
+            self.last_focused[workspace.index()] = None;
+            self.last_focused_float[workspace.index()] = None;
+            self.decks[workspace.index()] = DeckMode::Split;
+        }
+        let invalid_lanes: Vec<(DisplaySelector, WorkspaceId)> = self
+            .displays
+            .lanes()
+            .filter(|(_, ws)| !self.is_enabled(*ws))
+            .map(|(selector, ws)| (selector.clone(), ws))
+            .collect();
+        for (selector, ws) in invalid_lanes {
+            match self.fallback_lane_replacement(&selector, ws) {
+                Some(replacement) => {
+                    self.displays.set_lane(selector, replacement);
+                }
+                None => self.displays.remove_lane(&selector),
+            }
+        }
+        let enabled = &self.enabled;
+        self.displays.retain_previous(|_, ws| enabled.contains(&ws));
     }
 
     #[must_use]

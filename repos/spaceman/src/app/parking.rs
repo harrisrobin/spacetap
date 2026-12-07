@@ -1,10 +1,13 @@
 use super::*;
 
+mod modal_rescue;
 mod restore;
 mod salvage;
 mod table;
+mod write;
 pub(super) use salvage::load_parked_file;
 pub(super) use table::{ParkRecord, ParkTable};
+pub(super) use write::{ParkPlan, Relocate};
 
 /// Accessibility lookups fail transiently, notably right after Spaceman or an
 /// application launches. A window the window server still lists keeps its
@@ -21,32 +24,6 @@ const EXPOSE_THUMBNAIL_MIN_SHRINK: i32 = 4;
 /// After this many undone re-parks in a row the window's reappearance is
 /// honored (re-homed) instead of fought; repeated honors exempt it from parking.
 pub(super) const REPARK_ATTEMPT_LIMIT: u8 = 3;
-
-/// Where a parked window's recovery frame points.
-#[derive(Clone, Copy)]
-pub(super) enum Relocate {
-    /// Where it is now (or its existing recovery frame).
-    Keep,
-    /// Moved from the first display onto the second, same place relative to it.
-    Across(crate::Rect, crate::Rect),
-    /// At this frame (position and size).
-    At(crate::Rect),
-}
-
-/// A park read before any write: where the window hides and what it records.
-pub(super) struct ParkPlan {
-    pub(super) window: crate::PhysicalWindowId,
-    /// Where the window shows now, per the window server when it can say.
-    frame: crate::Rect,
-    /// It already had a recovery frame before this park.
-    pub(super) was_parked: bool,
-    /// The recovery frame it had, or the one it gets when it had none.
-    original: crate::Rect,
-    /// The recovery frame the park records.
-    pub(super) recovery: crate::Rect,
-    /// Where the window hides.
-    parked: crate::Rect,
-}
 
 /// Shared per-cycle context for parking decisions.
 struct ParkContext<'a> {
@@ -277,7 +254,11 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
                         self.backend.frame(&window),
                         Err(macos::WindowAccessError::Gone)
                     )
-                    && self.retire_confirmed_gone_window(workspace, &window)
+                    && self.retire_confirmed_gone_window_with(
+                        workspace,
+                        &window,
+                        Some(server_frames),
+                    )
                 {
                     continue;
                 }
@@ -292,7 +273,7 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
                     frame
                 }
                 Err(macos::WindowAccessError::Gone) => {
-                    if self.confirm_gone(&window) {
+                    if self.confirm_gone_with(&window, Some(server_frames)) {
                         log_event!(
                             "forget {:?} (workspace {}): window closed",
                             window,
@@ -365,7 +346,31 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
             return fullscreen_hud;
         }
 
+        let mut by_display: Vec<(crate::Rect, Vec<crate::PhysicalWindowId>)> = Vec::new();
+        for (workspace, window, _, _, from) in &candidates {
+            let from_display = Self::display_for_frame(*from, &displays)
+                .unwrap_or_else(|| output_for(&self.workspaces, *workspace, outputs));
+            if let Some((_, group)) = by_display
+                .iter_mut()
+                .find(|(rect, _)| *rect == from_display)
+            {
+                group.push(window.clone());
+            } else {
+                by_display.push((from_display, vec![window.clone()]));
+            }
+        }
+        let mut all_departing = Vec::new();
+        for (from_display, group) in by_display {
+            all_departing.extend(self.capture_departing_app_dialogs(
+                &group,
+                from_display,
+                None,
+                outputs,
+            ));
+        }
+
         let mut restored = Vec::new();
+        let mut applied_parks = Vec::new();
         for (workspace, window, frame, target, from) in candidates {
             let record = self.parked.record(&window).cloned();
             log_event!(
@@ -382,6 +387,8 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
                 macos::ApplyOutcome::Applied => {
                     self.parked
                         .park_applied_from(&window, self.backend.now(), from);
+                    applied_parks.push(window.clone());
+                    self.clear_recently_restored_if_hidden(&window.app, outputs);
                 }
                 macos::ApplyOutcome::Gone => {
                     restored.extend(self.parked.remove(&window).map(|r| (window.clone(), r)));
@@ -397,6 +404,7 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
                 }
             }
         }
+        self.record_parked_app_dialogs(all_departing, &applied_parks);
         self.persist_removals_or_rollback(restored);
         fullscreen_hud
     }
@@ -512,26 +520,7 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
         frame: crate::Rect,
         displays: &[crate::Rect],
     ) -> Option<crate::Rect> {
-        displays
-            .iter()
-            .copied()
-            .find(|display| display.contains_center(frame))
-            .or_else(|| {
-                displays
-                    .iter()
-                    .copied()
-                    .filter_map(|display| {
-                        let width = (i64::from(frame.x) + i64::from(frame.width))
-                            .min(i64::from(display.x) + i64::from(display.width))
-                            - i64::from(frame.x.max(display.x));
-                        let height = (i64::from(frame.y) + i64::from(frame.height))
-                            .min(i64::from(display.y) + i64::from(display.height))
-                            - i64::from(frame.y.max(display.y));
-                        (width > 1 && height > 0).then_some((display, width * height))
-                    })
-                    .max_by_key(|(_, area)| *area)
-                    .map(|(display, _)| display)
-            })
+        crate::geometry::display_for_frame(frame, displays, 1)
     }
 
     /// The connected display where `window` currently sits, falling back to
@@ -552,222 +541,5 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
                     .copied()
                     .and_then(|frame| Self::display_for_frame(frame, &displays))
             })
-    }
-
-    /// Write a parked window's off-screen position from its recovery frame
-    /// alone, without first reading it (its app may not be answering). A
-    /// rolled-back switch uses it to supersede a restore the app has not yet
-    /// applied: the write goes out on the window's cached handle, which an
-    /// unanswering app keeps (`macos::keeps_failed_handle`).
-    pub(super) fn park_from_recovery(
-        &mut self,
-        window: &crate::PhysicalWindowId,
-        output: crate::Rect,
-        outputs: &macos::DisplayOutputs,
-    ) -> macos::ApplyOutcome {
-        let Some(original) = self.parked.get(window).copied() else {
-            return macos::ApplyOutcome::Applied;
-        };
-        if self.stays_on_screen(window) {
-            return macos::ApplyOutcome::Applied;
-        }
-        let displays = outputs.frames().collect::<Vec<_>>();
-        let park_output = Self::display_for_frame(original, &displays).unwrap_or(output);
-        let target = crate::geometry::parked_frame_clear_of(
-            park_output,
-            &displays,
-            &outputs.screens(),
-            original,
-        );
-        let outcome = self.backend.set_parked_position(window, target);
-        log_event!(
-            "park from recovery: {:?} from {:?} ({:?})",
-            window,
-            original,
-            outcome
-        );
-        outcome
-    }
-
-    pub(super) fn park_window(
-        &mut self,
-        window: &crate::PhysicalWindowId,
-        output: crate::Rect,
-        outputs: &macos::DisplayOutputs,
-    ) -> macos::ApplyOutcome {
-        self.park_window_toward(window, output, Relocate::Keep, outputs)
-    }
-
-    /// Park a window that is moving to a hidden workspace on another display.
-    /// It parks off the edge of the display it currently occupies (falling
-    /// back to `from`): macOS can clamp a write off another display's edge
-    /// back onto the window's own display, which used to fail the whole move.
-    /// Its recovery frame moves from `from` onto `to` (same size, same place
-    /// relative to the display), so showing the workspace, or recovering after
-    /// a crash, brings it back on the display its workspace lives on.
-    pub(super) fn park_window_across(
-        &mut self,
-        window: &crate::PhysicalWindowId,
-        from: crate::Rect,
-        to: crate::Rect,
-        outputs: &macos::DisplayOutputs,
-    ) -> macos::ApplyOutcome {
-        self.park_window_toward(window, from, Relocate::Across(from, to), outputs)
-    }
-
-    /// Park a window that is joining a hidden workspace with its recovery
-    /// frame at `remembered` (position and size), so showing the workspace
-    /// brings it back at its remembered frame.
-    pub(super) fn park_window_at(
-        &mut self,
-        window: &crate::PhysicalWindowId,
-        from: crate::Rect,
-        remembered: crate::Rect,
-        outputs: &macos::DisplayOutputs,
-    ) -> macos::ApplyOutcome {
-        self.park_window_toward(window, from, Relocate::At(remembered), outputs)
-    }
-
-    fn park_window_toward(
-        &mut self,
-        window: &crate::PhysicalWindowId,
-        output: crate::Rect,
-        relocate: Relocate,
-        outputs: &macos::DisplayOutputs,
-    ) -> macos::ApplyOutcome {
-        let plan = match self.plan_park(window, output, relocate, outputs, None) {
-            Ok(Some(plan)) => plan,
-            Ok(None) => return macos::ApplyOutcome::Applied,
-            Err(outcome) => return outcome,
-        };
-        if !self.record_recovery(window, plan.recovery) {
-            return macos::ApplyOutcome::Unavailable;
-        }
-        self.write_park(plan)
-    }
-
-    /// Read where parking `window` hides it and which recovery frame that
-    /// records, writing nothing. `Ok(None)`: there is nothing to hide (the
-    /// window stays on screen everywhere, or is already off screen by its
-    /// app's own doing, or already parked and out of Accessibility's reach
-    /// while the window server lists it, #844). `server_frames`, one
-    /// window-server snapshot shared by a batch of parks, stands in for a
-    /// per-window read.
-    pub(super) fn plan_park(
-        &mut self,
-        window: &crate::PhysicalWindowId,
-        output: crate::Rect,
-        relocate: Relocate,
-        outputs: &macos::DisplayOutputs,
-        server_frames: Option<&HashMap<u32, crate::Rect>>,
-    ) -> Result<Option<ParkPlan>, macos::ApplyOutcome> {
-        if self.stays_on_screen(window) {
-            return Ok(None);
-        }
-        let ax_frame = match self.backend.frame(window) {
-            Ok(frame) => frame,
-            // A parked window the window server still lists stays parked with
-            // its recovery frame and workspace; forgetting it as closed would
-            // strand its record unowned and halt every cycle (#844).
-            Err(macos::WindowAccessError::Gone)
-                if self.parked.contains_key(window) && !self.confirm_gone(window) =>
-            {
-                log_event!("park skip: {:?} already parked and unreachable", window);
-                return Ok(None);
-            }
-            Err(macos::WindowAccessError::Gone) => return Err(macos::ApplyOutcome::Gone),
-            Err(macos::WindowAccessError::Unavailable) => {
-                return Err(macos::ApplyOutcome::Unavailable);
-            }
-        };
-        // Prefer the window server's frame: Accessibility reads can be stale
-        // right after a move, which would misclassify the window and record a
-        // wrong recovery frame.
-        let server = match server_frames {
-            Some(frames) => frames.get(&window.window_id).copied(),
-            None => self.backend.window_server_frame(window),
-        };
-        let frame = server.unwrap_or(ax_frame);
-        let was_parked = self.parked.contains_key(window);
-        let displays = outputs.frames().collect::<Vec<_>>();
-        let recovery_frame = if !crate::geometry::shows_on(frame, &displays) && !was_parked {
-            if !crate::geometry::shows_on(frame, self.displays.lost_displays())
-                || self.workspaces.workspace_of_any(window).is_none()
-                || self.backend.confirms_set_aside(window)
-            {
-                // The app keeps this window off-screen itself (or it is minimized
-                // / hidden). There is nothing to hide and no on-screen frame worth
-                // recording for recovery.
-                log_event!("park skip: {:?} already off-screen at {:?}", window, frame);
-                return Ok(None);
-            }
-            crate::geometry::onto_displays(frame, &[], output)
-        } else {
-            frame
-        };
-        let original = self.parked.get(window).copied().unwrap_or(recovery_frame);
-        let recovery = match relocate {
-            Relocate::At(remembered) => remembered,
-            Relocate::Across(from, to)
-                if from != to
-                    && (from.contains_center(original)
-                        || Self::display_for_frame(original, &displays) == Some(from)) =>
-            {
-                super::move_workspace::translate_frame_to_output(original, from, to)
-            }
-            _ => original,
-        };
-        // Park off the display the window currently occupies (falling back to
-        // `output` when already off-screen) so macOS does not clamp a
-        // cross-display write back on-screen. Use the window's current size so
-        // a grown window leaves nothing showing.
-        let park_output = Self::display_for_frame(frame, &displays).unwrap_or(output);
-        let park_size = crate::Rect {
-            width: frame.width.max(ax_frame.width),
-            height: frame.height.max(ax_frame.height),
-            ..frame
-        };
-        let parked = crate::geometry::parked_frame_clear_of(
-            park_output,
-            &displays,
-            &outputs.screens(),
-            park_size,
-        );
-        Ok(Some(ParkPlan {
-            window: window.clone(),
-            frame,
-            was_parked,
-            original,
-            recovery,
-            parked,
-        }))
-    }
-
-    /// Move a planned window off screen. Its recovery frame must already be
-    /// durable. A write that does not land puts the window back where it
-    /// was and its record as it was.
-    pub(super) fn write_park(&mut self, plan: ParkPlan) -> macos::ApplyOutcome {
-        let window = &plan.window;
-        let outcome = self.backend.set_parked_position(window, plan.parked);
-        log_event!(
-            "park: {:?} from {:?} ({:?})",
-            window,
-            plan.recovery,
-            outcome
-        );
-        if matches!(outcome, macos::ApplyOutcome::Applied) {
-            self.parked
-                .park_applied_from(window, self.backend.now(), plan.frame);
-        } else {
-            // Undo onto the frame it had, not the display it was heading to.
-            if plan.recovery != plan.original && !self.record_recovery(window, plan.original) {
-                let display = self.recovery_display(plan.original);
-                self.parked.insert(window.clone(), plan.original, display);
-            }
-            if !plan.was_parked {
-                let _: macos::ApplyOutcome = self.restore_window(window);
-            }
-        }
-        outcome
     }
 }

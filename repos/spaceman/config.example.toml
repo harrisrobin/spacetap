@@ -165,3 +165,5 @@ monitor = "main"
 # window_overlay = false
 # command_tab = false
 # swipe_scrub = false
+# focus_border = false
+# dim_inactive_displays = false

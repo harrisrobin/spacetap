@@ -3,11 +3,11 @@
 //! Supported links (case-insensitive `spaceman://` scheme):
 //! - `spaceman://settings` — open Settings on the default pane
 //! - `spaceman://settings/<pane>` — open a Settings pane (`general`, `rules`,
-//!   `workspaces`, `shortcuts`, `labs`, `layout`, `activity`, `whats-new`)
+//!   `workspaces`, `shortcuts`, `labs`, `layout`, `activity`)
 //! - `spaceman://settings/<pane>/<focus>` — open a Settings pane and highlight
 //!   a specific sub-feature or setting row
 //! - `spaceman://labs` / `spaceman://labs/<slug>` — open Settings › Labs and
-//!   highlight `<slug>` (for example `scrolling-strip`, `playground`)
+//!   highlight `<slug>` (for example `swipe-scrub`, `playground`)
 //! - `spaceman://features/<slug>` — map a feature slug to its Settings pane
 //!   and optional highlight target
 //!
@@ -27,10 +27,6 @@ pub const MAX_LINK_LEN: usize = 2048;
 pub const MAX_SEGMENT_LEN: usize = 64;
 
 /// Settings panes addressable by `spaceman://` links.
-///
-/// Includes panes that may not be registered in every build (`Labs`, `Layout`,
-/// `WhatsNew`) so links parse deterministically and fall back cleanly to the
-/// default Settings pane while preserving their requested highlight target.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DeepLinkPane {
     General,
@@ -40,7 +36,6 @@ pub enum DeepLinkPane {
     Labs,
     Layout,
     Activity,
-    WhatsNew,
 }
 
 impl DeepLinkPane {
@@ -53,11 +48,10 @@ impl DeepLinkPane {
             Self::Labs => "labs",
             Self::Layout => "layout",
             Self::Activity => "activity",
-            Self::WhatsNew => "whats-new",
         }
     }
 
-    /// Parses a normalized lowercase pane slug (including accepted aliases).
+    /// Parses a normalized lowercase pane slug.
     #[must_use]
     pub fn parse(slug: &str) -> Option<Self> {
         match slug {
@@ -68,7 +62,6 @@ impl DeepLinkPane {
             "labs" => Some(Self::Labs),
             "layout" => Some(Self::Layout),
             "activity" => Some(Self::Activity),
-            "whats-new" | "what-s-new" => Some(Self::WhatsNew),
             _ => None,
         }
     }
@@ -180,12 +173,15 @@ impl DeepLink {
                 pane: Some(DeepLinkPane::Labs),
                 focus,
                 ..
-            } => OpenTarget {
-                pane: Some(DeepLinkPane::Labs),
-                highlight_lab: focus.clone(),
-                highlight_feature: focus.clone(),
-                diagnostic: None,
-            },
+            } => {
+                let resolved = focus.as_deref().map(normalize_lab_slug);
+                OpenTarget {
+                    pane: Some(DeepLinkPane::Labs),
+                    highlight_lab: resolved.clone(),
+                    highlight_feature: resolved,
+                    diagnostic: None,
+                }
+            }
             Self::Settings {
                 pane: Some(pane),
                 focus,
@@ -218,12 +214,15 @@ impl DeepLink {
                 highlight_feature: focus.clone(),
                 diagnostic: None,
             },
-            Self::Labs { slug } => OpenTarget {
-                pane: Some(DeepLinkPane::Labs),
-                highlight_lab: slug.clone(),
-                highlight_feature: slug.clone(),
-                diagnostic: None,
-            },
+            Self::Labs { slug } => {
+                let resolved = slug.as_deref().map(normalize_lab_slug);
+                OpenTarget {
+                    pane: Some(DeepLinkPane::Labs),
+                    highlight_lab: resolved.clone(),
+                    highlight_feature: resolved,
+                    diagnostic: None,
+                }
+            }
             Self::Feature { slug } => resolve_feature(slug),
             Self::UnknownHost { host } => OpenTarget {
                 pane: None,
@@ -237,14 +236,24 @@ impl DeepLink {
     }
 }
 
+fn normalize_lab_slug(slug: &str) -> String {
+    match slug {
+        "scrolling-strip" => "swipe-scrub".to_owned(),
+        other => other.to_owned(),
+    }
+}
+
 fn resolve_feature(slug: &str) -> OpenTarget {
     match slug {
-        "scrolling-strip" | "playground" => OpenTarget {
-            pane: Some(DeepLinkPane::Labs),
-            highlight_lab: Some(slug.to_owned()),
-            highlight_feature: Some(slug.to_owned()),
-            diagnostic: None,
-        },
+        "scrolling-strip" | "swipe-scrub" | "playground" => {
+            let resolved = normalize_lab_slug(slug);
+            OpenTarget {
+                pane: Some(DeepLinkPane::Labs),
+                highlight_lab: Some(resolved.clone()),
+                highlight_feature: Some(resolved),
+                diagnostic: None,
+            }
+        }
         "workspaces" => OpenTarget {
             pane: Some(DeepLinkPane::Workspaces),
             highlight_lab: None,
@@ -433,7 +442,7 @@ pub fn parse_url(raw: &str) -> Result<DeepLink, DeepLinkError> {
 }
 
 /// Parses either a full `spaceman://...` URL or a CLI shorthand target such as
-/// `settings/workspaces`, `labs/scrolling-strip`, `features/gaps`, `labs`,
+/// `settings/workspaces`, `labs/swipe-scrub`, `features/gaps`, `labs`,
 /// `settings`, or a bare pane name (`workspaces`, `rules`, `general`, ...).
 pub fn parse_input(raw: &str) -> Result<DeepLink, DeepLinkError> {
     let trimmed = raw.trim();
@@ -522,8 +531,6 @@ mod tests {
             ("spaceman://settings/labs", DeepLinkPane::Labs),
             ("spaceman://settings/layout", DeepLinkPane::Layout),
             ("spaceman://settings/activity", DeepLinkPane::Activity),
-            ("spaceman://settings/whats-new", DeepLinkPane::WhatsNew),
-            ("spaceman://settings/what-s-new", DeepLinkPane::WhatsNew),
             ("SpAcEmAn://Settings/Workspaces/", DeepLinkPane::Workspaces),
         ] {
             let parsed = parse_url(url).unwrap();
@@ -560,8 +567,8 @@ mod tests {
             lab_via_settings.resolve(),
             OpenTarget {
                 pane: Some(DeepLinkPane::Labs),
-                highlight_lab: Some("scrolling-strip".into()),
-                highlight_feature: Some("scrolling-strip".into()),
+                highlight_lab: Some("swipe-scrub".into()),
+                highlight_feature: Some("swipe-scrub".into()),
                 diagnostic: None,
             }
         );
@@ -589,8 +596,8 @@ mod tests {
             strip.resolve(),
             OpenTarget {
                 pane: Some(DeepLinkPane::Labs),
-                highlight_lab: Some("scrolling-strip".into()),
-                highlight_feature: Some("scrolling-strip".into()),
+                highlight_lab: Some("swipe-scrub".into()),
+                highlight_feature: Some("swipe-scrub".into()),
                 diagnostic: None,
             }
         );
@@ -602,8 +609,26 @@ mod tests {
             (
                 "spaceman://features/scrolling-strip",
                 Some(DeepLinkPane::Labs),
-                Some("scrolling-strip"),
-                Some("scrolling-strip"),
+                Some("swipe-scrub"),
+                Some("swipe-scrub"),
+            ),
+            (
+                "spaceman://features/swipe-scrub",
+                Some(DeepLinkPane::Labs),
+                Some("swipe-scrub"),
+                Some("swipe-scrub"),
+            ),
+            (
+                "spaceman://labs/swipe-scrub",
+                Some(DeepLinkPane::Labs),
+                Some("swipe-scrub"),
+                Some("swipe-scrub"),
+            ),
+            (
+                "spaceman://settings/labs/swipe-scrub",
+                Some(DeepLinkPane::Labs),
+                Some("swipe-scrub"),
+                Some("swipe-scrub"),
             ),
             (
                 "spaceman://features/workspaces",

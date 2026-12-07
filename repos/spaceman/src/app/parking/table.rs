@@ -153,6 +153,13 @@ impl ParkTable {
         self.records.get(window)
     }
 
+    #[must_use]
+    pub(in crate::app) fn is_restoring(&self, window: &PhysicalWindowId) -> bool {
+        self.records
+            .get(window)
+            .is_some_and(|record| matches!(record.phase, ParkPhase::Restoring { .. }))
+    }
+
     pub(in crate::app) fn keys(&self) -> impl Iterator<Item = &PhysicalWindowId> {
         self.records.keys()
     }

@@ -20,7 +20,7 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
         outputs: macos::DisplayOutputs,
         cancelled: &AtomicBool,
         origin: CommandOrigin,
-    ) -> Result<CycleStatus, String> {
+    ) -> Result<CycleStatus, WorkerError> {
         let Some(target) = target else {
             let prior = self.active_always_on_choice();
             let status = self.switch_with(
@@ -64,7 +64,7 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
         window: &crate::PhysicalWindowId,
         outputs: &macos::DisplayOutputs,
         origin: CommandOrigin,
-    ) -> Result<CycleStatus, String> {
+    ) -> Result<CycleStatus, WorkerError> {
         let reported = self.backend.focused_window();
         let departing = self.effective_focus(reported.clone());
         self.remember_departing_visible_focus(departing, workspace, workspace, outputs);
@@ -72,9 +72,9 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
         let candidates = std::slice::from_ref(window);
         let outcome = self.focus_workspace_entry(workspace, candidates, reported, frontmost, false);
         if matches!(outcome, WorkspaceFocusOutcome::Failed) {
-            return Err(format!(
-                "Workspace {workspace} could not focus the window asked for"
-            ));
+            return Err(
+                format!("Workspace {workspace} could not focus the window asked for").into(),
+            );
         }
         let output = output_for(&self.workspaces, workspace, outputs);
         self.follow_pointer_for_workspace(origin, workspace, output, outcome, outputs);

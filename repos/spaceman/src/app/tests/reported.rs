@@ -8,6 +8,7 @@ mod back_and_forth_stale_report;
 mod back_and_forth_visible_sibling;
 mod chrome_extension_popup;
 mod close_all_frontmost;
+mod closed_aux_window_sibling;
 mod closed_resident_float;
 mod config_removed_named;
 mod config_same_display_alias;

@@ -48,7 +48,7 @@ Use an installed iPad simulator name for the iPad test destination. For the two 
 
 ## Spaceman source
 
-[Spaceman v0.3.9](https://github.com/anomalyco/spaceman/releases/tag/v0.3.9) is checked into `repos/spaceman` as a squashed Git subtree. The upstream [MIT license](repos/spaceman/LICENSE) is included. See [AGENTS.md](AGENTS.md) for the Rust source map.
+[Spaceman `dev` at d79e559](https://github.com/anomalyco/spaceman/commit/d79e5598fcf5fbc9a031b6d5eb6b84346cf28303), a few commits after v0.3.10, is checked into `repos/spaceman` as a squashed Git subtree. It is pinned to a commit instead of a release because taps on other displays rely on [anomalyco/spaceman#909](https://github.com/anomalyco/spaceman/pull/909), which no release includes yet. The upstream [MIT license](repos/spaceman/LICENSE) is included. See [AGENTS.md](AGENTS.md) for the Rust source map.
 
 To refresh, start with a clean working tree, set `release` to the intended upstream tag, and run:
 

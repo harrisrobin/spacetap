@@ -33,6 +33,42 @@ const EVENT_RECORD_LENGTH: u32 = 0xf8;
 /// padding in `0xf8..0x100` stays allocated and zeroed.
 const EVENT_BUFFER_SIZE: usize = 0x100;
 
+/// Verified macOS major versions for the private `CGSEventRecord` byte layout below.
+/// On untested future major releases, single-window activation disables itself with a
+/// one-time log and `focus_window` falls back cleanly to `AXFrontmost`.
+const MIN_TESTED_MACOS_MAJOR: u32 = 14;
+const MAX_TESTED_MACOS_MAJOR: u32 = 27;
+
+fn parse_macos_major_version(version: &str) -> Option<u32> {
+    version.trim().split('.').next()?.parse::<u32>().ok()
+}
+
+const fn is_tested_macos_major(major: u32) -> bool {
+    major >= MIN_TESTED_MACOS_MAJOR && major <= MAX_TESTED_MACOS_MAJOR
+}
+
+fn current_macos_product_version() -> Option<String> {
+    let mut buf = [0u8; 64];
+    let mut len = buf.len();
+    // SAFETY: `kern.osproductversion` is a read-only NUL-terminated sysctl string;
+    // `buf` is writable for `len` bytes and we pass null for `newp`.
+    let rc = unsafe {
+        libc::sysctlbyname(
+            c"kern.osproductversion".as_ptr(),
+            buf.as_mut_ptr().cast(),
+            &raw mut len,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if rc != 0 || len == 0 {
+        return None;
+    }
+    let bytes = &buf[..len.min(buf.len())];
+    let end = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
+    std::str::from_utf8(&bytes[..end]).ok().map(str::to_owned)
+}
+
 /// Event types written at offset `0x08` (`kCGEventLeftMouseDown` / `Up`).
 const KEY_WINDOW_EVENT_DOWN: u32 = 0x01;
 const KEY_WINDOW_EVENT_UP: u32 = 0x02;
@@ -71,6 +107,15 @@ fn functions() -> Option<&'static Functions> {
     static FUNCTIONS: OnceLock<Option<Functions>> = OnceLock::new();
     FUNCTIONS
         .get_or_init(|| {
+            let version = current_macos_product_version();
+            let major = version.as_deref().and_then(parse_macos_major_version);
+            if !major.is_some_and(is_tested_macos_major) {
+                crate::agent_log::write_line(&format!(
+                    "spaceman: disabling SkyLight single-window focus on untested macOS {} (verified {MIN_TESTED_MACOS_MAJOR}..={MAX_TESTED_MACOS_MAJOR}); falling back to AXFrontmost\n",
+                    version.as_deref().unwrap_or("unknown")
+                ));
+                return None;
+            }
             let mut skylight = std::ptr::null_mut();
             let get_process_for_pid = resolve(c"GetProcessForPID", &mut skylight)?;
             let set_front_process_with_options =
@@ -304,5 +349,20 @@ mod tests {
             let psn = process_serial_number(frontmost.pid);
             assert!(psn.is_some());
         }
+    }
+
+    #[test]
+    fn macos_major_version_gate_covers_verified_releases_and_rejects_untested_future_majors() {
+        assert_eq!(super::parse_macos_major_version("14.6.1"), Some(14));
+        assert_eq!(super::parse_macos_major_version("27.0.1\n"), Some(27));
+        assert_eq!(super::parse_macos_major_version(""), None);
+        assert_eq!(super::parse_macos_major_version("abc"), None);
+
+        assert!(!super::is_tested_macos_major(13));
+        assert!(super::is_tested_macos_major(14));
+        assert!(super::is_tested_macos_major(15));
+        assert!(super::is_tested_macos_major(26));
+        assert!(super::is_tested_macos_major(27));
+        assert!(!super::is_tested_macos_major(28));
     }
 }

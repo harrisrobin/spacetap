@@ -23,8 +23,10 @@ With `[labs] command_tab = true`, the Option tap also observes `Command` release
 typing), reading virtual key codes and modifiers to swallow only the switcher's own `⌘` chords and
 sending `NSRunningApplication` quit/hide on `Q` / `⇧H`.
 
-Spaceman restricts writes to eligible normal-level, non-minimized, non-fullscreen windows with
-settable positions (parking movable non-resizable windows without resizing them). Its sole action
+Spaceman restricts tiling writes to eligible normal-level, non-minimized, non-fullscreen windows
+with settable positions (parking movable non-resizable windows without resizing them), and rescues
+(and keeps focus on) off-screen modal dialogs on layers 0, 3 (`NSFloatingWindowLevel`), and 8
+(`NSModalPanelWindowLevel`) when their app's workspace restores or receives focus. Its sole action
 inside another app's UI is `spaceman ctl move-tab`, which inspects trailing menu-bar item
 identifiers and titles in memory to press `Move Tab to New Window`. Disabling System Integrity
 Protection is never required.
@@ -62,11 +64,12 @@ atomic replacement; review before sharing):
 - `window-memory.json` (`0600`): per-bundle remembered workspace, float state, frame, split
   neighbors/weights, and (for multi-window apps only) local title and `AXDocument` path
 - `agent.log` and `agent.log.prev` (`0600`, rotated past 5 MB; stderr on terminal launches):
-  timestamped runtime events, PIDs/window IDs, frames, and input-age metadata, never titles or keys
+  timestamped runtime events, PIDs/window IDs, frames, input-age metadata, and once-per-incarnation
+  title-free `AXRole`/`AXSubrole`/`AXError` observation diagnostics, never titles or keys
 - `journal.jsonl` and `journal.jsonl.1` (`0600`, rotated past 4 MiB): arrangement snapshots, diffs,
   debounced anomalies, and Secure Input holds (`>= 1.5 s` or blocking `Option`) for `spaceman doctor`
 - `onboarding-step`, `onboarding-complete`, and `paused-after-skip` (`0600`): setup-tour progress
-  and post-skip pause markers
+  and deferred-start pause marker (written on early tour dismissal or `Undo & restore`)
 - `updates/`: staged update downloads, local rollout bucket, and `installed.json`
 - `command-tab.json` (`0600`): agent and watchdog PIDs while the `⌘Tab` Lab holds Dock `⌘Tab` off
 - `control.sock` and `control.lock` (`0600`): local Unix control socket and single-agent lock

@@ -163,7 +163,7 @@ clicks, swipes, drags, or while a mouse button is held.
   to macOS). Legacy `[labs] four_finger_swipe = true` resolves to `4` when
   `trackpad_swipe_fingers` is unset.
 - `settings.trackpad_swipe_threshold` (`3`–`40`, default `15`): horizontal travel across the
-  trackpad width required to switch. Settings › Shortcuts › Workspaces offers `Short` (`6%`),
+  trackpad width required to switch. Settings › Shortcuts › Switch & move offers `Short` (`6%`),
   `Normal` (`15%`), and `Long` (`25%`), showing custom TOML values until a preset is picked.
 - `settings.trackpad_swipe_suppress_scroll` (default `true`): drops app `ScrollWheel` and post-swipe
   momentum events during recognized workspace swipes while tiling; two-finger scrolling, mouse
@@ -287,7 +287,7 @@ glyph and label; the menu still lists every display), or `"off"` (no menu-bar it
 `[labs]` gates experimental features, all `false` by default. With all switches off, no extra
 shortcuts register and behavior is unchanged. Unknown keys are config errors, though retired Lab
 booleans from earlier releases remain accepted on read so upgrades never break existing files.
-Settings › Labs groups the six switches under `Windows`, `Workspaces`, and `Settings`, and
+Settings › Labs groups the eight switches under `Focus`, `Window tools`, `Switching`, and `Diagnostics`, and
 `spaceman config set|get|reset labs.<key>` edits them from Terminal:
 
 ```toml
@@ -298,6 +298,8 @@ focus_follows_mouse = false # focus the tile the pointer comes to rest on
 window_overlay = false      # hold modifier+Shift for an action card on the pointed window
 command_tab = false         # cross-workspace ⌘Tab Desk Switcher with crash watchdog
 swipe_scrub = false         # finger-tracked Workspace HUD swipe picker
+focus_border = false        # highlight ring around the focused window
+dim_inactive_displays = false # subtle dark wash over inactive displays
 ```
 
 - `scratchpad`: enables `Option+\` / `Option+Shift+\` and `spaceman ctl scratchpad` live (see
@@ -318,6 +320,8 @@ swipe_scrub = false         # finger-tracked Workspace HUD swipe picker
 - `command_tab`: hands `⌘Tab` and `⌘⇧Tab` to Spaceman's cross-workspace Desk Switcher while tiling
   runs, guarded by a pipe-EOF watchdog and `spaceman ctl restore-command-tab` so native Dock `⌘Tab`
   returns immediately on pause, quit, or crash (see [Controls › ⌘Tab Switcher](controls.md#tab-switcher-lab)).
+- `focus_border`: draws a subtle click-through highlight ring around the focused window.
+- `dim_inactive_displays`: dims inactive displays when multiple displays are connected.
 - `swipe_scrub`: turns horizontal trackpad workspace swipes into a finger-tracked Workspace HUD
   picker that previews across workspaces and commits one switch on release (see
   [Controls](controls.md)).
@@ -352,11 +356,13 @@ have those windows cascaded back onto the display first so recall and tiling can
 
 By default, workspaces `1`–`5` use `main` and `6`–`10` use `secondary`. Setting
 `settings.per_display_workspaces = true` (Settings › Workspaces › `Separate workspaces per display`)
-gives each connected display its own independent workspaces `1`–`10`: shortcuts and `route` rules
-target `1`–`10` on the focused display (ignoring any `[[workspaces]] monitor` setting on `1`–`10`,
-while named workspaces `A`–`Z` keep their `monitor` assignments), `Option+Shift+Tab` moves a
-workspace's windows to the matching number on the next display, and unplugging an external display
-rehomes its windows onto the main display's `1`–`10`.
+gives each connected display its own independent workspaces `1`–`10`: shortcuts, `route` rules, and
+`ctl switch`/`switch-target` target `1`–`10` on the focused display (ignoring any
+`[[workspaces]] monitor` setting on `1`–`10`, while named workspaces `A`–`Z` keep their `monitor`
+assignments), `Option+Shift+Tab` moves a workspace's windows to the matching number on the next
+display, and unplugging an external display rehomes its windows onto the main display's `1`–`10`.
+`ctl switch-target N --window ID` (or `--slot ID`) shows workspace `N` of whichever display holds
+that window.
 
 When `per_display_workspaces = false` (and for named workspaces `A`–`Z`), `[[workspaces]] monitor`
 accepts `"main"`, `"secondary"` (first non-main display), or an exact display UUID or name from

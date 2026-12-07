@@ -31,6 +31,7 @@ fn workspace(number: u8, apps: &[&str]) -> UiHudWorkspace {
     UiHudWorkspace {
         workspace: ws(number),
         fullscreen: false,
+        front_tile: None,
         tiles: apps
             .iter()
             .zip(0..)

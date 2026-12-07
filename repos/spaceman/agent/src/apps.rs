@@ -2,7 +2,10 @@
 
 #![allow(unsafe_code)]
 
-use std::collections::HashMap;
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex},
+};
 
 use rune::Pixels;
 
@@ -16,18 +19,45 @@ pub struct App {
     pub icon: Option<Pixels>,
 }
 
+/// Process-wide cache of looked-up app names and rasterized icons shared across
+/// Settings, HUD, Window Overlay, and Desk Switcher so each bundle ID is only
+/// queried and rasterized once on the main thread.
+#[derive(Clone, Default)]
+pub struct SharedCatalog(Arc<Mutex<HashMap<String, App>>>);
+
 #[derive(Default)]
 pub struct Catalog {
     apps: HashMap<String, App>,
+    shared: SharedCatalog,
 }
 
 impl Catalog {
-    /// The app with `bundle_id`, looked up once.
+    #[must_use]
+    pub fn with_shared(shared: SharedCatalog) -> Self {
+        Self {
+            apps: HashMap::new(),
+            shared,
+        }
+    }
+
+    /// The app with `bundle_id`, looked up once across all surfaces sharing this catalog.
     pub fn get(&mut self, bundle_id: &str) -> App {
-        self.apps
-            .entry(bundle_id.to_owned())
-            .or_insert_with(|| lookup(bundle_id))
-            .clone()
+        if let Some(app) = self.apps.get(bundle_id) {
+            return app.clone();
+        }
+        if let Ok(guard) = self.shared.0.lock()
+            && let Some(app) = guard.get(bundle_id)
+        {
+            let app = app.clone();
+            self.apps.insert(bundle_id.to_owned(), app.clone());
+            return app;
+        }
+        let app = lookup(bundle_id);
+        if let Ok(mut guard) = self.shared.0.lock() {
+            guard.insert(bundle_id.to_owned(), app.clone());
+        }
+        self.apps.insert(bundle_id.to_owned(), app.clone());
+        app
     }
 
     /// Already looked up, for the view (which can't look anything up).
@@ -56,6 +86,9 @@ impl Catalog {
     }
 
     pub fn insert(&mut self, bundle_id: &str, app: App) {
+        if let Ok(mut guard) = self.shared.0.lock() {
+            guard.insert(bundle_id.to_owned(), app.clone());
+        }
         self.apps.insert(bundle_id.to_owned(), app);
     }
 }

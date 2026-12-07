@@ -276,6 +276,8 @@ impl Key {
             Self::Lab(LabFeature::WindowOverlay) => "labs.window_overlay",
             Self::Lab(LabFeature::CommandTab) => "labs.command_tab",
             Self::Lab(LabFeature::SwipeScrub) => "labs.swipe_scrub",
+            Self::Lab(LabFeature::FocusBorder) => "labs.focus_border",
+            Self::Lab(LabFeature::DimInactiveDisplays) => "labs.dim_inactive_displays",
         }
     }
 

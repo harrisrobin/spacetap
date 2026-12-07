@@ -357,15 +357,6 @@ fn a_pinned_float_straddling_two_displays_gets_one_card_where_its_center_sits() 
     assert_eq!(cards, vec!["secondary-id"]);
 }
 
-fn rect(x: i32, y: i32, width: i32, height: i32) -> crate::Rect {
-    crate::Rect {
-        x,
-        y,
-        width,
-        height,
-    }
-}
-
 /// The main display's cards, back to front, by window ID.
 fn stacked(overlay: &UiWindowOverlay) -> Vec<u32> {
     overlay.displays[0]

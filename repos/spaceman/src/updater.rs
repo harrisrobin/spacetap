@@ -301,7 +301,7 @@ impl Updater {
     /// Swaps in the staged update and schedules its launch for when this
     /// process exits. Call only once every parked window has been restored.
     pub(crate) fn install(&self) -> Result<String, String> {
-        self.apply_for(Some(channel()), updates_dir(), |staged| {
+        self.apply_for(configured_channel(), updates_dir(), |staged| {
             bundle::install(staged, true)
         })
     }
@@ -310,14 +310,14 @@ impl Updater {
     /// Install & restart does but without relaunching. Call only once every
     /// parked window has been restored. `None` when no update was ready.
     pub(crate) fn install_on_quit(&self) -> Option<Result<String, String>> {
-        self.install_on_quit_for(channel(), updates_dir(), |staged| {
+        self.install_on_quit_for(configured_channel(), updates_dir(), |staged| {
             bundle::install(staged, false)
         })
     }
 
     fn install_on_quit_for(
         &self,
-        selected: UpdateChannel,
+        selected: Option<UpdateChannel>,
         updates: Result<PathBuf, String>,
         install: impl FnOnce(&bundle::Staged) -> Result<(), String>,
     ) -> Option<Result<String, String>> {
@@ -328,7 +328,9 @@ impl Updater {
             }
             match core.staged.as_ref() {
                 None => return None,
-                Some(update) if update.channel != selected => core.staged.take(),
+                Some(update) if selected.is_some_and(|channel| update.channel != channel) => {
+                    core.staged.take()
+                }
                 Some(_) => None,
             }
         };
@@ -337,7 +339,7 @@ impl Updater {
             self.shared.changed();
             return None;
         }
-        Some(self.apply_for(Some(selected), updates, install))
+        Some(self.apply_for(selected, updates, install))
     }
 
     fn apply_for(
@@ -425,8 +427,8 @@ fn wait(shared: &Shared, delay: Duration) -> bool {
     core.stop
 }
 
-fn channel() -> UpdateChannel {
-    Config::load().map_or(UpdateChannel::Stable, |config| config.update_channel())
+fn configured_channel() -> Option<UpdateChannel> {
+    Config::load().ok().map(|config| config.update_channel())
 }
 
 fn run(shared: &Shared, installed: &Path, method: Method) {
@@ -439,9 +441,18 @@ fn run(shared: &Shared, installed: &Path, method: Method) {
     }
     let mut cache = transport::ManifestCache::default();
     let mut failures = 0;
+    let mut last_channel = if stamp::running(None).channel.as_deref() == Some("dev") {
+        UpdateChannel::Dev
+    } else {
+        UpdateChannel::Stable
+    };
     loop {
-        let channel = channel();
-        prepare_check(shared, channel);
+        let configured = configured_channel();
+        prepare_check(shared, configured);
+        let channel = configured
+            .or_else(|| shared.lock().staged.as_ref().map(|staged| staged.channel))
+            .unwrap_or(last_channel);
+        last_channel = channel;
         let interval = match channel {
             UpdateChannel::Stable => CHECK_INTERVAL,
             UpdateChannel::Dev => DEV_CHECK_INTERVAL,
@@ -531,25 +542,29 @@ fn discard_staged(shared: &Shared) {
 /// Drops any staged update or pending switch confirmation from another channel
 /// before fetching the selected channel's manifest, so an offline check failure
 /// cannot leave an abandoned channel switch ready to install on quit.
-fn prepare_check(shared: &Shared, selected: UpdateChannel) {
+fn prepare_check(shared: &Shared, selected: Option<UpdateChannel>) {
     let discarded = {
         let mut core = shared.lock();
         if !core.live() {
             return;
         }
-        if core
-            .confirmed_switch
-            .as_ref()
-            .is_some_and(|(channel, _)| *channel != selected)
-        {
-            core.confirmed_switch = None;
-        }
-        if core
-            .staged
-            .as_ref()
-            .is_some_and(|staged| staged.channel != selected)
-        {
-            core.staged.take()
+        if let Some(selected) = selected {
+            if core
+                .confirmed_switch
+                .as_ref()
+                .is_some_and(|(channel, _)| *channel != selected)
+            {
+                core.confirmed_switch = None;
+            }
+            if core
+                .staged
+                .as_ref()
+                .is_some_and(|staged| staged.channel != selected)
+            {
+                core.staged.take()
+            } else {
+                None
+            }
         } else {
             None
         }
@@ -630,7 +645,7 @@ fn check(
             transport::prune(&updates, None);
             let executable = transport::sha256_hex(&staged.update.join(bundle::EXECUTABLE))
                 .map_err(|error| error.to_string())?;
-            if self::channel() != channel {
+            if self::configured_channel().is_some_and(|selected| selected != channel) {
                 bundle::discard(&staged);
                 return Ok(Phase::Idle);
             }

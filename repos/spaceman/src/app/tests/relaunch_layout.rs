@@ -22,15 +22,6 @@ fn app_window(pid: i32, launched_at: u64, window_id: u32) -> crate::PhysicalWind
     }
 }
 
-fn rect(x: i32, y: i32, width: i32, height: i32) -> crate::Rect {
-    crate::Rect {
-        x,
-        y,
-        width,
-        height,
-    }
-}
-
 fn ultrawide_outputs() -> macos::DisplayOutputs {
     macos::DisplayOutputs::new(vec![macos::DisplayOutput {
         id: "ultrawide-id".into(),

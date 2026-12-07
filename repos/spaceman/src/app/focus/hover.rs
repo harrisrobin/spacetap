@@ -17,7 +17,7 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
         window_id: u32,
         point: (i32, i32),
         outputs: macos::DisplayOutputs,
-    ) -> Result<CycleStatus, String> {
+    ) -> Result<CycleStatus, WorkerError> {
         if !self.config.labs().focus_follows_mouse {
             return Ok(self.status(0, &outputs));
         }

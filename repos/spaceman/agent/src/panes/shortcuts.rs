@@ -87,11 +87,11 @@ pub fn pane(ui: &Ui, p: Paint) -> El {
             "sections",
             vec![
                 modifier_section,
-                controls::section(p, "workspaces", "Workspaces", workspace_rows),
+                controls::section(p, "workspaces", "Switch & move", workspace_rows),
                 controls::section(
                     p,
                     "windows-layout",
-                    "Windows & layout",
+                    "Tiling & windows",
                     action_rows(ui, p, &shortcuts, &named, catalog::LAYOUT_ACTIONS),
                 ),
             ],

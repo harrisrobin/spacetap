@@ -119,17 +119,13 @@ fn with_unvisited(mut snapshot: UiSwitcherSnapshot) -> UiSwitcherSnapshot {
         .iter()
         .flat_map(|display| &display.workspaces)
     {
-        let tiles = ws
-            .tiles
-            .iter()
-            .filter(|tile| tile.rank.is_none())
-            .map(|tile| {
-                (
-                    SwitchWindowTarget::Slot(SlotId(tile.tile.key)),
-                    tile.window.unwrap_or_default(),
-                    tile.tile.bundle.clone(),
-                )
-            });
+        let tiles = ws.unvisited_tiles().map(|tile| {
+            (
+                SwitchWindowTarget::Slot(SlotId(tile.tile.key)),
+                tile.window.unwrap_or_default(),
+                tile.tile.bundle.clone(),
+            )
+        });
         let floats = ws
             .floating
             .iter()
@@ -266,9 +262,13 @@ fn workspace(
         .chain(floating.iter().map(|float| float.rank))
         .flatten()
         .min();
+    let front_tile = fullscreen
+        .then(|| tiles.first().map(|tile| tile.tile.key))
+        .flatten();
     UiSwitcherWorkspace {
         workspace: number,
         fullscreen,
+        front_tile,
         tiles,
         floating,
         rank,

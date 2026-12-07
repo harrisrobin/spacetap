@@ -30,6 +30,8 @@ fn checked(path: &str) -> bool {
         || path.starts_with("src/hud")
         || path.starts_with("src/window_overlay")
         || path.starts_with("src/drag_overlay")
+        || path.starts_with("src/focus_overlay")
+        || path == "src/overlay.rs"
         || path.starts_with("src/switcher")
         || path == "src/panes/layout/preview.rs"
         || path == "src/playground.rs";
@@ -75,10 +77,8 @@ fn ident(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || byte == b'_'
 }
 
-/// `4.0)` → 4.0; anything but a lone number before the closing parenthesis → None.
-fn lone_number(after_paren: &str) -> Option<f64> {
-    let end = after_paren.find(')')?;
-    let arg = after_paren[..end].trim();
+fn parse_number(arg: &str) -> Option<f64> {
+    let arg = arg.trim();
     if arg.is_empty()
         || !arg
             .bytes()
@@ -87,6 +87,19 @@ fn lone_number(after_paren: &str) -> Option<f64> {
         return None;
     }
     arg.replace('_', "").parse().ok()
+}
+
+/// `4.0)` → 4.0; anything but a lone number before the closing parenthesis → None.
+fn lone_number(after_paren: &str) -> Option<f64> {
+    let end = after_paren.find(')')?;
+    parse_number(&after_paren[..end])
+}
+
+/// `22.0, 22.0)` → Some((22.0, 22.0)); two plain numeric literals before `)`.
+fn number_pair(after_paren: &str) -> Option<(f64, f64)> {
+    let end = after_paren.find(')')?;
+    let (a, b) = after_paren[..end].split_once(',')?;
+    Some((parse_number(a)?, parse_number(b)?))
 }
 
 fn whole_word(code: &str, word: &str) -> usize {
@@ -144,6 +157,15 @@ fn violations(path: &str, text: &str) -> usize {
                 + usize::from(round)
                 + usize::from(row_height)
                 + usize::from(row_padding);
+        }
+        if !tokens {
+            for (pos, _) in code.match_indices(".size(") {
+                if let Some((w, h)) = number_pair(&code[pos + 6..])
+                    && (w > 0.0 || h > 0.0)
+                {
+                    count += 1;
+                }
+            }
         }
     }
     count
@@ -276,15 +298,16 @@ fn view(p: Paint) -> El {
         .px(METRICS.gutter) // a token
         .py(8.0)
         .min_h(44.0)
+        .size(22.0, 22.0)
         .radius(6.0)
         .text_style(p.k.ty.ui)
         .child(Dialog::new())
         .child(text(\"x\").style(TextStyle::new(12.0, 400.0)))
 }
 ";
-    // gap, radius, min_h, .k.ty., Dialog and TextStyle::new anywhere; py only in a file of rows.
-    assert_eq!(violations("src/view.rs", sample), 6);
-    assert_eq!(violations("src/panes/general.rs", sample), 7);
+    // gap, radius, min_h, size, .k.ty., Dialog and TextStyle::new anywhere; py only in a file of rows.
+    assert_eq!(violations("src/view.rs", sample), 7);
+    assert_eq!(violations("src/panes/general.rs", sample), 8);
     // The token files may name the ramp and set row heights; a one-off is still a one-off.
     assert_eq!(violations("src/controls.rs", sample), 2);
     assert_eq!(violations("src/controls/keycaps.rs", sample), 2);

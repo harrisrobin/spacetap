@@ -18,7 +18,7 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
         direction: Direction,
         outputs: macos::DisplayOutputs,
         cancelled: &AtomicBool,
-    ) -> Result<CycleStatus, String> {
+    ) -> Result<CycleStatus, WorkerError> {
         // While an empty workspace chosen on another display stands for focus,
         // origin is None but Accessibility keeps reporting the window that kept
         // focus; the request must treat that lagging report as stale too.
@@ -270,7 +270,7 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
         left: Option<crate::PhysicalWindowId>,
         resolved: &ResolvedWorkspace,
         outputs: &macos::DisplayOutputs,
-    ) -> Result<CycleStatus, String> {
+    ) -> Result<CycleStatus, WorkerError> {
         let workspace = resolved.workspace;
         let in_flight = self.focus.in_flight_stale();
         self.remember_departing_visible_focus(

@@ -17,6 +17,14 @@ impl Workspaces {
     }
 
     pub(crate) fn set_per_display(&mut self, enabled: bool) {
+        self.set_per_display_with(enabled, Self::default_assignment);
+    }
+
+    pub(crate) fn set_per_display_with(
+        &mut self,
+        enabled: bool,
+        target_for: impl Fn(WorkspaceId) -> DisplaySelector,
+    ) {
         if self.per_display == enabled {
             return;
         }
@@ -34,13 +42,22 @@ impl Workspaces {
                 self.displays
                     .set_lane(DisplaySelector::Main, WorkspaceId::ONE);
             }
-            if self
+            let stale_non_main: Vec<DisplaySelector> = self
                 .displays
-                .lane(&DisplaySelector::Secondary)
-                .is_some_and(|ws| ws.pool() == Some(0))
-            {
-                self.displays.remove_lane(&DisplaySelector::Secondary);
-                self.displays.remove_previous(&DisplaySelector::Secondary);
+                .lanes()
+                .filter(|(lane, ws)| {
+                    **lane != DisplaySelector::Main
+                        && (ws.pool() == Some(0)
+                            || (ws.letter().is_some()
+                                && !self
+                                    .displays
+                                    .fronts()
+                                    .any(|(_, front_lane, _)| front_lane == *lane)))
+                })
+                .map(|(lane, _)| lane.clone())
+                .collect();
+            for lane in stale_non_main {
+                self.displays.remove_lane(&lane);
             }
             self.bind_pool_selector(1, DisplaySelector::Secondary);
         } else {
@@ -49,16 +66,42 @@ impl Workspaces {
                 self.disable_pool(pool);
             }
             for workspace in WorkspaceId::numbered() {
-                let default = Self::default_assignment(workspace);
-                self.assignments[workspace.index()] = default;
+                self.assignments[workspace.index()] = target_for(workspace);
             }
-            if self.displays.lane(&DisplaySelector::Main).is_none() {
-                self.displays
-                    .set_lane(DisplaySelector::Main, WorkspaceId::ONE);
+            if self.displays.lane(&DisplaySelector::Main).is_none_or(|ws| {
+                !self.is_enabled(ws) || self.assignment(ws) != &DisplaySelector::Main
+            }) {
+                if let Some(first_main) = WorkspaceId::all().find(|&ws| {
+                    self.is_enabled(ws) && self.assignment(ws) == &DisplaySelector::Main
+                }) {
+                    self.displays.set_lane(DisplaySelector::Main, first_main);
+                } else {
+                    self.displays.remove_lane(&DisplaySelector::Main);
+                }
             }
-            if self.displays.lane(&DisplaySelector::Secondary).is_none() {
-                self.displays
-                    .set_lane(DisplaySelector::Secondary, WorkspaceId::SIX);
+            let stale_non_main: Vec<DisplaySelector> = self
+                .displays
+                .lanes()
+                .filter(|(selector, ws)| {
+                    **selector != DisplaySelector::Main
+                        && (!self.is_enabled(*ws)
+                            || self.assignment(*ws) != *selector
+                            || (ws.letter().is_some()
+                                && !self.displays.fronts().any(|(_, lane, _)| lane == *selector)))
+                })
+                .map(|(selector, _)| selector.clone())
+                .collect();
+            for selector in stale_non_main {
+                self.displays.remove_lane(&selector);
+            }
+            for workspace in WorkspaceId::all() {
+                if !self.is_enabled(workspace) {
+                    continue;
+                }
+                let selector = self.assignment(workspace).clone();
+                if self.displays.lane(&selector).is_none() {
+                    self.displays.set_lane(selector, workspace);
+                }
             }
         }
     }
@@ -80,10 +123,16 @@ impl Workspaces {
                 self.assignments[ws.index()] = selector.clone();
             }
         }
-        if self
+        let preserve_named = self
             .displays
             .lane(&selector)
-            .is_none_or(|ws| ws.pool() != Some(pool))
+            .is_some_and(|ws| ws.letter().is_some())
+            && self.displays.fronts().any(|(_, lane, _)| lane == &selector);
+        if !preserve_named
+            && self
+                .displays
+                .lane(&selector)
+                .is_none_or(|ws| ws.pool() != Some(pool))
             && let Some(first) = WorkspaceId::for_pool(pool, 1)
         {
             self.displays.set_lane(selector, first);
@@ -104,25 +153,34 @@ impl Workspaces {
                 self.assignments[ws.index()] = to.clone();
             }
         }
+        let moved_prev = self
+            .displays
+            .previous(from)
+            .filter(|ws| ws.pool() == Some(pool));
+        if moved_prev.is_some() {
+            self.displays.remove_previous(from);
+        }
+        let preserve_named = self
+            .displays
+            .lane(&to)
+            .is_some_and(|ws| ws.letter().is_some())
+            && self.displays.fronts().any(|(_, lane, _)| lane == &to);
         if let Some(active) = self
             .displays
             .lane(from)
             .filter(|ws| ws.pool() == Some(pool))
         {
+            self.displays.rename_front_lanes(from, &to);
             self.displays.remove_lane(from);
-            self.displays.set_lane(to.clone(), active);
-        } else if let Some(first) = WorkspaceId::for_pool(pool, 1) {
+            if !preserve_named {
+                self.displays.set_lane(to.clone(), active);
+            }
+        } else if !preserve_named && let Some(first) = WorkspaceId::for_pool(pool, 1) {
             self.displays.set_lane(to.clone(), first);
         }
-        if let Some(prev) = self
-            .displays
-            .previous(from)
-            .filter(|ws| ws.pool() == Some(pool))
-        {
-            self.displays.remove_previous(from);
+        if let Some(prev) = moved_prev {
             self.displays.set_previous(to.clone(), prev);
         }
-        self.displays.rename_front_lanes(from, &to);
     }
 
     pub(crate) fn claim_free_pool(&mut self, selector: DisplaySelector) -> Option<usize> {
@@ -135,10 +193,40 @@ impl Workspaces {
         Some(free)
     }
 
+    pub(crate) fn prune_unfronted_per_display_named_lanes(&mut self) {
+        if !self.per_display || self.displays.fronts().next().is_none() {
+            return;
+        }
+        let abandoned: Vec<DisplaySelector> = self
+            .displays
+            .lanes()
+            .filter(|(selector, ws)| {
+                **selector != DisplaySelector::Main
+                    && ws.letter().is_some()
+                    && !self
+                        .displays
+                        .fronts()
+                        .any(|(_, front_lane, _)| front_lane == *selector)
+            })
+            .map(|(selector, _)| selector.clone())
+            .collect();
+        for selector in abandoned {
+            if let Some(ws) = self.displays.lane(&selector) {
+                match self.fallback_lane_replacement(&selector, ws) {
+                    Some(replacement) => {
+                        self.displays.set_lane(selector, replacement);
+                    }
+                    None => self.displays.remove_lane(&selector),
+                }
+            }
+        }
+    }
+
     pub(crate) fn disable_pool(&mut self, pool: usize) {
         if pool == 0 || pool > WorkspaceId::EXTRA_DISPLAY_POOLS {
             return;
         }
+        self.prune_unfronted_per_display_named_lanes();
         let selector = WorkspaceId::for_pool(pool, 1).map(|ws| self.assignment(ws).clone());
         for number in 1..=WorkspaceId::NUMBERED_COUNT as u8 {
             if let Some(ws) = WorkspaceId::for_pool(pool, number) {
@@ -147,24 +235,21 @@ impl Workspaces {
                 self.last_focused[ws.index()] = None;
                 self.last_focused_float[ws.index()] = None;
                 self.decks[ws.index()] = DeckMode::Split;
+                if self.engines[ws.index()].model().workspace.slots.is_empty() {
+                    self.engines[ws.index()].restore_layout(LayoutTree::default());
+                }
             }
         }
-        if let Some(selector) = selector {
-            if self
+        if let Some(selector) = selector
+            && self
                 .displays
                 .lane(&selector)
                 .is_some_and(|ws| ws.pool() == Some(pool))
-            {
-                self.displays.remove_lane(&selector);
-            }
-            if self
-                .displays
-                .previous(&selector)
-                .is_some_and(|ws| ws.pool() == Some(pool))
-            {
-                self.displays.remove_previous(&selector);
-            }
+        {
+            self.displays.remove_lane(&selector);
         }
+        self.displays
+            .retain_previous(|_, ws| ws.pool() != Some(pool));
     }
 
     /// Moves every slot and float from `pool`'s `1..=10` into Main's `1..=10`, returning every
@@ -241,7 +326,10 @@ impl Workspaces {
             let previous = self
                 .displays
                 .previous(&selector)
-                .filter(|ws| ws.pool() == Some(pool) && ws.canonical() != active_ws)
+                .filter(|ws| {
+                    ws.pool() == Some(pool)
+                        && active.is_none_or(|active_pool_ws| *ws != active_pool_ws)
+                })
                 .map(WorkspaceId::canonical);
             let layouts = workspaces
                 .iter()
@@ -297,7 +385,11 @@ impl Workspaces {
         pools
     }
 
-    pub(super) fn restore_display_pools(&mut self, pools: Vec<SavedDisplayPool>) {
+    pub(super) fn restore_display_pools(
+        &mut self,
+        pools: Vec<SavedDisplayPool>,
+        restored_named_lanes: &std::collections::HashSet<DisplaySelector>,
+    ) {
         if pools.is_empty() {
             return;
         }
@@ -338,7 +430,15 @@ impl Workspaces {
         {
             let pool = offset + 1;
             let selector = saved_pool.selector;
+            let saved_named = restored_named_lanes
+                .contains(&selector)
+                .then(|| self.displays.lane(&selector))
+                .flatten()
+                .filter(|ws| ws.letter().is_some());
             self.bind_pool_selector(pool, selector.clone());
+            if let Some(named) = saved_named {
+                self.displays.set_lane(selector.clone(), named);
+            }
             for (index, saved) in saved_pool
                 .slots
                 .into_iter()
@@ -363,7 +463,8 @@ impl Workspaces {
                 });
                 self.engine_mut(workspace).restore_layout(layout);
             }
-            if let Some(number) = saved_pool.active.number()
+            if saved_named.is_none()
+                && let Some(number) = saved_pool.active.number()
                 && let Some(active) = WorkspaceId::for_pool(pool, number)
             {
                 self.displays.set_lane(selector.clone(), active);

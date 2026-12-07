@@ -3,15 +3,6 @@ use super::*;
 use crate::app::commands::{DISPLAY_EDGE_DROP_BAND, display_row_bands};
 use crate::app::input::PointerBounds;
 
-fn rect(x: i32, y: i32, width: i32, height: i32) -> crate::Rect {
-    crate::Rect {
-        x,
-        y,
-        width,
-        height,
-    }
-}
-
 // A portrait main display with a 25-point menu bar, and a landscape display above it.
 fn displays() -> macos::DisplayOutputs {
     displays_with_main(rect(0, 25, 1440, 2535))

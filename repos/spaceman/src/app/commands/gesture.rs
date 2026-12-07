@@ -259,8 +259,10 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
         workspace: WorkspaceId,
         window: &crate::PhysicalWindowId,
     ) {
-        self.constrained[workspace.index()].remove(window);
-        self.applied[workspace.index()].remove(window);
+        self.frame_state[workspace.index()]
+            .constrained
+            .remove(window);
+        self.frame_state[workspace.index()].applied.remove(window);
     }
 
     /// Write `placements` to every tile but the one under the pointer, without
@@ -289,7 +291,7 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
         preview: bool,
         outputs: macos::DisplayOutputs,
         cancelled: &AtomicBool,
-    ) -> Result<CycleStatus, String> {
+    ) -> Result<CycleStatus, WorkerError> {
         let Some(workspace) = self.workspaces.workspace_of(&window) else {
             let _ = self.take_and_restore_superseded_gesture(None, preview, &outputs, cancelled);
             return self.cycle(outputs, cancelled);
