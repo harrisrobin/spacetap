@@ -11,6 +11,7 @@ mod added_window;
 mod departing_split;
 mod first_visit;
 mod keyboard_pre_report;
+mod moved_out;
 mod slow_observation;
 
 const BUILTIN: crate::Rect = crate::Rect {

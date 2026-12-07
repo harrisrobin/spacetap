@@ -116,6 +116,7 @@ impl HudView<'_> {
                     UiHudWorkspace {
                         workspace,
                         fullscreen: false,
+                        front_tile: None,
                         tiles: Vec::new(),
                         floating: Vec::new(),
                     },

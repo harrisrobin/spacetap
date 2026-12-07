@@ -161,7 +161,7 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
         command: WindowOverlayCommand,
         outputs: macos::DisplayOutputs,
         cancelled: &AtomicBool,
-    ) -> Result<CycleStatus, String> {
+    ) -> Result<CycleStatus, WorkerError> {
         let mut status = match command {
             WindowOverlayCommand::Snapshot => Ok(self.status(0, &outputs)),
             WindowOverlayCommand::MoveTo { window, workspace } => {

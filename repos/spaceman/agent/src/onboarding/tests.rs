@@ -100,7 +100,8 @@ fn fresh_untrusted_launch_opens_welcome_and_blocks_continue_until_granted() {
     assert_eq!(
         flow.on(Input::Continue),
         Effect::Finish {
-            apply_launch_at_login: None
+            apply_launch_at_login: None,
+            start_tiling: false,
         }
     );
     drop(std::fs::remove_dir_all(dir));
@@ -163,7 +164,8 @@ fn first_run_tour_can_be_dismissed_and_only_a_manual_one_is_complete() {
     assert_eq!(
         first_run.on(Input::Dismiss),
         Effect::Finish {
-            apply_launch_at_login: None
+            apply_launch_at_login: None,
+            start_tiling: false,
         }
     );
 
@@ -189,7 +191,8 @@ fn manual_tour_walks_all_steps_and_allows_dismiss() {
     assert_eq!(
         flow.on(Input::Dismiss),
         Effect::Finish {
-            apply_launch_at_login: None
+            apply_launch_at_login: None,
+            start_tiling: false,
         }
     );
 }
@@ -287,12 +290,26 @@ fn try_it_never_advances_by_itself() {
 
 #[test]
 fn skip_leaves_the_windows_alone_and_undo_goes_back_to_the_plan() {
-    // Before tiling has started, Skip ends the tour: nothing moved, nothing to try.
+    // Before tiling has started on first run, Skip ends the tour and starts tiling in place (#898).
     let mut first_run = flow_at(Step::Arrange);
     assert_eq!(
         first_run.on(Input::Skip),
         Effect::Finish {
-            apply_launch_at_login: Some(true)
+            apply_launch_at_login: Some(true),
+            start_tiling: true,
+        }
+    );
+    // If Accessibility was lost while on Arrange, Skip steps back to Setup like Continue.
+    let mut revoked = Flow::new(Step::Arrange, state(false, false), false);
+    assert_eq!(revoked.on(Input::Skip), Effect::None);
+    assert_eq!(revoked.step(), Step::Setup);
+    // Re-run from Settings while manually paused leaves tiling paused.
+    let mut manual_paused = Flow::new(Step::Arrange, state(true, false), true);
+    assert_eq!(
+        manual_paused.on(Input::Skip),
+        Effect::Finish {
+            apply_launch_at_login: Some(false),
+            start_tiling: false,
         }
     );
     // Re-run from Settings with tiling on, there are still shortcuts to try.
@@ -562,11 +579,15 @@ fn arrange_and_start_saves_no_rules_for_utilities_that_float_by_default() {
     super::input(&mut ui, Input::Continue);
     assert_eq!(ui.doc.rules().len(), rules);
 
-    // Undo once more, then Skip: the tour ends with the windows where they were.
+    // Undo once more, then Skip: the tour ends and starts tiling with windows left where they were (#898).
     super::input(&mut ui, Input::Undo);
+    assert!(!ui.agent.as_ref().unwrap().automatic, "paused after undo");
     super::input(&mut ui, Input::Skip);
     assert!(ui.tour.is_none());
-    assert!(!ui.agent.as_ref().unwrap().automatic);
+    assert!(
+        ui.agent.as_ref().unwrap().automatic,
+        "Skip starts tiling in place without rearranging"
+    );
 }
 
 #[test]
@@ -791,18 +812,32 @@ fn undo_partial_restore_notice_surfaces_on_arrange_and_clears_on_rearrange() {
 }
 
 #[test]
-fn skip_and_early_dismiss_persist_paused_after_skip_until_resumed_arrange_starts() {
+fn skip_starts_tiling_in_place_while_early_dismiss_and_undo_persist_pause() {
     use spaceman::config::paused_after_skip_at;
 
-    // Clicking Skip on Arrange records completion AND `paused-after-skip`, so subsequent
-    // launches neither re-open Welcome nor start automatic tiling by surprise.
+    // Clicking Skip on first-run Arrange records completion, clears `paused-after-skip`, and
+    // starts automatic tiling right where the user's windows already are (#898).
+    let skip_dir = temp_dir("skip-starts-tiling");
+    let mut skip_ui = crate::playground::blank_fixture();
+    super::tour_scene(&mut skip_ui, Step::Arrange, true, false);
+    skip_ui.tour.as_mut().unwrap().state_dir = Some(skip_dir.clone());
+    super::input(&mut skip_ui, Input::Skip);
+    assert!(completion_recorded_at(&skip_dir));
+    assert!(!paused_after_skip_at(&skip_dir));
+    assert!(skip_ui.agent.as_ref().unwrap().automatic);
+    assert_eq!(launch_step_at(&skip_dir, true), None);
+    drop(std::fs::remove_dir_all(skip_dir));
+
+    // Closing the tour window on Arrange (Dismiss) records completion AND `paused-after-skip`,
+    // so subsequent launches neither re-open Welcome nor start automatic tiling by surprise.
     let dir = temp_dir("paused-after-skip-flow");
     let mut ui = crate::playground::blank_fixture();
     super::tour_scene(&mut ui, Step::Arrange, true, false);
     ui.tour.as_mut().unwrap().state_dir = Some(dir.clone());
-    super::input(&mut ui, Input::Skip);
+    super::dismiss(&mut ui);
     assert!(completion_recorded_at(&dir));
     assert!(paused_after_skip_at(&dir));
+    assert!(!ui.agent.as_ref().unwrap().automatic);
     assert_eq!(launch_step_at(&dir, true), None);
 
     // Resuming from UI/menu bar opens Arrange directly with no Back button to Welcome/Setup,
@@ -823,12 +858,23 @@ fn skip_and_early_dismiss_persist_paused_after_skip_until_resumed_arrange_starts
         edited_ws1
     );
 
-    // Skipping again from the resumed preview keeps `paused-after-skip` intact.
-    super::input(&mut ui, Input::Skip);
+    // Dismissing the resumed preview keeps `paused-after-skip` intact.
+    super::dismiss(&mut ui);
     assert!(paused_after_skip_at(&dir));
+    assert!(!ui.agent.as_ref().unwrap().automatic);
+
+    // Clicking Skip from the resumed preview (e.g. legacy v0.3.9 marker or post-dismiss resume)
+    // clears `paused-after-skip` and starts tiling without forcing auto-arrange (#898).
+    ui.open_arrange_preview();
+    ui.tour.as_mut().unwrap().state_dir = Some(dir.clone());
+    super::input(&mut ui, Input::Skip);
+    assert!(!paused_after_skip_at(&dir));
+    assert!(ui.agent.as_ref().unwrap().automatic);
 
     // Confirming Arrange & start clears `paused-after-skip`; Undo & restore re-arms it so
     // quitting after Undo still stays paused on next launch; confirming again clears it.
+    ui.agent.as_mut().unwrap().automatic = false;
+    spaceman::config::record_paused_after_skip_at(&dir).unwrap();
     ui.open_arrange_preview();
     ui.tour.as_mut().unwrap().state_dir = Some(dir.clone());
     super::input(&mut ui, Input::Continue);
@@ -878,4 +924,74 @@ fn skip_and_early_dismiss_persist_paused_after_skip_until_resumed_arrange_starts
         "closing an open preview after `ctl resume` must not re-write paused-after-skip"
     );
     drop(std::fs::remove_dir_all(ctl_dir));
+}
+
+#[test]
+fn start_tour_preserves_open_first_run_tour_without_persisting_pause() {
+    use spaceman::config::paused_after_skip_at;
+
+    let dir = temp_dir("start-tour-preserves-first-run");
+    let mut ui = crate::playground::blank_fixture();
+    super::tour_scene(&mut ui, Step::Setup, false, false);
+    ui.tour.as_mut().unwrap().state_dir = Some(dir.clone());
+    // Clicking `Setup Tour…` while a first-run tour is already open must keep it non-manual
+    // and must NOT dismiss it or write `paused-after-skip`.
+    ui.start_tour();
+    assert!(!paused_after_skip_at(&dir));
+    assert!(!ui.tour.as_ref().unwrap().flow.manual());
+    assert_eq!(ui.tour.as_ref().unwrap().flow.step(), Step::Setup);
+    drop(std::fs::remove_dir_all(dir));
+}
+
+#[test]
+fn live_undo_poll_keeps_clamping_stale_true_bridge_snapshot() {
+    let dir = temp_dir("live-undo-stale-snap");
+    for do_skip in [true, false] {
+        let mut ui = crate::playground::blank_fixture();
+        super::tour_scene(&mut ui, Step::TryIt, true, false);
+        ui.fixture = false;
+        ui.tour.as_mut().unwrap().state_dir = Some(dir.clone());
+        ui.agent.as_mut().unwrap().automatic = true;
+        super::input(&mut ui, Input::Undo);
+        // Optimistic false poll before bridge news must NOT disarm snapshot clamping.
+        let optimistic = super::ui_setup_state(&ui);
+        super::input(&mut ui, Input::Status(optimistic));
+        let mut stale = ui.agent.clone().unwrap();
+        stale.automatic = true;
+        super::filter_agent_snapshot(&mut ui, &mut stale);
+        assert!(!stale.automatic);
+        ui.agent = Some(stale);
+        let after_stale = super::ui_setup_state(&ui);
+        super::input(&mut ui, Input::Status(after_stale));
+        assert!(!ui.tour.as_ref().unwrap().flow.view().tiling);
+        if do_skip {
+            super::input(&mut ui, Input::Skip);
+            assert!(ui.tour.is_none());
+            assert!(!spaceman::config::paused_after_skip_at(&dir));
+        } else {
+            super::dismiss(&mut ui);
+            assert!(spaceman::config::paused_after_skip_at(&dir));
+        }
+    }
+    // Coalesced post-Undo ack: `automatic: false` overwritten by `ctl resume` `automatic: true`
+    // at `undo_ack == 1` (or Undo while already paused) passes through unclamped and clears Flow.
+    let mut ui = crate::playground::blank_fixture();
+    super::tour_scene(&mut ui, Step::TryIt, true, false);
+    ui.fixture = false;
+    ui.tour.as_mut().unwrap().state_dir = Some(dir.clone());
+    ui.agent.as_mut().unwrap().automatic = false;
+    super::input(&mut ui, Input::Undo);
+    let mut resumed = ui.agent.clone().unwrap();
+    resumed.undo_ack = 1;
+    assert_ne!(ui.agent.as_ref(), Some(&resumed));
+    resumed.automatic = true;
+    super::filter_agent_snapshot(&mut ui, &mut resumed);
+    assert!(resumed.automatic);
+    ui.agent = Some(resumed);
+    let st = super::ui_setup_state(&ui);
+    super::input(&mut ui, Input::Status(st));
+    assert!(ui.tour.as_ref().unwrap().flow.view().tiling);
+    super::dismiss(&mut ui);
+    assert!(!spaceman::config::paused_after_skip_at(&dir));
+    drop(std::fs::remove_dir_all(dir));
 }

@@ -6,19 +6,6 @@
 use super::*;
 use crate::app::input::PointerBounds;
 
-fn rect(x: i32, y: i32, width: i32, height: i32) -> crate::Rect {
-    crate::Rect {
-        x,
-        y,
-        width,
-        height,
-    }
-}
-
-fn ws(n: u8) -> WorkspaceId {
-    WorkspaceId::new(n).unwrap()
-}
-
 /// Three displays with 30 pt menu-bar strips:
 /// - `main` (`[0, 30, 2560, 1410]`, screen `[0, 0, 2560, 1440]`)
 /// - `secondary` (`[2560, 30, 2560, 1410]`, screen `[2560, 0, 2560, 1440]`)

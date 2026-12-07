@@ -74,9 +74,11 @@ pub enum Effect {
     Undo {
         revert_launch_at_login: bool,
     },
-    /// Finish the tour (`apply_launch_at_login` is `Some` when Skip committed the Arrange choice).
+    /// Finish the tour (`apply_launch_at_login` is `Some` when Skip committed the Arrange choice;
+    /// `start_tiling` is `true` when first-run/resumed Skip starts tiling without arranging).
     Finish {
         apply_launch_at_login: Option<bool>,
+        start_tiling: bool,
     },
 }
 
@@ -108,6 +110,9 @@ pub struct Flow {
     /// Whether `Arrange & start` turned Launch at login on from `false`, so `Undo & restore`
     /// reverts it cleanly when backing out to Arrange.
     arranged_enabled_login: bool,
+    /// Suppresses stale in-flight `tiling: true` snapshots between `Undo & restore` and the
+    /// worker's pause update so an immediate `Skip` never bounces back to `Try it` paused.
+    awaiting_pause: bool,
     asked_accessibility: bool,
     advance_due: bool,
     manual: bool,
@@ -131,6 +136,7 @@ impl Flow {
             status,
             want_launch_at_login: if manual { status.launch_at_login } else { true },
             arranged_enabled_login: false,
+            awaiting_pause: false,
             asked_accessibility: false,
             advance_due: false,
             manual,
@@ -152,6 +158,7 @@ impl Flow {
             status,
             want_launch_at_login: true,
             arranged_enabled_login: false,
+            awaiting_pause: false,
             asked_accessibility: false,
             advance_due: false,
             manual: false,
@@ -164,6 +171,10 @@ impl Flow {
 
     pub fn manual(&self) -> bool {
         self.manual
+    }
+
+    pub fn clear_awaiting_pause(&mut self) {
+        self.awaiting_pause = false;
     }
 
     pub fn view(&self) -> View {
@@ -232,11 +243,13 @@ impl Flow {
                     let launch_at_login = self.want_launch_at_login;
                     self.arranged_enabled_login = !self.status.launch_at_login && launch_at_login;
                     self.status.launch_at_login = launch_at_login;
+                    self.awaiting_pause = false;
                     self.go(Step::TryIt);
                     Effect::Arrange { launch_at_login }
                 }
                 Step::TryIt => Effect::Finish {
                     apply_launch_at_login: None,
+                    start_tiling: false,
                 },
             },
             Input::Back => {
@@ -268,33 +281,51 @@ impl Flow {
             }
             Input::ToggleLaunchAtLogin => Effect::None,
             Input::Skip if self.step != Step::Arrange => Effect::None,
-            // With tiling already on there is still something to try; otherwise the windows
-            // stay where they are and the tour is over.
+            Input::Skip if !self.status.accessibility => {
+                self.step_back_to_setup();
+                Effect::None
+            }
+            // With tiling already on there is still something to try; on first-run or resumed
+            // Arrange, Skip starts tiling right where open windows already are instead of leaving
+            // shortcuts dead behind a silent pause (#898). A manual tour run while paused leaves
+            // tiling paused.
             Input::Skip if self.status.tiling => {
-                let changed = self.want_launch_at_login != self.status.launch_at_login;
-                self.status.launch_at_login = self.want_launch_at_login;
+                let launch_at_login = self.want_launch_at_login;
+                let changed = launch_at_login != self.status.launch_at_login;
+                self.arranged_enabled_login = !self.status.launch_at_login && launch_at_login;
+                self.status.launch_at_login = launch_at_login;
                 self.go(Step::TryIt);
                 if changed {
-                    Effect::SetLaunchAtLogin(self.want_launch_at_login)
+                    Effect::SetLaunchAtLogin(launch_at_login)
                 } else {
                     Effect::None
                 }
             }
             Input::Skip => Effect::Finish {
                 apply_launch_at_login: Some(self.want_launch_at_login),
+                start_tiling: !self.manual,
             },
             Input::Undo if self.step == Step::TryIt => {
                 let revert_launch_at_login = std::mem::take(&mut self.arranged_enabled_login);
                 if revert_launch_at_login {
                     self.status.launch_at_login = false;
                 }
+                self.status.tiling = false;
+                self.awaiting_pause = true;
                 self.go(Step::Arrange);
                 Effect::Undo {
                     revert_launch_at_login,
                 }
             }
             Input::Undo => Effect::None,
-            Input::Status(next) => {
+            Input::Status(mut next) => {
+                if self.awaiting_pause {
+                    if next.tiling {
+                        next.tiling = false;
+                    } else {
+                        self.awaiting_pause = false;
+                    }
+                }
                 let was_ready = self.status.accessibility;
                 self.status = next;
                 if self.step == Step::TryIt || (self.manual && self.step != Step::Arrange) {
@@ -314,6 +345,7 @@ impl Flow {
             }
             Input::Dismiss => Effect::Finish {
                 apply_launch_at_login: None,
+                start_tiling: false,
             },
         }
     }
@@ -466,5 +498,79 @@ mod tests {
             }
         );
         assert_eq!(manual.step(), Step::Arrange);
+    }
+
+    #[test]
+    fn undo_clears_tiling_synchronously_and_ignores_stale_true_snapshot_before_skip() {
+        let mut flow = Flow::new(
+            Step::Arrange,
+            SetupState {
+                accessibility: true,
+                tiling: false,
+                launch_at_login: false,
+            },
+            false,
+        );
+        assert_eq!(
+            flow.on(Input::Continue),
+            Effect::Arrange {
+                launch_at_login: true,
+            }
+        );
+        assert_eq!(flow.step(), Step::TryIt);
+        flow.on(Input::Status(SetupState {
+            accessibility: true,
+            tiling: true,
+            launch_at_login: true,
+        }));
+        assert!(flow.view().tiling);
+
+        assert_eq!(
+            flow.on(Input::Undo),
+            Effect::Undo {
+                revert_launch_at_login: true,
+            }
+        );
+        assert_eq!(flow.step(), Step::Arrange);
+        assert!(!flow.view().tiling);
+
+        // Stale in-flight snapshot carrying `tiling: true` must not re-set `view.tiling`.
+        flow.on(Input::Status(SetupState {
+            accessibility: true,
+            tiling: true,
+            launch_at_login: false,
+        }));
+        assert!(!flow.view().tiling);
+
+        assert_eq!(
+            flow.on(Input::Skip),
+            Effect::Finish {
+                apply_launch_at_login: Some(true),
+                start_tiling: true,
+            }
+        );
+    }
+
+    #[test]
+    fn manual_tour_skip_then_undo_reverts_launch_at_login() {
+        let mut flow = Flow::new(
+            Step::Arrange,
+            SetupState {
+                accessibility: true,
+                tiling: true,
+                launch_at_login: false,
+            },
+            true,
+        );
+        flow.on(Input::ToggleLaunchAtLogin);
+        assert_eq!(flow.on(Input::Skip), Effect::SetLaunchAtLogin(true));
+        assert_eq!(flow.step(), Step::TryIt);
+        assert_eq!(
+            flow.on(Input::Undo),
+            Effect::Undo {
+                revert_launch_at_login: true,
+            }
+        );
+        assert_eq!(flow.step(), Step::Arrange);
     }
 }

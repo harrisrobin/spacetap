@@ -12,6 +12,7 @@ use crate::workspace::WorkspaceId;
 use crate::{AppInstanceId, PhysicalWindowId};
 
 mod chosen;
+mod cues;
 mod hover;
 mod requests;
 mod target;
@@ -61,6 +62,9 @@ pub(super) struct DepartureGuard {
     /// The frontmost application then, for when Accessibility reports no
     /// focused window for it (or one that is not frontmost).
     pub(super) app: Option<AppInstanceId>,
+    /// Keeps rescuing a guarded off-screen modal whose rescue failed transiently even across an
+    /// in-flight focus request or past the 3 s Space-slide window.
+    pub(super) modal_rescue_pending: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -76,7 +80,7 @@ pub(super) enum FocusPhase {
     /// Focus left behind; only a fresh, different report ends the guard.
     GuardedDeparture {
         guard: DepartureGuard,
-        /// When a focus follow that failed (not cancelled) began.
+        /// When a focus follow that failed (not cancelled) began (for the 3 s Space-slide retry).
         failed_follow_at: Option<Instant>,
     },
 }
@@ -105,6 +109,14 @@ pub(super) struct FocusTracker {
     last_warp: Option<(i32, i32)>,
     /// Managed windows by accepted focus, across workspaces: the Desk Switcher's order.
     mru: crate::window_mru::WindowMru,
+    /// The last accepted focus and the shown workspace it sat on, managed or
+    /// not: a floating or ignored window never leads the history above, and a
+    /// closed float leaves it at once, yet closing either can hand focus to a
+    /// parked sibling (#906).
+    shown_focus: Option<(PhysicalWindowId, WorkspaceId)>,
+    /// When focus (or an explicit workspace choice / consumed desktop click) was last
+    /// established, so passive empty-desktop click detection only reacts to newer clicks.
+    last_focus_at: Option<Instant>,
 }
 
 impl FocusRequest {
@@ -398,6 +410,19 @@ impl FocusTracker {
         }
     }
 
+    /// Removes matching windows from an in-flight focus request's `stale` list (used when a
+    /// departing app returns onto screen within `FOCUS_SETTLE` so its child modal can rescue).
+    pub(super) fn prune_stale_matching(
+        &mut self,
+        mut drop_window: impl FnMut(&PhysicalWindowId) -> bool,
+    ) {
+        if let FocusPhase::InFlight { request, .. } = &mut self.phase {
+            request
+                .stale
+                .retain(|entry| entry.as_ref().is_none_or(|window| !drop_window(window)));
+        }
+    }
+
     /// Whether this report is still the focus left behind (or one a request in
     /// flight explains), so focus follow must not chase it. When the focused
     /// window is missing or lags the frontmost app, the app is the evidence;
@@ -431,6 +456,63 @@ impl FocusTracker {
         };
     }
 
+    /// Marks the guarded window as needing continued off-screen modal rescue retries independently
+    /// of the 3 s Space-slide `failed_follow_at` timer.
+    pub(super) fn mark_modal_rescue_pending(&mut self) {
+        match &mut self.phase {
+            FocusPhase::GuardedDeparture { guard, .. } => guard.modal_rescue_pending = true,
+            FocusPhase::InFlight {
+                departure: Some(guard),
+                ..
+            } => guard.modal_rescue_pending = true,
+            _ => {
+                self.phase = FocusPhase::GuardedDeparture {
+                    guard: DepartureGuard {
+                        modal_rescue_pending: true,
+                        ..DepartureGuard::default()
+                    },
+                    failed_follow_at: None,
+                };
+            }
+        }
+    }
+
+    pub(super) fn clear_modal_rescue_pending(&mut self) {
+        match &mut self.phase {
+            FocusPhase::GuardedDeparture { guard, .. }
+            | FocusPhase::InFlight {
+                departure: Some(guard),
+                ..
+            } => guard.modal_rescue_pending = false,
+            _ => {}
+        }
+    }
+
+    pub(super) const fn modal_rescue_pending(&self) -> bool {
+        matches!(
+            &self.phase,
+            FocusPhase::GuardedDeparture {
+                guard: DepartureGuard {
+                    modal_rescue_pending: true,
+                    ..
+                },
+                ..
+            }
+        )
+    }
+
+    pub(super) const fn allows_modal_rescue_retry(&self) -> bool {
+        self.failed_follow_at().is_some() || self.modal_rescue_pending()
+    }
+
+    /// Whether `window` is currently held back as a departing focus (either in `DepartureGuard`
+    /// or as a stale report of an in-flight focus request) and not awaiting modal rescue retry.
+    pub(super) fn guards_departing_window(&self, now: Instant, window: &PhysicalWindowId) -> bool {
+        !self.allows_modal_rescue_retry()
+            && (self.guard().and_then(|g| g.window.as_ref()) == Some(window)
+                || self.explains(now, Some(window)))
+    }
+
     pub(super) const fn failed_follow_at(&self) -> Option<Instant> {
         match &self.phase {
             FocusPhase::GuardedDeparture {
@@ -453,12 +535,33 @@ impl FocusTracker {
         self.history
     }
 
+    pub(super) const fn last_focus_at(&self) -> Option<Instant> {
+        self.last_focus_at
+    }
+
+    pub(super) fn note_focus_at(&mut self, now: Instant) {
+        self.last_focus_at = Some(now);
+    }
+
     pub(super) const fn mru(&self) -> &crate::window_mru::WindowMru {
         &self.mru
     }
 
     pub(super) const fn mru_mut(&mut self) -> &mut crate::window_mru::WindowMru {
         &mut self.mru
+    }
+
+    /// The last accepted focus on a shown workspace, and that workspace.
+    pub(super) const fn shown_focus(&self) -> Option<&(PhysicalWindowId, WorkspaceId)> {
+        self.shown_focus.as_ref()
+    }
+
+    pub(super) fn note_shown_focus(&mut self, window: PhysicalWindowId, workspace: WorkspaceId) {
+        self.shown_focus = Some((window, workspace));
+    }
+
+    pub(super) fn forget_shown_focus(&mut self) {
+        self.shown_focus = None;
     }
 
     /// Remembers that the workspace took focus. The first record after a launch
@@ -529,6 +632,11 @@ impl FocusTracker {
         }
         if self.fullscreen_restore.remove(&source) {
             self.fullscreen_restore.insert(target);
+        }
+        if let Some((_, workspace)) = &mut self.shown_focus
+            && *workspace == source
+        {
+            *workspace = target;
         }
     }
 }

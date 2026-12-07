@@ -553,6 +553,10 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
                     app_owns_tiled = true;
                     if let Some(placement) = recalled.as_ref() {
                         FrozenWindowAffinity::Inferred(placement.workspace)
+                    } else if let Some(home) = self.fullscreen_home(&window.id) {
+                        // Back from native fullscreen: home to the workspace it
+                        // left, not whichever one is active now (#884).
+                        FrozenWindowAffinity::Inferred(home)
                     } else if let Some(empty_ws) = self.adopt_on_focused_empty(
                         empty_adoption.as_ref(),
                         on_managed_display,

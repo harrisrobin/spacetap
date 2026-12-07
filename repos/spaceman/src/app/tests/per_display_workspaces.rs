@@ -4,10 +4,6 @@
 
 use super::*;
 
-fn ws(n: u8) -> WorkspaceId {
-    WorkspaceId::new(n).unwrap()
-}
-
 fn sec_ws(n: u8) -> WorkspaceId {
     WorkspaceId::for_pool(1, n).unwrap()
 }
@@ -902,4 +898,87 @@ fn numbered_workspace_route_ignores_leftover_monitor_while_named_workspace_keeps
         named_recovery.x >= 1000,
         "named workspace M keeps its secondary monitor recovery frame: {named_recovery:?}"
     );
+}
+
+#[test]
+fn per_display_named_workspaces_boot_switch_restart_and_unplug_cleanly() {
+    let outs = outputs();
+    let ext = outs.displays()[1].id.clone();
+    let named_a = WorkspaceId::named('A').unwrap();
+    let main_only = macos::DisplayOutputs::new(vec![outs.main().clone()]).unwrap();
+    let visible_on_ext = |rt: &WorkspaceRuntime<FakeBackend>| {
+        rt.visible_workspaces(&outs)
+            .iter()
+            .find(|resolved| resolved.display_id == ext)
+            .map(|resolved| resolved.workspace)
+    };
+
+    // 1. monitor = '<ext>' cold boots onto pool workspace 1 (not A), and restart preserves pool workspace 3.
+    let cfg_uuid = Config::parse(&format!(
+        "version = 1\n[settings]\nper_display_workspaces = true\n\n[[workspaces]]\nworkspace = 'A'\nmonitor = '{ext}'\n"
+    ))
+    .unwrap();
+    let mut rt = runtime_with_config(FakeBackend::default(), cfg_uuid.clone());
+    rt.sync_display_pools(&outs);
+    let pool1_ws1 = WorkspaceId::for_pool(1, 1).unwrap();
+    let pool1_ws3 = WorkspaceId::for_pool(1, 3).unwrap();
+    assert_eq!(visible_on_ext(&rt), Some(pool1_ws1));
+
+    rt.workspaces.switch_on(&ext, pool1_ws3, Some(pool1_ws1));
+    let saved_ws3 = rt.workspaces.state();
+    let mut restarted = WorkspaceRuntime::with_backend_config_state(
+        ManagementScope::Both,
+        FakeBackend::default(),
+        HashMap::new(),
+        cfg_uuid.clone(),
+        Some(saved_ws3),
+    );
+    restarted.sync_display_pools(&outs);
+    assert_eq!(visible_on_ext(&restarted), Some(pool1_ws3));
+
+    // Switching to A and restarting preserves A on ext.
+    restarted
+        .workspaces
+        .switch_on(&ext, named_a, Some(pool1_ws3));
+    let saved_a = restarted.workspaces.state();
+    let mut restarted_a = WorkspaceRuntime::with_backend_config_state(
+        ManagementScope::Both,
+        FakeBackend::default(),
+        HashMap::new(),
+        cfg_uuid,
+        Some(saved_a),
+    );
+    restarted_a.sync_display_pools(&outs);
+    assert_eq!(visible_on_ext(&restarted_a), Some(named_a));
+
+    // Unplug + reconnect while showing A preserves A; while showing pool ws 3 restores pool ws 1.
+    restarted_a.sync_display_pools(&main_only);
+    restarted_a.sync_display_pools(&outs);
+    assert_eq!(visible_on_ext(&restarted_a), Some(named_a));
+    rt.sync_display_pools(&main_only);
+    rt.sync_display_pools(&outs);
+    assert_eq!(visible_on_ext(&rt), Some(pool1_ws1));
+
+    // 2. monitor = 'secondary': switching to A AFTER initial sync_display_pools works,
+    //    unplug while showing A restores A, and unplug after switching away to pool ws 2 restores pool ws 1.
+    let cfg_sec = Config::parse(
+        "version = 1\n[settings]\nper_display_workspaces = true\n\n[[workspaces]]\nworkspace = 'A'\nmonitor = 'secondary'\n",
+    )
+    .unwrap();
+    let mut rt_sec = runtime_with_config(FakeBackend::default(), cfg_sec);
+    rt_sec.sync_display_pools(&outs);
+    assert_eq!(visible_on_ext(&rt_sec), Some(pool1_ws1));
+    rt_sec.workspaces.switch_on(&ext, named_a, Some(pool1_ws1));
+    assert_eq!(visible_on_ext(&rt_sec), Some(named_a));
+
+    rt_sec.sync_display_pools(&main_only);
+    rt_sec.sync_display_pools(&outs);
+    assert_eq!(visible_on_ext(&rt_sec), Some(named_a));
+
+    let pool1_ws2 = WorkspaceId::for_pool(1, 2).unwrap();
+    rt_sec.workspaces.switch_on(&ext, pool1_ws2, Some(named_a));
+    assert_eq!(visible_on_ext(&rt_sec), Some(pool1_ws2));
+    rt_sec.sync_display_pools(&main_only);
+    rt_sec.sync_display_pools(&outs);
+    assert_eq!(visible_on_ext(&rt_sec), Some(pool1_ws1));
 }

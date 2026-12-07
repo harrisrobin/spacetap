@@ -347,7 +347,7 @@ fn a_cycle_cancelled_while_reading_apps_writes_nothing() {
     let mut runtime = runtime(backend);
 
     let error = runtime.cycle(outputs(), &cancelled).err().unwrap();
-    assert!(error.ends_with("cancelled"), "{error}");
+    assert_eq!(error, WorkerError::Cancelled);
     assert_eq!(runtime.backend.snapshot_count, 1);
     assert!(
         !runtime
@@ -377,4 +377,153 @@ fn a_cycle_cancelled_while_reading_apps_writes_nothing() {
             .iter()
             .any(|call| matches!(call, BackendCall::Apply(..)))
     );
+}
+
+#[test]
+fn cross_space_unowned_parked_window_throttles_without_wedging_and_blocks_once_reachable() {
+    let orphan = window(77);
+    let active_win = window(78);
+    let normal = frame(100);
+    let parked_at = frame(5000);
+    let backend = FakeBackend {
+        frames: HashMap::from([(orphan.clone(), parked_at), (active_win.clone(), frame(50))]),
+        server_frames: HashMap::from([
+            (orphan.clone(), parked_at),
+            (active_win.clone(), frame(50)),
+        ]),
+        position_outcome: Some(macos::ApplyOutcome::Gone),
+        observation: Some(observation(&active_win, frame(50))),
+        ..FakeBackend::default()
+    };
+    let mut runtime = WorkspaceRuntime::with_backend_config_state(
+        ManagementScope::Both,
+        backend,
+        HashMap::from([(orphan.clone(), normal)]),
+        Config::default(),
+        Some(Workspaces::default().state()),
+    );
+    let position_calls = |calls: &[BackendCall]| {
+        calls
+            .iter()
+            .filter(|call| matches!(call, BackendCall::SetPosition(id, _) if id == &orphan))
+            .count()
+    };
+
+    // Cycle 1: orphan is on another macOS Space (AX Gone while WindowServer lists it) -> does not wedge tiling.
+    let status = runtime
+        .cycle(outputs(), &AtomicBool::new(false))
+        .expect("cross-Space orphan must not wedge tiling");
+    assert_eq!(status.failed, 1);
+    assert!(runtime.parked.contains_key(&orphan));
+    assert_eq!(position_calls(&runtime.backend.calls), 1);
+    assert_eq!(
+        runtime.workspaces.workspace_of(&active_win),
+        Some(WorkspaceId::ONE)
+    );
+
+    // Cycle 2 immediately after: throttled by RESTORE_RETRY_INTERVAL, no duplicate restore write.
+    let status2 = runtime
+        .cycle(outputs(), &AtomicBool::new(false))
+        .expect("throttled cross-Space orphan must not wedge tiling");
+    assert_eq!(status2.failed, 1);
+    assert_eq!(position_calls(&runtime.backend.calls), 1);
+
+    // Advance past RESTORE_RETRY_INTERVAL and make the orphan reachable again, with frozen server_frames
+    // so confirmation stays pending: clears inaccessible_since and returns Recovery pending.
+    runtime.backend.advance(RESTORE_RETRY_INTERVAL * 2);
+    runtime.backend.position_outcome = None;
+    runtime.backend.frozen_server_frames = true;
+    let err = match runtime.cycle(outputs(), &AtomicBool::new(false)) {
+        Err(error) => error,
+        Ok(_) => panic!("reachable unconfirmed orphan must block adoption until recovered"),
+    };
+    assert!(err.contains("Recovery pending"), "unexpected error: {err}");
+    assert_eq!(position_calls(&runtime.backend.calls), 2);
+}
+
+#[test]
+fn cross_space_orphan_unthrottles_on_space_arrival_and_recovers_if_observed_early() {
+    let orphan = window(81);
+    let active_win = window(82);
+    let normal = frame(120);
+    let parked_at = frame(5000);
+    let backend = FakeBackend {
+        frames: HashMap::from([(orphan.clone(), parked_at), (active_win.clone(), frame(50))]),
+        server_frames: HashMap::from([
+            (orphan.clone(), parked_at),
+            (active_win.clone(), frame(50)),
+        ]),
+        position_outcome: Some(macos::ApplyOutcome::Gone),
+        observation: Some(observation(&active_win, frame(50))),
+        ..FakeBackend::default()
+    };
+    let mut runtime = WorkspaceRuntime::with_backend_config_state(
+        ManagementScope::Both,
+        backend,
+        HashMap::from([(orphan.clone(), normal)]),
+        Config::default(),
+        Some(Workspaces::default().state()),
+    );
+
+    // Cycle 1 marks orphan cross-Space.
+    let status = runtime.cycle(outputs(), &AtomicBool::new(false)).unwrap();
+    assert_eq!(status.failed, 1);
+
+    // Space switch happens 50ms after Cycle 1 and settles 700ms later (total 750ms < 1000ms RESTORE_RETRY_INTERVAL):
+    // space_changed_at >= attempted_at unthrottles recovery immediately on arrival.
+    runtime.backend.advance(Duration::from_millis(50));
+    runtime.backend.space_changed_at = Some(runtime.backend.now());
+    runtime.backend.advance(Duration::from_millis(700));
+    runtime.backend.position_outcome = None;
+    let status2 = runtime.cycle(outputs(), &AtomicBool::new(false)).unwrap();
+    assert_eq!(status2.failed, 0);
+    assert!(!runtime.parked.contains_key(&orphan));
+    assert_eq!(runtime.backend.frames[&orphan], normal);
+
+    // Now test the pre-report case: orphan appears in observation before the 1s throttle expires
+    // and without space_changed_at; it must restore its saved recovery frame instead of being adopted
+    // at a clamped frame.
+    let orphan2 = window(83);
+    let clamped = frame(900);
+    let backend2 = FakeBackend {
+        frames: HashMap::from([(orphan2.clone(), clamped), (active_win.clone(), frame(50))]),
+        server_frames: HashMap::from([(orphan2.clone(), clamped), (active_win.clone(), frame(50))]),
+        position_outcome: Some(macos::ApplyOutcome::Gone),
+        observation: Some(observation(&active_win, frame(50))),
+        ..FakeBackend::default()
+    };
+    let mut rt2 = WorkspaceRuntime::with_backend_config_state(
+        ManagementScope::Both,
+        backend2,
+        HashMap::from([(orphan2.clone(), normal)]),
+        Config::default(),
+        Some(Workspaces::default().state()),
+    );
+    rt2.cycle(outputs(), &AtomicBool::new(false)).unwrap();
+    // 100ms later (< 1000ms), orphan2 is observed by AX while recovery confirmation is frozen.
+    rt2.backend.advance(Duration::from_millis(100));
+    rt2.backend.position_outcome = None;
+    rt2.backend.frozen_server_frames = true;
+    rt2.backend.observation = Some(observation(&orphan2, clamped));
+    let err = match rt2.cycle(outputs(), &AtomicBool::new(false)) {
+        Err(error) => error,
+        Ok(_) => panic!("observed unrecovered orphan must block adoption until recovery settles"),
+    };
+    assert!(err.contains("Recovery pending"), "unexpected error: {err}");
+    assert_eq!(rt2.workspaces.workspace_of(&orphan2), None);
+    assert_eq!(rt2.parked.get(&orphan2), Some(&normal));
+
+    // Even if set_restore_frame transiently returns Gone while observed, it must still block adoption.
+    rt2.backend.frozen_server_frames = false;
+    rt2.backend.position_outcome = Some(macos::ApplyOutcome::Gone);
+    let err2 = match rt2.cycle(outputs(), &AtomicBool::new(false)) {
+        Err(error) => error,
+        Ok(_) => panic!("refuted Gone on observed orphan must still block adoption"),
+    };
+    assert!(
+        err2.contains("Recovery pending"),
+        "unexpected error: {err2}"
+    );
+    assert_eq!(rt2.workspaces.workspace_of(&orphan2), None);
+    assert_eq!(rt2.parked.get(&orphan2), Some(&normal));
 }

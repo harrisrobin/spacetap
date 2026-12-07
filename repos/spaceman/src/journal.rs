@@ -8,7 +8,7 @@
 
 use std::{
     collections::{BTreeMap, HashMap},
-    io::{BufRead, Write},
+    io::{BufRead, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
@@ -430,7 +430,7 @@ pub fn unix_millis() -> u64 {
 /// The worker and the main thread both append; one at a time, so a rotation never renames a
 /// file another append just created.
 pub fn append(path: &Path, rotated: &Path, line: &JournalLine) -> Result<(), String> {
-    use std::os::unix::fs::OpenOptionsExt;
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
     static APPENDING: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _appending = APPENDING
         .lock()
@@ -442,6 +442,8 @@ pub fn append(path: &Path, rotated: &Path, line: &JournalLine) -> Result<(), Str
     if std::fs::metadata(path).is_ok_and(|metadata| metadata.len() > MAX_JOURNAL_BYTES) {
         std::fs::rename(path, rotated)
             .map_err(|error| format!("failed to rotate journal: {error}"))?;
+        std::fs::set_permissions(rotated, std::fs::Permissions::from_mode(0o600))
+            .map_err(|error| format!("failed to secure rotated journal: {error}"))?;
     }
     let mut bytes =
         serde_json::to_vec(line).map_err(|error| format!("failed to encode journal: {error}"))?;
@@ -451,7 +453,10 @@ pub fn append(path: &Path, rotated: &Path, line: &JournalLine) -> Result<(), Str
         .append(true)
         .mode(0o600)
         .open(path)
-        .and_then(|mut file| file.write_all(&bytes))
+        .and_then(|mut file| {
+            file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+            file.write_all(&bytes)
+        })
         .map_err(|error| format!("failed to write journal: {error}"))
 }
 
@@ -487,6 +492,52 @@ pub fn read(paths: &[impl AsRef<Path>]) -> Result<(Vec<JournalLine>, usize), Str
         }
     }
     Ok((lines, skipped))
+}
+
+/// Reads complete `\n`-terminated journal lines from `path` starting at byte
+/// `offset`, returning parsed lines, skipped malformed lines, and the updated
+/// byte offset (leaving any trailing incomplete line for the next read).
+pub fn read_from(path: &Path, offset: u64) -> Result<(Vec<JournalLine>, usize, u64), String> {
+    let mut file = match std::fs::File::open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok((Vec::new(), 0, 0));
+        }
+        Err(error) => return Err(format!("failed to read {}: {error}", path.display())),
+    };
+    file.seek(SeekFrom::Start(offset))
+        .map_err(|error| format!("failed to seek {}: {error}", path.display()))?;
+    let mut reader = std::io::BufReader::new(file);
+    let mut consumed = offset;
+    let mut lines = Vec::new();
+    let mut skipped = 0;
+    let mut buf = Vec::new();
+    loop {
+        buf.clear();
+        let bytes = reader
+            .read_until(b'\n', &mut buf)
+            .map_err(|error| format!("failed to read journal: {error}"))?;
+        if bytes == 0 {
+            break;
+        }
+        if !buf.ends_with(b"\n") {
+            // Incomplete line still being written; retry from its start next poll.
+            break;
+        }
+        consumed += bytes as u64;
+        let Ok(text) = std::str::from_utf8(&buf) else {
+            skipped += 1;
+            continue;
+        };
+        if text.trim().is_empty() {
+            continue;
+        }
+        match serde_json::from_str::<JournalLine>(text) {
+            Ok(line) => lines.push(line),
+            Err(_) => skipped += 1,
+        }
+    }
+    Ok((lines, skipped, consumed))
 }
 
 #[cfg(test)]

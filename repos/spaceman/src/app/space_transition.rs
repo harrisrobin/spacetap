@@ -384,7 +384,7 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
         &mut self,
         outputs: macos::DisplayOutputs,
         cancelled: &AtomicBool,
-    ) -> Result<CycleStatus, String> {
+    ) -> Result<CycleStatus, WorkerError> {
         let started = Some(self.backend.now());
         let outer = std::mem::replace(&mut self.space_transition.cycle_started_at, started);
         let status = self.run_cycle(outputs, cancelled);

@@ -622,3 +622,162 @@ fn keep_named_on_main_preserves_monitor_comments_in_tables_and_inline_arrays() {
         "{inline_saved}"
     );
 }
+
+#[test]
+fn dotted_and_inline_subtable_edits_keep_detached_comments_in_section_order() {
+    // 1. Dotted bindings under [shortcuts] with [labs] above and [settings] below:
+    // clearing the binding must keep "# Custom bindings" after [shortcuts] (onto [settings]),
+    // never teleporting it above [labs].
+    let dotted_shortcuts = concat!(
+        "version = 1\n\n",
+        "[labs]\n",
+        "activity = true\n\n",
+        "[shortcuts]\n",
+        "modifier = \"control\"\n\n",
+        "# Custom bindings\n\n",
+        "bindings.\"alt+b\" = \"balance\"\n\n",
+        "[settings]\n",
+        "hud = false\n",
+    );
+    let mut doc = Doc::parse(dotted_shortcuts);
+    doc.set_shortcut("balance", None, None);
+    let saved = doc.source();
+    let labs_pos = saved.find("[labs]").unwrap();
+    let shortcuts_pos = saved.find("[shortcuts]").unwrap();
+    let note_pos = saved.find("# Custom bindings").unwrap();
+    let settings_pos = saved.find("[settings]").unwrap();
+    assert!(
+        labs_pos < shortcuts_pos && shortcuts_pos < note_pos && note_pos < settings_pos,
+        "detached shortcut comment teleported out of order:\n{saved}"
+    );
+    assert!(spaceman::config::Config::parse(&saved).is_ok(), "{saved}");
+
+    // 2. Inline subtable inside [settings] with a detached heading above it:
+    // clearing spacing removes gaps = { inner = 6 } while keeping "# Gap notes" before [shortcuts].
+    let inline_gaps = concat!(
+        "version = 1\n\n",
+        "[settings]\n",
+        "hud = false\n\n",
+        "# Gap notes\n\n",
+        "gaps = { inner = 6 }\n\n",
+        "[shortcuts]\n",
+        "modifier = \"control\"\n",
+    );
+    let mut doc = Doc::parse(inline_gaps);
+    doc.set_spacing(spaceman::spacing::Spacing::default());
+    let saved = doc.source();
+    let settings_pos = saved.find("[settings]").unwrap();
+    let note_pos = saved.find("# Gap notes").unwrap();
+    let shortcuts_pos = saved.find("[shortcuts]").unwrap();
+    assert!(
+        settings_pos < note_pos && note_pos < shortcuts_pos,
+        "inline subtable comment was lost or misplaced:\n{saved}"
+    );
+    assert!(spaceman::config::Config::parse(&saved).is_ok(), "{saved}");
+
+    // 3. Root dotted key settings.gaps.inner = 6 before [shortcuts]:
+    // clearing spacing keeps "# Root gap note" above [shortcuts], not at EOF.
+    let root_dotted = concat!(
+        "version = 1\n\n",
+        "# Root gap note\n\n",
+        "settings.gaps.inner = 6\n\n",
+        "[shortcuts]\n",
+        "modifier = \"control\"\n",
+    );
+    let mut doc = Doc::parse(root_dotted);
+    doc.set_spacing(spaceman::spacing::Spacing::default());
+    let saved = doc.source();
+    let note_pos = saved.find("# Root gap note").unwrap();
+    let shortcuts_pos = saved.find("[shortcuts]").unwrap();
+    assert!(
+        note_pos < shortcuts_pos,
+        "root dotted comment teleported past [shortcuts]:\n{saved}"
+    );
+    assert!(spaceman::config::Config::parse(&saved).is_ok(), "{saved}");
+
+    // 4. Inline bindings inside [shortcuts] that stays non-empty after set_shortcut:
+    // promoting the inline table must emit valid TOML and keep "# Custom bindings" above it.
+    let inline_bindings_non_empty = concat!(
+        "version = 1\n\n",
+        "[shortcuts]\n",
+        "modifier = \"control\"\n\n",
+        "# Custom bindings\n\n",
+        "bindings = { \"alt+b\" = \"balance\", \"alt+x\" = \"float\" }\n\n",
+        "[settings]\n",
+        "hud = false\n",
+    );
+    let mut doc = Doc::parse(inline_bindings_non_empty);
+    doc.set_shortcut("balance", None, None);
+    let saved = doc.source();
+    assert!(
+        spaceman::config::Config::parse(&saved).is_ok(),
+        "promoted inline bindings emitted invalid TOML:\n{saved}"
+    );
+    assert!(
+        saved.find("[shortcuts]") < saved.find("# Custom bindings")
+            && saved.find("# Custom bindings") < saved.find("[shortcuts.bindings]")
+            && saved.find("[shortcuts.bindings]") < saved.find("[settings]"),
+        "promoted inline bindings misplaced comment:\n{saved}"
+    );
+
+    // 5. Inline bindings inside [shortcuts] that becomes empty after set_shortcut:
+    // detached "# Custom bindings" must survive between [shortcuts] and [settings].
+    let inline_bindings_empty = concat!(
+        "version = 1\n\n",
+        "[labs]\n",
+        "activity = true\n\n",
+        "[shortcuts]\n",
+        "modifier = \"control\"\n\n",
+        "# Custom bindings\n\n",
+        "bindings = { \"alt+b\" = \"balance\" }\n\n",
+        "[settings]\n",
+        "hud = false\n",
+    );
+    let mut doc = Doc::parse(inline_bindings_empty);
+    doc.set_shortcut("balance", None, None);
+    let saved = doc.source();
+    assert!(spaceman::config::Config::parse(&saved).is_ok(), "{saved}");
+    assert!(
+        saved.find("[labs]") < saved.find("[shortcuts]")
+            && saved.find("[shortcuts]") < saved.find("# Custom bindings")
+            && saved.find("# Custom bindings") < saved.find("[settings]"),
+        "emptied inline bindings lost or teleported comment:\n{saved}"
+    );
+
+    // 6. Root inline shortcuts = { modifier = "control" } kept non-empty and emptied:
+    let root_inline_shortcuts = concat!(
+        "version = 1\n\n",
+        "# Shortcut section\n\n",
+        "shortcuts = { modifier = \"control\" }\n\n",
+        "[settings]\n",
+        "hud = false\n",
+    );
+    let mut doc_non_empty = Doc::parse(root_inline_shortcuts);
+    doc_non_empty.set_shortcut(
+        "balance",
+        None,
+        Some(spaceman::shortcuts::parse_chord("alt+b").unwrap()),
+    );
+    let saved_non_empty = doc_non_empty.source();
+    assert!(
+        spaceman::config::Config::parse(&saved_non_empty).is_ok(),
+        "promoted root inline shortcuts emitted invalid TOML:\n{saved_non_empty}"
+    );
+    assert!(
+        saved_non_empty.find("# Shortcut section") < saved_non_empty.find("[shortcuts]")
+            && saved_non_empty.find("[shortcuts]") < saved_non_empty.find("[settings]"),
+        "promoted root inline shortcuts misplaced comment:\n{saved_non_empty}"
+    );
+
+    let mut doc_empty = Doc::parse(root_inline_shortcuts);
+    doc_empty.set_shortcut_modifier(spaceman::shortcuts::Modifiers::OPTION);
+    let saved_empty = doc_empty.source();
+    assert!(
+        spaceman::config::Config::parse(&saved_empty).is_ok(),
+        "{saved_empty}"
+    );
+    assert!(
+        saved_empty.find("# Shortcut section") < saved_empty.find("[settings]"),
+        "emptied root inline shortcuts lost or teleported comment:\n{saved_empty}"
+    );
+}

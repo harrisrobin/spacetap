@@ -37,7 +37,7 @@ fn move_tab(
     rt: &mut WorkspaceRuntime<FakeBackend>,
     target: WorkspaceId,
     follow: bool,
-) -> Result<CycleStatus, String> {
+) -> Result<CycleStatus, WorkerError> {
     match rt.execute(
         WorkerCommand::Action(WorkerAction::MoveTab { target, follow }, outputs()),
         &AtomicBool::new(false),

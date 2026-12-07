@@ -4,7 +4,7 @@ type DirectAction = fn(
     &mut WorkspaceRuntime<FakeBackend>,
     macos::DisplayOutputs,
     &AtomicBool,
-) -> Result<CycleStatus, String>;
+) -> Result<CycleStatus, WorkerError>;
 
 fn actions() -> Vec<(WorkerAction, DirectAction)> {
     vec![
@@ -81,12 +81,12 @@ fn fixture() -> WorkspaceRuntime<FakeBackend> {
 
 fn compare_dispatch(
     command: WorkerCommand,
-    direct: impl FnOnce(&mut WorkspaceRuntime<FakeBackend>) -> Result<CycleStatus, String>,
+    direct: impl FnOnce(&mut WorkspaceRuntime<FakeBackend>) -> Result<CycleStatus, WorkerError>,
 ) {
     let mut dispatched = fixture();
     let mut expected = fixture();
     let expected_result = direct(&mut expected);
-    let Some(WorkerResult::Status { result, debug, .. }) =
+    let Some(WorkerResult::Status { result, .. }) =
         dispatched.execute(command, &AtomicBool::new(false))
     else {
         panic!("an action or gesture must return status, including on failure")
@@ -103,6 +103,12 @@ fn compare_dispatch(
         expected.backend.workspace_state
     );
     assert_eq!(dispatched.backend.calls, expected.backend.calls);
+    let Some(WorkerResult::Debug(Some(debug))) = dispatched.execute(
+        WorkerCommand::Debug(Some(outputs())),
+        &AtomicBool::new(false),
+    ) else {
+        panic!("WorkerCommand::Debug must return live debug state");
+    };
     assert_eq!(
         serde_json::to_value(debug).unwrap(),
         serde_json::to_value(expected.debug_state(&outputs())).unwrap()

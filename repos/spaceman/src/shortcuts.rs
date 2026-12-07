@@ -243,6 +243,60 @@ pub fn parse_modifier(source: &str) -> Result<Modifiers, String> {
     Ok(chord.modifiers)
 }
 
+/// Single source of truth for non-workspace built-in default shortcuts: `(command, shift, key)`.
+///
+/// Used by both [`is_built_in_chord`] and the Settings Shortcuts catalog so default chords never
+/// drift between the engine and the UI.
+pub const BUILT_IN_ACTION_DEFAULTS: &[(&str, bool, Key)] = &[
+    ("back-and-forth", false, Key::Code(0x30)),
+    ("move-workspace next", true, Key::Code(0x30)),
+    ("focus next", false, Key::Character('`')),
+    ("focus prev", true, Key::Character('`')),
+    ("focus left", false, Key::Character('h')),
+    ("focus down", false, Key::Character('j')),
+    ("focus up", false, Key::Character('k')),
+    ("focus right", false, Key::Character('l')),
+    ("move-direction left", true, Key::Character('h')),
+    ("move-direction down", true, Key::Character('j')),
+    ("move-direction up", true, Key::Character('k')),
+    ("move-direction right", true, Key::Character('l')),
+    ("layout", false, Key::Character('/')),
+    ("resize shrink", false, Key::Character('-')),
+    ("resize grow", false, Key::Character('=')),
+    ("float", true, Key::Code(0x31)),
+    ("fullscreen", true, Key::Character('f')),
+];
+
+/// Returns the built-in `(shift, Key)` default for `command`, if any.
+#[must_use]
+pub const fn built_in_action_default(command: &str) -> Option<(bool, Key)> {
+    let mut index = 0;
+    while index < BUILT_IN_ACTION_DEFAULTS.len() {
+        let (candidate, shift, key) = BUILT_IN_ACTION_DEFAULTS[index];
+        if str_eq(candidate, command) {
+            return Some((shift, key));
+        }
+        index += 1;
+    }
+    None
+}
+
+const fn str_eq(left: &str, right: &str) -> bool {
+    let a = left.as_bytes();
+    let b = right.as_bytes();
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut index = 0;
+    while index < a.len() {
+        if a[index] != b[index] {
+            return false;
+        }
+        index += 1;
+    }
+    true
+}
+
 /// Whether `chord` is a built-in default shortcut under `base` (with `named_workspaces`
 /// enabled) — i.e. a shortcut that moves when `[shortcuts] modifier` changes.
 ///
@@ -257,28 +311,21 @@ pub fn is_built_in_chord(chord: Chord, base: Modifiers, named_workspaces: &[Work
     } else {
         return false;
     };
-    match chord.key {
-        Key::Number(1..=10) | Key::Code(0x30) => true,
-        Key::Code(0x31) => shift,
-        Key::Character(character) => {
-            let is_named = named_workspaces.iter().any(|workspace| {
-                workspace
-                    .letter()
-                    .is_some_and(|letter| letter.eq_ignore_ascii_case(&character))
-            });
-            if is_named {
-                return true;
-            }
-            match character {
-                'h' | 'j' | 'k' | 'l' => true,
-                'f' => shift,
-                '`' => true,
-                '/' | '-' | '=' => !shift,
-                _ => false,
-            }
-        }
-        _ => false,
+    if matches!(chord.key, Key::Number(1..=10)) {
+        return true;
     }
+    if let Key::Character(character) = chord.key
+        && named_workspaces.iter().any(|workspace| {
+            workspace
+                .letter()
+                .is_some_and(|letter| letter.eq_ignore_ascii_case(&character))
+        })
+    {
+        return true;
+    }
+    BUILT_IN_ACTION_DEFAULTS
+        .iter()
+        .any(|&(_, default_shift, default_key)| default_shift == shift && default_key == chord.key)
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, PartialOrd, Ord)]

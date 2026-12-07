@@ -42,10 +42,6 @@ fn trio() -> macos::DisplayOutputs {
     .unwrap()
 }
 
-fn ws(n: u8) -> WorkspaceId {
-    WorkspaceId::new(n).unwrap()
-}
-
 fn win(id: u32) -> crate::PhysicalWindowId {
     crate::PhysicalWindowId {
         app: AppInstanceId {
@@ -324,7 +320,7 @@ fn a_window_short_of_its_tile_on_its_own_display_still_freezes() {
     rt.backend.managed_outcome = Some(macos::ApplyOutcome::Constrained);
     act(&mut rt, WorkerAction::Retile);
     assert_eq!(
-        rt.constrained[ws(1).index()].get(&win(10)),
+        rt.frame_state[ws(1).index()].constrained.get(&win(10)),
         Some(&(CENTER, capped))
     );
 }

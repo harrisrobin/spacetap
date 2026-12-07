@@ -391,7 +391,7 @@ fn switching_channels_offline_discards_a_staged_update_for_the_old_channel() {
 
     // User switches back to Stable while offline: prepare_check discards the
     // staged Dev bundle before the offline manifest fetch fails.
-    prepare_check(&updater.shared, UpdateChannel::Stable);
+    prepare_check(&updater.shared, Some(UpdateChannel::Stable));
     updater.shared.set_phase(Phase::Failed);
 
     assert!(!staged_root.exists());
@@ -400,7 +400,7 @@ fn switching_channels_offline_discards_a_staged_update_for_the_old_channel() {
     let mut installed = false;
     assert!(
         updater
-            .install_on_quit_for(UpdateChannel::Stable, Ok(updates.clone()), |_| {
+            .install_on_quit_for(Some(UpdateChannel::Stable), Ok(updates.clone()), |_| {
                 installed = true;
                 Ok(())
             })
@@ -433,7 +433,7 @@ fn quitting_respects_the_selected_channel_even_before_a_new_check_runs() {
     let mut installed = false;
     assert!(
         updater
-            .install_on_quit_for(UpdateChannel::Stable, Ok(updates.clone()), |_| {
+            .install_on_quit_for(Some(UpdateChannel::Stable), Ok(updates.clone()), |_| {
                 installed = true;
                 Ok(())
             })
@@ -452,17 +452,39 @@ fn quitting_respects_the_selected_channel_even_before_a_new_check_runs() {
             .adopt(staged_for(UpdateChannel::Dev, "0.0.0-dev-62", 'd')),
         None
     );
-    prepare_check(&updater.shared, UpdateChannel::Dev);
+    prepare_check(&updater.shared, Some(UpdateChannel::Dev));
     updater.shared.set_phase(Phase::Failed);
     assert!(updater.ready());
     let mut installed_dev = false;
     let outcome = updater
-        .install_on_quit_for(UpdateChannel::Dev, Ok(updates.clone()), |_| {
+        .install_on_quit_for(Some(UpdateChannel::Dev), Ok(updates.clone()), |_| {
             installed_dev = true;
             Ok(())
         })
         .unwrap();
     assert_eq!(outcome.unwrap(), "0.0.0-dev-62");
     assert!(installed_dev);
+
+    // Unreadable config (selected = None) keeps and installs the staged Dev update rather than
+    // falling back to Stable and deleting it.
+    let updater = Updater::with_phase(Phase::Idle);
+    assert_eq!(
+        updater
+            .shared
+            .lock()
+            .adopt(staged_for(UpdateChannel::Dev, "0.0.0-dev-63", 'e')),
+        None
+    );
+    prepare_check(&updater.shared, None);
+    assert!(updater.ready());
+    let mut installed_unknown = false;
+    let outcome = updater
+        .install_on_quit_for(None, Ok(updates.clone()), |_| {
+            installed_unknown = true;
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(outcome.unwrap(), "0.0.0-dev-63");
+    assert!(installed_unknown);
     drop(std::fs::remove_dir_all(updates));
 }

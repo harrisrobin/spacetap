@@ -181,7 +181,7 @@ fn screen(
             });
     }
     if entry.fullscreen
-        && let Some(front) = entry.tiles.first()
+        && let Some(front) = entry.front()
     {
         let (x, y, w, h) = (
             INSET + TILE_GAP,
@@ -190,8 +190,10 @@ fn screen(
             inner_h - 2.0 * TILE_GAP,
         );
         let mut behind: Vec<&str> = Vec::new();
-        for bundle in entry.tiles[1..]
+        for bundle in entry
+            .tiles
             .iter()
+            .filter(|tile| tile.key != front.key)
             .filter_map(|tile| tile.bundle.as_deref())
             .chain(entry.floating.iter().map(String::as_str))
         {

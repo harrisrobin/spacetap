@@ -4,24 +4,11 @@
 
 use super::super::*;
 
-fn ws(n: u8) -> WorkspaceId {
-    WorkspaceId::new(n).unwrap()
-}
-
 /// B1 (10) and B2 (61) are windows of one app; every other window has its own.
 fn win(n: u32) -> crate::PhysicalWindowId {
     let mut window = window(n);
     window.app.pid = if n == 61 { 10 } else { n as i32 };
     window
-}
-
-fn rect(x: i32, y: i32, width: i32, height: i32) -> crate::Rect {
-    crate::Rect {
-        x,
-        y,
-        width,
-        height,
-    }
 }
 
 fn side_by_side() -> macos::DisplayOutputs {
