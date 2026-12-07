@@ -29,7 +29,9 @@ func previousWorkspaceReturns() async throws {
     #expect(outcome == .confirmed)
     #expect(await desk.commands.sent == [.backAndForth])
     #expect(SpacemanTapCommand.backAndForth.arguments == ["ctl", "back-and-forth"])
-    #expect(reply.mapUpdate?.map == oneDisplay(onScreen: "1"))
+    // The map the iPad holds already shows Workspace 1, so none is resent.
+    #expect(reply.mapUpdate == nil)
+    #expect(reply.map == .verified(version: desk.held, remainingMilliseconds: 6_000))
 }
 
 @MainActor
@@ -91,5 +93,25 @@ func previousWorkspaceReturnsPerDisplay() async throws {
     let (outcome, reply) = await tap.value
     #expect(outcome == .confirmed)
     #expect(await desk.commands.sent == [.backAndForth])
-    #expect(reply.mapUpdate?.map.workspace(display: "display-main", label: "1")?.isOnScreen == true)
+    #expect(reply.mapUpdate == nil)
+    #expect(reply.map == .verified(version: desk.held, remainingMilliseconds: 6_000))
+}
+
+@MainActor
+@Test("going back to an empty workspace already on screen elsewhere shows in no read, so it ends unconfirmed", .timeLimit(.minutes(1)))
+func previousWorkspaceToEmptyVisibleWorkspace() async throws {
+    // Spaceman only moves the pointer there: no workspace changes on screen and
+    // no window takes focus.
+    let desk = try await TapDesk.ready(with: perDisplayTestMap(mainOnScreen: "1", sideOnScreen: "3"), perDisplay: true)
+    defer { desk.finish() }
+    let tap = desk.tap(.previousWorkspace)
+    await desk.observer.waitForObservation(1)
+    await desk.observer.answer(perDisplayTestMap(mainOnScreen: "1", sideOnScreen: "3"))
+    await desk.observer.waitForObservation(2)
+    await desk.observer.answer(perDisplayTestMap(mainOnScreen: "1", sideOnScreen: "3"))
+    await desk.observer.waitForObservation(3)
+    await desk.clock.waitForSleeper(deadline: .seconds(2))
+    await desk.clock.advance(to: .seconds(2))
+    #expect(await tap.value.0 == .switchUnconfirmed)
+    #expect(await desk.commands.sent == [.backAndForth])
 }

@@ -33,26 +33,39 @@ actor TestTapCommands: SpacemanTapCommanding {
     }
 }
 
-/// Spaceman's live state as a tap watches it, answered by the test one read at a time.
+/// Spaceman's live state as a tap watches it, answered by the test one read
+/// at a time: the quick baseline before the command, then each observation.
 actor TestTapObserver: TapObserving {
+    private enum Pending {
+        case baseline(CheckedContinuation<TapBaseline, Error>)
+        case observation(CheckedContinuation<TapObservation, Error>)
+    }
+
     /// Whether numbered rows are named through a window, as with per-display workspaces on.
     private let perDisplay: Bool
-    private var continuations: [CheckedContinuation<TapObservation, Error>] = []
+    private var pending: [Pending] = []
     private var waiters: [(Int, CheckedContinuation<Void, Never>)] = []
     private(set) var count = 0
 
     init(perDisplay: Bool = false) { self.perDisplay = perDisplay }
 
-    func observe() async throws -> TapObservation {
-        try await withCheckedThrowingContinuation { continuation in
-            count += 1
-            continuations.append(continuation)
-            let ready = waiters.filter { count >= $0.0 }
-            waiters.removeAll { count >= $0.0 }
-            ready.forEach { $0.1.resume() }
-        }
+    func baseline() async throws -> TapBaseline {
+        try await withCheckedThrowingContinuation { enqueue(.baseline($0)) }
     }
 
+    func observe() async throws -> TapObservation {
+        try await withCheckedThrowingContinuation { enqueue(.observation($0)) }
+    }
+
+    private func enqueue(_ request: Pending) {
+        count += 1
+        pending.append(request)
+        let ready = waiters.filter { count >= $0.0 }
+        waiters.removeAll { count >= $0.0 }
+        ready.forEach { $0.1.resume() }
+    }
+
+    /// Waits until this many reads, baseline included, have been asked for.
     func waitForObservation(_ expected: Int) async {
         guard count < expected else { return }
         await withCheckedContinuation { waiters.append((expected, $0)) }
@@ -65,14 +78,31 @@ actor TestTapObserver: TapObserving {
         focused: PhysicalWindowIdentity? = nil,
         lastError: String? = nil
     ) {
-        guard !continuations.isEmpty else {
-            Issue.record("No tap observation is waiting")
+        guard !pending.isEmpty else {
+            Issue.record("No tap read is waiting")
             return
         }
-        var evidence = map.testEvidence(perDisplay: perDisplay)
-        if let windows { evidence.windows = windows }
-        evidence.focusedWindow = focused
-        continuations.removeFirst().resume(returning: .init(read: LiveMapRead(map: map, evidence: evidence), lastError: lastError))
+        switch pending.removeFirst() {
+        case let .baseline(continuation):
+            continuation.resume(returning: TapBaseline(lastError: lastError, live: TapLiveView(map: map)))
+        case let .observation(continuation):
+            var evidence = map.testEvidence(perDisplay: perDisplay)
+            if let windows { evidence.windows = windows }
+            evidence.focusedWindow = focused
+            continuation.resume(returning: .init(read: LiveMapRead(map: map, evidence: evidence), lastError: lastError))
+        }
+    }
+
+    /// Fails the oldest waiting read, as an unreachable Spaceman would.
+    func fail() {
+        guard !pending.isEmpty else {
+            Issue.record("No tap read is waiting")
+            return
+        }
+        switch pending.removeFirst() {
+        case let .baseline(continuation): continuation.resume(throwing: TestHealthError.failed)
+        case let .observation(continuation): continuation.resume(throwing: TestHealthError.failed)
+        }
     }
 }
 

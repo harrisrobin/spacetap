@@ -28,14 +28,70 @@ nonisolated protocol SpacemanTapCommanding: Sendable {
     func run(_ command: SpacemanTapCommand) async throws
 }
 
+/// Which workspace each display shows, and which one holds the focused tile,
+/// by the map's own display identities.
+nonisolated struct TapLiveView: Equatable, Sendable {
+    var onScreen: Set<LiveMapRowKey> = []
+    var focused: LiveMapRowKey?
+
+    /// From `ctl debug` alone. The focused tile belongs to the display whose
+    /// frame holds its centre, as in the map.
+    init(debugJSON: Data, displaySalt: String = DisplayIdentity.processSalt) {
+        guard let debug = try? JSONSerialization.jsonObject(with: debugJSON) as? [String: Any] else { return }
+        var frames: [(id: String, frame: (x: Double, y: Double, width: Double, height: Double))] = []
+        for display in debug["displays"] as? [[String: Any]] ?? [] {
+            guard let id = display["id"] as? String, let workspace = WorkspaceID(display["workspace"]) else { continue }
+            onScreen.insert(.init(display: DisplayIdentity.opaque(id, salt: displaySalt), label: workspace.label))
+            if let frame = display["frame"] as? [String: Any],
+               let x = (frame["x"] as? NSNumber)?.doubleValue, let y = (frame["y"] as? NSNumber)?.doubleValue,
+               let width = (frame["width"] as? NSNumber)?.doubleValue, let height = (frame["height"] as? NSNumber)?.doubleValue {
+                frames.append((id, (x, y, width, height)))
+            }
+        }
+        guard let focusedWindow = (debug["focused"] as? [String: Any]).flatMap(PhysicalWindowIdentity.init) else { return }
+        for tile in debug["tiles"] as? [[String: Any]] ?? [] {
+            guard let window = (tile["window"] as? [String: Any]).flatMap(PhysicalWindowIdentity.init),
+                  window == focusedWindow,
+                  let workspace = WorkspaceID(tile["workspace"]),
+                  let frame = tile["frame"] as? [String: Any],
+                  let x = (frame["x"] as? NSNumber)?.doubleValue, let y = (frame["y"] as? NSNumber)?.doubleValue,
+                  let width = (frame["width"] as? NSNumber)?.doubleValue, let height = (frame["height"] as? NSNumber)?.doubleValue
+            else { continue }
+            let centreX = x + width / 2, centreY = y + height / 2
+            let display = frames.first { candidate in
+                centreX >= candidate.frame.x && centreX < candidate.frame.x + candidate.frame.width
+                    && centreY >= candidate.frame.y && centreY < candidate.frame.y + candidate.frame.height
+            }
+            focused = display.map { .init(display: DisplayIdentity.opaque($0.id, salt: displaySalt), label: workspace.label) }
+            return
+        }
+    }
+
+    init(map: WorkspaceMap) {
+        onScreen = map.onScreenRows
+        focused = map.focusedRow
+    }
+}
+
+/// Spaceman's state just before a tap's command, from two quick read-only queries.
+nonisolated struct TapBaseline: Sendable {
+    /// What `ctl status` reports as Spaceman's last error.
+    let lastError: String?
+    let live: TapLiveView
+}
+
 /// One read of Spaceman's live state while a tap waits for its result.
 nonisolated struct TapObservation: Sendable {
     let read: LiveMapRead
     /// What `ctl status` reports as Spaceman's last error.
     let lastError: String?
+
+    var live: TapLiveView { TapLiveView(map: read.map) }
 }
 
 nonisolated protocol TapObserving: Sendable {
+    /// `ctl status` and `ctl debug` only: cheap enough to take before every command.
+    func baseline() async throws -> TapBaseline
     /// Reads the live map and Spaceman's last error with read-only queries.
     func observe() async throws -> TapObservation
 }
@@ -50,10 +106,21 @@ nonisolated struct InstalledSpacemanTapDriver: SpacemanTapCommanding, TapObservi
     }
 
     @concurrent
+    func baseline() async throws -> TapBaseline {
+        let lastError = try self.lastError()
+        return TapBaseline(lastError: lastError, live: TapLiveView(debugJSON: try cli.run(["ctl", "debug"])))
+    }
+
+    @concurrent
     func observe() async throws -> TapObservation {
-        let read = try await InstalledSpacemanMapReader().readMap(sharing: nil)
+        let debug = try cli.run(["ctl", "debug"])
+        let read = try await InstalledSpacemanMapReader().readMap(sharing: SpacemanLiveState(debugJSON: debug))
+        return TapObservation(read: read, lastError: try lastError())
+    }
+
+    private func lastError() throws -> String? {
         let status = try JSONSerialization.jsonObject(with: try cli.run(["ctl", "status"])) as? [String: Any]
-        return TapObservation(read: read, lastError: status?["last_error"] as? String)
+        return status?["last_error"] as? String
     }
 }
 
@@ -69,8 +136,10 @@ struct RememberedWindows {
 
 /// How long the Mac waits for each step of a tap. The confirmation window is provisional.
 nonisolated enum TapTiming {
-    /// For the read of Spaceman's state taken before the command.
-    static let baseline: Duration = .milliseconds(500)
+    /// For the quick read of Spaceman's state taken before the command. It
+    /// never holds the command back: a late or failed read just leaves less
+    /// to compare against.
+    static let baseline: Duration = .seconds(1)
     /// For Spaceman to accept the command.
     static let command: Duration = .seconds(1)
     /// For the result to show in Spaceman's state once the command is accepted.
@@ -130,10 +199,12 @@ extension SpacemanHealthPresentation {
         guard let plan = plan(for: tap, at: now) else { return .targetChanged }
 
         // Spaceman's state just before the command: its last error, and what
-        // "a different workspace" means for the previous workspace.
-        guard case let .success(baseline)? = await observe(tapObserver, until: now + TapTiming.baseline) else {
-            return .switchFailed
-        }
+        // "a different workspace" means for the previous workspace. Without it
+        // the Mac compares against its last map read and attributes no error.
+        let baseline = await firstResult(until: now + TapTiming.baseline) { () -> TapBaseline? in
+            try? await tapObserver.baseline()
+        } ?? nil
+        let before = baseline?.live ?? currentMap.map { TapLiveView(map: $0.map) } ?? TapLiveView(map: .init(displays: []))
 
         let commandStartedAt = await clock.now()
         let accepted = await firstResult(until: commandStartedAt + TapTiming.command) { () -> Bool in
@@ -156,13 +227,27 @@ extension SpacemanHealthPresentation {
             case nil:
                 return .switchUnconfirmed
             case let .success(observation)?:
-                if let error = observation.lastError, error != baseline.lastError { return .switchFailed }
-                if plan.isConfirmed(by: observation.read, baseline: baseline.read) { return .confirmed }
+                // What the Mac sees wins over what Spaceman said along the way.
+                if plan.isConfirmed(by: observation, before: before) { return .confirmed }
+                if let baseline, let error = observation.lastError, error != baseline.lastError,
+                   !Self.isWindowOperationsError(error) {
+                    return .switchFailed
+                }
             case .failure?:
                 try? await clock.sleep(until: min(deadline, await clock.now() + TapTiming.retry))
             }
             if await clock.now() >= deadline { return .switchUnconfirmed }
         }
+    }
+
+    /// A cycle that switched but could not move some window says so in
+    /// `last_error` ("2 window operations failed"); the switch itself landed.
+    nonisolated static func isWindowOperationsError(_ error: String) -> Bool {
+        guard let space = error.firstIndex(of: " ") else { return false }
+        let count = error[..<space]
+        let rest = error[error.index(after: space)...]
+        return !count.isEmpty && count.allSatisfy(\.isASCII) && count.allSatisfy(\.isNumber)
+            && (rest == "window operation failed" || rest == "window operations failed")
     }
 
     /// The Mac's own view is good enough for **Ready**.
@@ -258,16 +343,19 @@ private struct TapPlan {
     let command: SpacemanTapCommand
     let confirmation: Confirmation
 
-    func isConfirmed(by read: LiveMapRead, baseline: LiveMapRead) -> Bool {
-        switch confirmation {
+    func isConfirmed(by observation: TapObservation, before: TapLiveView) -> Bool {
+        let read = observation.read
+        return switch confirmation {
         case let .onScreen(display, label):
             read.map.workspace(display: display, label: label)?.isOnScreen == true
         case let .focused(display, label, window):
             read.map.workspace(display: display, label: label)?.isOnScreen == true
                 && read.evidence.focusedWindow == window
         case .anotherWorkspace:
-            read.map.onScreenRows != baseline.map.onScreenRows
-                || read.map.focusedRow.map { $0 != baseline.map.focusedRow } ?? false
+            // Spaceman reports no focus for an empty workspace: going back to one
+            // already on screen elsewhere only moves the pointer, which no read shows.
+            observation.live.onScreen != before.onScreen
+                || observation.live.focused.map { $0 != before.focused } ?? false
         }
     }
 }

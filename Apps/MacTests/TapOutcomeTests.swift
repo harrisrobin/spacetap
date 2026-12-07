@@ -17,7 +17,6 @@ func refusedCommandFails() async throws {
     await desk.observer.answer(testMap(onScreen: "1"))
     #expect(await tap.value.0 == .switchFailed)
     #expect(await desk.commands.sent == [.switchTarget(workspace: "2")])
-    #expect(await desk.observer.count == 1)
 }
 
 @MainActor
@@ -39,17 +38,57 @@ func reportedErrorFails() async throws {
 }
 
 @MainActor
-@Test("Spaceman not answering before the command is Switch failed, and nothing is sent", .timeLimit(.minutes(1)))
-func unreachableSpacemanFails() async throws {
+@Test("a slow or failed read before the command never holds the command back", .timeLimit(.minutes(1)))
+func baselineNeverGatesTheCommand() async throws {
+    // The quick read before the command does not answer within its second.
+    let slow = try await TapDesk.ready()
+    defer { slow.finish() }
+    let first = slow.tap(studioTwo)
+    await slow.observer.waitForObservation(1)
+    await slow.clock.waitForSleeper(deadline: .seconds(1))
+    await slow.clock.advance(to: .seconds(1))
+    await slow.commands.waitForCommands(1)
+    await slow.observer.waitForObservation(2)
+    await slow.observer.answer(testMap(onScreen: "1"))
+    await slow.observer.answer(testMap(onScreen: "2"))
+    #expect(await first.value.0 == .confirmed)
+    #expect(await slow.commands.sent == [.switchTarget(workspace: "2")])
+
+    // It fails outright.
+    let failing = try await TapDesk.ready()
+    defer { failing.finish() }
+    let second = failing.tap(studioTwo)
+    await failing.observer.waitForObservation(1)
+    await failing.observer.fail()
+    await failing.commands.waitForCommands(1)
+    await failing.observer.waitForObservation(2)
+    await failing.observer.answer(testMap(onScreen: "2"))
+    #expect(await second.value.0 == .confirmed)
+}
+
+@MainActor
+@Test("a switch that landed is confirmed even when Spaceman reports some window would not move", .timeLimit(.minutes(1)))
+func windowOperationErrorDoesNotFailALandedSwitch() async throws {
     let desk = try await TapDesk.ready()
     defer { desk.finish() }
-
     let tap = desk.tap(studioTwo)
     await desk.observer.waitForObservation(1)
-    await desk.clock.waitForSleeper(deadline: .milliseconds(500))
-    await desk.clock.advance(to: .milliseconds(500))
-    #expect(await tap.value.0 == .switchFailed)
-    #expect(await desk.commands.sent.isEmpty)
+    await desk.observer.answer(testMap(onScreen: "1"))
+    await desk.observer.waitForObservation(2)
+    await desk.observer.answer(testMap(onScreen: "2"), lastError: "1 window operation failed")
+    #expect(await tap.value.0 == .confirmed)
+
+    // Not landed yet, and only a window would not move: keep watching.
+    let again = desk.tap(.workspace(display: "Studio", label: "1"), requestID: 4)
+    await desk.observer.waitForObservation(3)
+    await desk.observer.answer(testMap(onScreen: "2"))
+    await desk.observer.waitForObservation(4)
+    await desk.observer.answer(testMap(onScreen: "2"), lastError: "2 window operations failed")
+    await desk.observer.waitForObservation(5)
+    await desk.observer.answer(testMap(onScreen: "1"), lastError: "2 window operations failed")
+    #expect(await again.value.0 == .confirmed)
+    #expect(SpacemanHealthPresentation.isWindowOperationsError("12 window operations failed"))
+    #expect(!SpacemanHealthPresentation.isWindowOperationsError("No previous workspace"))
 }
 
 @MainActor

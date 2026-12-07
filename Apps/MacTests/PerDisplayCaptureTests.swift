@@ -151,3 +151,14 @@ func windowsBehindTiles() throws {
     #expect(evidence.windows[.init(row: .init(display: main, label: "3"), slotID: 33)]?.windowID == 33)
     #expect(evidence.focusedWindow?.windowID == 77)
 }
+
+@Test("the quick read before a tap sees the same on-screen workspaces and focus as a full map read")
+func baselineAgreesWithMapRead() throws {
+    for (setting, live) in [(true, PerDisplayFixtures.bothShowOne), (false, PerDisplayFixtures.mainOneSideSeven)] {
+        let map = try WorkspaceMapCapture(displaySalt: "session")
+            .capture(PerDisplayFixtures.input(perDisplay: setting, live: live)).map
+        let quick = TapLiveView(debugJSON: Data(live.utf8), displaySalt: "session")
+        #expect(quick == TapLiveView(map: map))
+        #expect(quick.focused != nil)
+    }
+}
