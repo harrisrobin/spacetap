@@ -16,6 +16,10 @@ A tile whose position is known but whose current window Spaceman cannot identify
 
 The companion’s last successful observation of Spaceman’s workspace state is too old to rely on. Spaceman can still answer a question about its tiling mode while workspace state is stale.
 
+**Workspace map unavailable**
+
+The paired iPad's status when Spaceman's workspace state is current but the Mac cannot supply a **live map**: its first map read of a watch failed, or its last successful read is 6 seconds old. Any map still in view is dimmed.
+
 **Pairing invitation**
 
 A short-lived invitation from a particular Mac that one iPad can redeem once to establish a pairing. The iPad can then reconnect to that Mac without a new invitation.

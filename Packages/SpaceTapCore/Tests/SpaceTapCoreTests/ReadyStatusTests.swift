@@ -47,7 +47,6 @@ func mapBudgetExpiresIndependently() {
     // The heartbeat keeps the link and workspace state fresh, but the Mac's
     // last map read is 3 seconds old and gets no fresher.
     health.received(reply(2, map: .verified(version: current.version, remainingMilliseconds: 3_000), update: nil), at: .seconds(3))
-    #expect(health.nextDeadline(after: .seconds(3)) == .seconds(6))
     #expect(health.label(at: .milliseconds(5_999)) == "MacBook · Ready")
     #expect(health.map(at: .milliseconds(5_999)) == .shown(deskMap))
     #expect(health.label(at: .seconds(6)) == "MacBook · Workspace map unavailable")

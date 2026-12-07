@@ -324,6 +324,9 @@ nonisolated private func scheduleTimeout(_ action: @escaping @Sendable () async 
 actor TestMapReader: LiveMapReading {
     private var continuations: [CheckedContinuation<LiveMapRead, Error>] = []
     private var readWaiters: [(UUID, Int, CheckedContinuation<Bool, Never>)] = []
+    /// Whether each read reused a health check's `ctl debug` result. The spec
+    /// asks for that sharing and the read count alone cannot show it, so a few
+    /// tests assert it on purpose despite the rule against asserting subprocess use.
     private(set) var sharedLiveStates: [Bool] = []
 
     var readCount: Int { sharedLiveStates.count }

@@ -110,7 +110,6 @@ final class SpacemanHealthPresentation {
     private let sessionID = UUID()
     private let mapReader: (any LiveMapReading)?
     private var mapReadTask: Task<Void, Never>?
-    private var mapReadReleasesReplyWaiters = false
     private var mapRevision: UInt64 = 0
     private var currentMap: LiveMapUpdate?
     private var currentIconSources: [String: URL] = [:]
@@ -138,7 +137,8 @@ final class SpacemanHealthPresentation {
         modeFreshnessBudget: Duration = .seconds(6),
         mapFreshness: Duration = .seconds(6),
         mapReader: (any LiveMapReading)? = nil,
-        session: any WorkspaceMapSessionSource = CurrentMacSessionSource(),
+        // No default: the real lock state must never leak into a test by accident.
+        session: any WorkspaceMapSessionSource,
         iconRenderer: any AppIconRendering = WorkspaceAppIconRenderer()
     ) {
         self.iconRenderer = iconRenderer
@@ -392,10 +392,6 @@ final class SpacemanHealthPresentation {
         if !locked, lockGeneration == mapLockGeneration {
             recordMapRead(result, at: finishedAt)
         }
-        if mapReadReleasesReplyWaiters {
-            mapReadReleasesReplyWaiters = false
-            for waiter in workspaceReplyWaiters.values { waiter.finish() }
-        }
     }
 
     private func recordMapRead(_ result: LiveMapRead?, at finishedAt: Duration) {
@@ -442,11 +438,11 @@ final class SpacemanHealthPresentation {
                     let liveState = try await source.queryWorkspaceState()
                     let observedAt = await clock.now()
                     guard let self, self.visibilityGeneration == generation else { return }
-                    // The map read shares this live state. A reply waiting for this
-                    // cycle then waits for the map too, within the same bound.
-                    let mapReadStarted = self.startMapRead(sharing: liveState)
-                    self.workspaceProbeFinished(generation: generation, releaseReplyWaiters: !mapReadStarted)
-                    if mapReadStarted { self.mapReadReleasesReplyWaiters = true }
+                    // The map read shares this live state. A waiting reply goes out
+                    // now and answers from the last finished map read, so this read
+                    // cannot delay it even if it stalls.
+                    self.startMapRead(sharing: liveState)
+                    self.workspaceProbeFinished(generation: generation)
                     self.workspaceProbeSucceeded(at: observedAt)
                 } catch {
                     guard self?.visibilityGeneration == generation else { return }
@@ -470,10 +466,9 @@ final class SpacemanHealthPresentation {
         }
     }
 
-    private func workspaceProbeFinished(generation: Int, releaseReplyWaiters: Bool = true) {
+    private func workspaceProbeFinished(generation: Int) {
         guard visibilityGeneration == generation else { return }
         workspaceProbeTask = nil
-        guard releaseReplyWaiters else { return }
         for waiter in workspaceReplyWaiters.values { waiter.finish() }
     }
 

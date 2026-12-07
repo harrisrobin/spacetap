@@ -28,7 +28,7 @@ func healthChangesPreserveRenderedMap() async throws {
     )
     let healthSource = TestHealthSource()
     let clock = TestHealthClock()
-    let health = SpacemanHealthPresentation(source: healthSource, clock: clock)
+    let health = SpacemanHealthPresentation(source: healthSource, clock: clock, session: TestSessionSource())
     let panel = WorkspaceMapWindowController(
         source: SinglePanelSnapshot(snapshot: snapshot),
         health: health,

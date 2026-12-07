@@ -53,8 +53,10 @@ public struct RemoteHealthReply: Codable, Equatable, Sendable {
         self.macLocked = macLocked
     }
 
+    /// The reply without its map, reporting the map unavailable so the iPad
+    /// says so rather than waiting for a map that cannot arrive.
     public func withoutMapUpdate() -> Self {
-        .init(requestID: requestID, sessionID: sessionID, workspace: workspace, mode: mode, map: map, macLocked: macLocked)
+        .init(requestID: requestID, sessionID: sessionID, workspace: workspace, mode: mode, map: .unavailable, macLocked: macLocked)
     }
 }
 

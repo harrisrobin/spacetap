@@ -28,7 +28,7 @@ Note these on the pull request with the results:
    `/Applications/Spaceman.app/Contents/MacOS/spaceman ctl status` reports `"mode":"automatic"`.
 3. On the Mac, put the keyboard focus in a text window you will type in, and
    close the companion's menu and **Workspace Map** window.
-4. Optional, for step 10's focus proof: from a second computer over SSH, run
+4. Optional, for step 11's focus proof: from a second computer over SSH, run
    `qa/desk_health_control.sh snapshot-focus before.json` now and
    `qa/desk_health_control.sh assert-focus before.json after.json` at the end, as
    the [health acceptance procedure](physical-ipad-health-acceptance.md) explains.
@@ -70,22 +70,28 @@ check" means within about 3 seconds.
    *Expect* the map to come back only with the current layout, never the one from
    before the lock first, and **MacBook · Ready** within a few seconds.
 8. **Quit the companion.** Choose **Quit Space Tap** in the Mac menu.
-   *Expect* **MacBook · Ready** for under 6 seconds, then **MacBook · Mac not
-   responding** at 6 seconds with the last map still visible but dimmed.
+   *Expect* **MacBook · Mac not responding** within 6 seconds, with the last map
+   still visible but dimmed. It may appear sooner, at the next health check,
+   because the closed listener refuses the connection.
 9. **Relaunch the companion.**
    *Expect* the map to stay dimmed until the new companion session's map arrives,
    then **MacBook · Ready**, undimmed, without pairing again.
-10. **Check the Mac kept its place.** Throughout steps 1 to 9, the iPad was only
+10. **Refresh the Mac's own map.** Choose **Show Workspace Map** in the Mac menu,
+    press **Refresh**, then close the window and click back into your text window.
+    *Expect* the map window to open and refresh without taking keyboard focus: the
+    frontmost app and the keyboard-focused window are the same before and after
+    **Refresh**.
+11. **Check the Mac kept its place.** Throughout steps 1 to 9, the iPad was only
     watching.
     *Expect* the Mac kept its frontmost app and keyboard-focused window the whole
     time: your typing went to the same window. With step 4 of the setup, the focus
     assertion passes.
-11. **Use the largest text.** In Settings › Accessibility › Display & Text Size ›
+12. **Use the largest text.** In Settings › Accessibility › Display & Text Size ›
     Larger Text, turn on Larger Accessibility Sizes and drag to the largest size.
     Return to the narrow panel.
     *Expect* the status still visible above the map, rows readable, and a row whose
     tiles outgrow the width scrolling sideways. Restore your text size afterwards.
-12. **Listen with VoiceOver.** Turn on VoiceOver and swipe through one row.
+13. **Listen with VoiceOver.** Turn on VoiceOver and swipe through one row.
     *Expect* each tile to read its workspace, app, position and state, for example
     "Workspace 3, Notes, 2 of 3, top right, focused". Two windows of one app read
     as two separate tiles.

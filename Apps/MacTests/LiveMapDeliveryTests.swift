@@ -257,3 +257,77 @@ func mapEvidenceAfterFailureAndSuccess() async throws {
     #expect(expired.map == .unavailable)
     #expect(expired.mapUpdate == nil)
 }
+
+@MainActor
+@Test("a reply waiting for a health check goes out when the check finishes, even if the check's own map read stalls", .timeLimit(.minutes(1)))
+func waitingReplyIgnoresItsCyclesStalledRead() async {
+    let source = TestHealthSource()
+    let clock = TestHealthClock()
+    let reader = TestMapReader()
+    let health = SpacemanHealthPresentation(source: source, clock: clock, mapReader: reader, session: TestSessionSource())
+    defer { health.remoteAccessRevoked(observerID: "ipad") }
+
+    _ = await health.remoteHealthRequested(requestID: 1, observerID: "ipad")
+    await reader.waitForRead(count: 1)
+    await clock.waitForTicker()
+    await reader.finishRead(with: testMap(onScreen: "1"))
+    await waitForFinishedMapReads(1, in: health)
+    await source.waitForWorkspaceProbe(count: 1)
+    await source.completeHealthProbe()
+    await reader.waitForRead(count: 2)
+    await reader.finishRead(with: testMap(onScreen: "1"))
+    await waitForFinishedMapReads(2, in: health)
+
+    await clock.advance(to: .milliseconds(1_500))
+    await source.waitForWorkspaceProbe(count: 2)
+    await source.completeHealthProbe()
+    await reader.waitForRead(count: 3)
+    await reader.finishRead(with: testMap(onScreen: "1"))
+    await waitForFinishedMapReads(3, in: health)
+
+    // The reply waits for the check due at 4.5 s. That check's map read never
+    // answers, and the clock never reaches the 1-second bound at 5.25 s.
+    await clock.advance(to: .milliseconds(4_250))
+    let waiting = Task { await health.remoteHealthRequested(requestID: 2, observerID: "ipad") }
+    await clock.waitForSleeper(deadline: .milliseconds(5_250))
+    await clock.advance(to: .milliseconds(4_500))
+    await source.waitForWorkspaceProbe(count: 3)
+    await source.completeHealthProbe()
+    await reader.waitForRead(count: 4)
+    let reply = await waiting.value
+    #expect(reply.workspace == .observed(remainingMilliseconds: 6_250))
+    #expect(reply.mapUpdate?.map == testMap(onScreen: "1"))
+}
+
+@Test("a map too large for one reply is left out and reported unavailable")
+func oversizedMapIsLeftOut() throws {
+    let names = (0..<40).map { "Application with a very long descriptive name number \($0)" }
+    let workspace = testMap(onScreen: "1", apps: names).displays[0].workspaces[0]
+    let map = WorkspaceMap(displays: (0..<10).map { display in
+        .init(name: "Display \(display)", workspaces: Array(repeating: workspace, count: 36))
+    })
+    let update = LiveMapUpdate(version: .init(sessionID: UUID(), revision: 1), map: map)
+    func response(_ update: LiveMapUpdate) -> PairingWireResponse {
+        .health(macID: "mac", macName: "MacBook", reply: .init(
+            requestID: 1, sessionID: update.version.sessionID,
+            workspace: .observed(remainingMilliseconds: 6_000), mode: .automatic(remainingMilliseconds: 6_000),
+            map: .verified(version: update.version, remainingMilliseconds: 6_000), mapUpdate: update
+        ))
+    }
+    #expect(try JSONEncoder().encode(response(update)).count > PairingWireLimits.reply)
+
+    guard case let .health(_, _, stripped) = MacPairingService.bounded(response(update)) else {
+        Issue.record("Expected a health reply")
+        return
+    }
+    #expect(stripped.mapUpdate == nil)
+    #expect(stripped.map == .unavailable)
+    #expect(stripped.workspace == .observed(remainingMilliseconds: 6_000))
+
+    let small = LiveMapUpdate(version: update.version, map: testMap(onScreen: "1"))
+    guard case let .health(_, _, kept) = MacPairingService.bounded(response(small)) else {
+        Issue.record("Expected a health reply")
+        return
+    }
+    #expect(kept.mapUpdate == small)
+}

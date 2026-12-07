@@ -181,3 +181,19 @@ private func waitUntil(_ condition: () -> Bool) async {
         try? await Task.sleep(for: .milliseconds(10))
     }
 }
+
+@MainActor
+@Test("an icon key that is not a plain token is never written to disk")
+func unsafeIconKeysAreRefused() throws {
+    let (icons, directory) = temporaryIconCache()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let escaped = directory.deletingLastPathComponent().appending(path: "x.png")
+    defer { try? FileManager.default.removeItem(at: escaped) }
+    let png = makeIconPNG()
+
+    #expect(!icons.store(png, for: "../x"))
+    #expect(!icons.store(png, for: "a/b"))
+    #expect(!icons.store(png, for: ""))
+    #expect(!FileManager.default.fileExists(atPath: escaped.path))
+    #expect(icons.store(png, for: "icon-v1-ok_key"))
+}

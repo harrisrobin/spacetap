@@ -6,7 +6,7 @@ import Testing
 func pauseReportOverridesWorkspaceHealth() async {
     let source = TestHealthSource()
     let clock = TestHealthClock()
-    let health = SpacemanHealthPresentation(source: source, clock: clock)
+    let health = SpacemanHealthPresentation(source: source, clock: clock, session: TestSessionSource())
 
     health.surfaceOpened(.menu)
     await source.waitForWorkspaceProbe(count: 1)
@@ -24,7 +24,7 @@ func pauseReportOverridesWorkspaceHealth() async {
 func repeatedPauseReportRenewsDeadline() async {
     let source = TestHealthSource()
     let clock = TestHealthClock()
-    let health = SpacemanHealthPresentation(source: source, clock: clock)
+    let health = SpacemanHealthPresentation(source: source, clock: clock, session: TestSessionSource())
 
     health.surfaceOpened(.menu)
     await source.waitForWorkspaceProbe(count: 1)
@@ -51,7 +51,7 @@ func repeatedPauseReportRenewsDeadline() async {
 func workspaceRepliesContinueAfterModeExpires() async {
     let source = TestHealthSource()
     let clock = TestHealthClock()
-    let health = SpacemanHealthPresentation(source: source, clock: clock)
+    let health = SpacemanHealthPresentation(source: source, clock: clock, session: TestSessionSource())
 
     health.surfaceOpened(.workspaceMap)
     await source.waitForWorkspaceProbe(count: 1)
@@ -80,7 +80,7 @@ func workspaceRepliesContinueAfterModeExpires() async {
 func transitionReportOverridesWorkspaceHealth(mode: String) async {
     let source = TestHealthSource()
     let clock = TestHealthClock()
-    let health = SpacemanHealthPresentation(source: source, clock: clock)
+    let health = SpacemanHealthPresentation(source: source, clock: clock, session: TestSessionSource())
 
     health.surfaceOpened(.menu)
     await source.waitForWorkspaceProbe(count: 1)
@@ -96,7 +96,7 @@ func transitionReportOverridesWorkspaceHealth(mode: String) async {
 func unknownModeReplacesKnownMode() async {
     let source = TestHealthSource()
     let clock = TestHealthClock()
-    let health = SpacemanHealthPresentation(source: source, clock: clock)
+    let health = SpacemanHealthPresentation(source: source, clock: clock, session: TestSessionSource())
 
     health.surfaceOpened(.menu)
     await source.waitForWorkspaceProbe(count: 1)
@@ -116,7 +116,7 @@ func unknownModeReplacesKnownMode() async {
 func queryErrorRetainsLastModeUntilExpiry() async {
     let source = TestHealthSource()
     let clock = TestHealthClock()
-    let health = SpacemanHealthPresentation(source: source, clock: clock)
+    let health = SpacemanHealthPresentation(source: source, clock: clock, session: TestSessionSource())
 
     health.surfaceOpened(.menu)
     await source.waitForWorkspaceProbe(count: 1)
@@ -140,7 +140,7 @@ func queryErrorRetainsLastModeUntilExpiry() async {
 func oldExpiryCannotClearLaterMode() async {
     let source = TestHealthSource()
     let clock = TestHealthClock()
-    let health = SpacemanHealthPresentation(source: source, clock: clock)
+    let health = SpacemanHealthPresentation(source: source, clock: clock, session: TestSessionSource())
 
     health.surfaceOpened(.menu)
     await source.waitForWorkspaceProbe(count: 1)

@@ -161,8 +161,8 @@ actor MacPairingService {
             ?? preferred.compactMap { hosts[$0.name] }.first
     }
 
-    /// A map too large for one reply is left out, so health still answers. The
-    /// iPad then keeps naming its older version and never reads **Ready** on it.
+    /// A map too large for one reply is left out, so health still answers, and
+    /// the reply reports the map unavailable.
     static func bounded(_ response: PairingWireResponse) -> PairingWireResponse {
         guard case let .health(macID, macName, reply) = response, reply.mapUpdate != nil,
               let size = try? JSONEncoder().encode(response).count,
