@@ -53,14 +53,15 @@ struct TapPanel {
     let sender: ControlledHealthSender
     let status: StatusRecorder
     let announcements: AnnouncementRecorder
+    let statusControl: StatusControl
 
     static func ready(_ update: LiveMapUpdate = tapUpdate(1, onScreen: "1")) async throws -> TapPanel {
         let clock = TestRemoteHealthClock()
         let sender = ControlledHealthSender()
-        let status = StatusRecorder()
+        let statusRecorder = StatusRecorder()
         let announcements = AnnouncementRecorder()
         let (window, view) = try hostedMapView(width: 600)
-        let controller = makeController(clock: clock, sender: sender, recorder: status)
+        let controller = makeController(clock: clock, sender: sender, recorder: statusRecorder)
         controller.mapDidChange = { presentation in
             switch presentation {
             case .hidden: view.show(nil)
@@ -77,14 +78,19 @@ struct TapPanel {
         }
         controller.announce = { announcements.record($0) }
         view.onTap = { controller.tap($0) }
+        let status = StatusControl()
+        view.onRefusedPress = { status.pulse() }
+        view.waitingDidChange = { previous.isWaiting = $0 }
+        // The slow-answer dim waits on the test's clock.
+        view.sleepFor = { [clock] duration in try await clock.sleep(until: clock.now + duration) }
         controller.start()
         await sender.waitForRequests(1)
         await clock.waitForSleep(at: .seconds(3))
         await sender.succeedRequest(1, response: verifiedResponse(requestID: 1, update))
-        await status.waitFor("MacBook · Ready")
+        await statusRecorder.waitFor("MacBook · Ready")
         return TapPanel(
             window: window, view: view, previous: previous, controller: controller, clock: clock,
-            sender: sender, status: status, announcements: announcements
+            sender: sender, status: statusRecorder, announcements: announcements, statusControl: status
         )
     }
 

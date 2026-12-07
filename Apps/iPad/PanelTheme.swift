@@ -116,7 +116,7 @@ final class PanelMotion {
         transition.type = .fade
         transition.duration = duration
         transition.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-        view.layer.add(transition, forKey: "crossFade")
+        view.layer.add(transition, forKey: kCATransition)
     }
 }
 

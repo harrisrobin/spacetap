@@ -14,8 +14,6 @@ final class LiveMapView: UIView {
     private var cardsByID: [String: LiveMapCards.Card] = [:]
     private var emptyLinesByID: [String: [LiveMapCards.EmptyLabel]] = [:]
     private var groupTitles: [String: String] = [:]
-    /// Items whose content changed in the update being applied: they cross-fade.
-    private var crossFading: Set<String> = []
     private(set) var cards: LiveMapCards?
     /// Supplies an app's icon by key once the iPad holds it.
     var icon: (String) -> UIImage? = { _ in nil }
@@ -73,8 +71,6 @@ final class LiveMapView: UIView {
 
         let cardRegistration = UICollectionView.CellRegistration<WorkspaceCardCell, String> { [weak self] cell, _, id in
             guard let self, let card = cardsByID[id] else { return }
-            let sameCard = cell.card?.id == id
-            if sameCard, crossFading.contains(id) { motion.crossFade(cell, duration: PanelTheme.Duration.mapChange) }
             cell.windowListMenu = { [weak self] card in self?.windowList(for: card) }
             cell.configure(card, icon: icon, taps: taps, presses: self, motion: motion)
             cell.isDimmed = isDimmed
@@ -82,9 +78,6 @@ final class LiveMapView: UIView {
         }
         let emptyRegistration = UICollectionView.CellRegistration<EmptyLineCell, String> { [weak self] cell, _, id in
             guard let self, let labels = emptyLinesByID[id] else { return }
-            if cell.labels.map(\.id) == labels.map(\.id), crossFading.contains(id) {
-                motion.crossFade(cell, duration: PanelTheme.Duration.mapChange)
-            }
             cell.configure(labels, taps: taps, presses: self, motion: motion)
             cell.isDimmed = isDimmed
             cell.isWaiting = isWaitingForAnswer
@@ -153,7 +146,6 @@ final class LiveMapView: UIView {
             cancelPress()
         }
         snapshot.reconfigureItems(changedCards + changedEmpties)
-        crossFading = Set(changedCards + changedEmpties)
         let structural = dataSource.snapshot().itemIdentifiers != snapshot.itemIdentifiers
             || dataSource.snapshot().sectionIdentifiers != snapshot.sectionIdentifiers
         // Tile frames and crowding follow the new cards even when no item moves.
@@ -165,7 +157,11 @@ final class LiveMapView: UIView {
         } else {
             dataSource.apply(snapshot, animatingDifferences: false)
         }
-        crossFading = []
+        // What changed in place cross-fades; nothing travels.
+        for id in changedCards + changedEmpties {
+            guard let indexPath = dataSource.indexPath(for: id), let cell = collectionView.cellForItem(at: indexPath) else { continue }
+            motion.crossFade(cell.contentView, duration: PanelTheme.Duration.mapChange)
+        }
         refreshHeadings()
         // A press never lands on something that moved.
         if let pressedControl, let pressedFrame {
