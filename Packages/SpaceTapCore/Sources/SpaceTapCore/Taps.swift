@@ -8,6 +8,8 @@ public enum TapTarget: Codable, Hashable, Sendable {
     /// One tile: show its workspace and focus that exact window. The slot only
     /// tells tiles apart; the Mac finds the window behind it.
     case tile(display: String, label: String, slotID: UInt64)
+    /// The workspace that had focus before, by Spaceman's own history.
+    case previousWorkspace
 }
 
 /// How a tap ended, as the Mac saw it.
@@ -47,6 +49,8 @@ public struct TapRequest: Codable, Equatable, Sendable {
         switch target {
         case let .workspace(display, label), let .tile(display, label, _):
             !display.isEmpty && display.utf8.count <= 128 && !label.isEmpty && label.utf8.count <= 8
+        case .previousWorkspace:
+            true
         }
     }
 }

@@ -47,6 +47,7 @@ func tapReply(
 struct TapPanel {
     let window: UIWindow
     let view: LiveMapView
+    let previous: PreviousWorkspaceButton
     let controller: RemoteHealthController
     let clock: TestRemoteHealthClock
     let sender: ControlledHealthSender
@@ -67,7 +68,13 @@ struct TapPanel {
             }
             view.layoutIfNeeded()
         }
-        controller.tapsDidChange = { view.showTaps($0); view.layoutIfNeeded() }
+        let previous = PreviousWorkspaceButton()
+        previous.onPress = { controller.tap(.previousWorkspace) }
+        controller.tapsDidChange = { taps in
+            view.showTaps(taps)
+            previous.show(taps)
+            view.layoutIfNeeded()
+        }
         controller.announce = { announcements.record($0) }
         view.onTap = { controller.tap($0) }
         controller.start()
@@ -76,7 +83,7 @@ struct TapPanel {
         await sender.succeedRequest(1, response: verifiedResponse(requestID: 1, update))
         await status.waitFor("MacBook · Ready")
         return TapPanel(
-            window: window, view: view, controller: controller, clock: clock,
+            window: window, view: view, previous: previous, controller: controller, clock: clock,
             sender: sender, status: status, announcements: announcements
         )
     }
@@ -435,4 +442,86 @@ func scrolledRowReachesTileUnderFinger() async throws {
     panel.press(try #require(hit as? LiveMapTileView))
     await panel.sender.waitForRequests(2)
     #expect(await panel.sender.tap(inRequest: 2)?.target == last.tapTarget)
+}
+
+@MainActor
+@Test("Previous Workspace sends one tap, stays highlighted while it is pending, and is enabled only at Ready", .timeLimit(.minutes(1)))
+func previousWorkspaceFromPanel() async throws {
+    let panel = try await TapPanel.ready()
+    defer { panel.close() }
+    #expect(panel.previous.isEnabled)
+    #expect(panel.previous.accessibilityLabel == "Previous Workspace")
+
+    panel.previous.sendActions(for: .touchUpInside)
+    #expect(panel.previous.isSelected)
+    #expect(!panel.previous.isEnabled)
+    #expect(try !panel.heading("2").isEnabled)
+    await panel.sender.waitForRequests(2)
+    #expect(await panel.sender.tap(inRequest: 2)?.target == .previousWorkspace)
+    panel.previous.sendActions(for: .touchUpInside)
+
+    await panel.sender.succeedRequest(2, response: tapReply(requestID: 2, outcome: .confirmed, tapUpdate(2, onScreen: "2")))
+    await panelCondition { panel.previous.isEnabled }
+    #expect(!panel.previous.isSelected)
+    #expect(await panel.sender.taps.count == 1)
+
+    // Silence: Mac not responding disables it.
+    await panel.clock.advance(to: .seconds(3))
+    await panel.sender.waitForRequests(3)
+    await panel.clock.advance(to: .seconds(6))
+    await panel.status.waitFor("MacBook · Mac not responding")
+    #expect(!panel.previous.isEnabled)
+}
+
+@MainActor
+@Test("in the narrowest panel with the largest text, Previous Workspace stays in the header, readable and at least 44 points")
+func previousWorkspaceInNarrowPanel() throws {
+    let scene = try #require(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+    let window = UIWindow(windowScene: scene)
+    window.frame = CGRect(x: 0, y: 0, width: 320, height: 700)
+    window.traitOverrides.preferredContentSizeCategory = .accessibilityExtraExtraExtraLarge
+    let panel = WorkspaceViewController()
+    window.rootViewController = panel
+    window.isHidden = false
+    defer { window.isHidden = true }
+    panel.statusLabel.text = "MacBook · Switch unconfirmed"
+    panel.showMap(.shown(tapMap(onScreen: "1")))
+    panel.showTaps(.init(enabled: true, pending: nil))
+    window.layoutIfNeeded()
+
+    let button = panel.previousWorkspace
+    #expect(!button.isHidden)
+    #expect(button.isEnabled)
+    let frame = button.convert(button.bounds, to: window)
+    let status = panel.statusLabel.convert(panel.statusLabel.bounds, to: window)
+    let map = panel.liveMap.convert(panel.liveMap.bounds, to: window)
+    #expect(frame.height >= 44)
+    #expect(frame.minX >= 0 && frame.maxX <= window.bounds.maxX)
+    #expect(status.maxY <= frame.minY)
+    #expect(frame.maxY <= map.minY)
+    // The largest text keeps the symbol in the header and the title one press away.
+    #expect(button.accessibilityLabel == "Previous Workspace")
+    #expect(button.showsLargeContentViewer)
+    #expect(button.largeContentTitle == "Previous Workspace")
+    #expect(map.height > 0)
+    #expect(panel.liveMap.cell(forWorkspace: "1") != nil)
+
+    // At a default size the title shows in full.
+    window.traitOverrides.preferredContentSizeCategory = .large
+    window.layoutIfNeeded()
+    button.updateConfiguration()
+    window.layoutIfNeeded()
+    #expect(button.configuration?.title == "Previous Workspace")
+    #expect(button.titleLabel?.isTruncated != true)
+}
+
+private extension UILabel {
+    var isTruncated: Bool {
+        guard let text, let font else { return false }
+        let needed = (text as NSString).boundingRect(
+            with: CGSize(width: bounds.width, height: .greatestFiniteMagnitude),
+            options: .usesLineFragmentOrigin, attributes: [.font: font], context: nil
+        )
+        return needed.height > bounds.height + 1
+    }
 }

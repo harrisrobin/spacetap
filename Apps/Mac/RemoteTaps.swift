@@ -10,9 +10,12 @@ nonisolated enum SpacemanTapCommand: Equatable, Sendable {
     /// The workspace holding this window-server window, on whichever display
     /// holds it, with that window focused.
     case switchTargetWindow(workspace: String, window: UInt32)
+    /// The **previous workspace**, by Spaceman's own focus history.
+    case backAndForth
 
     var arguments: [String] {
         switch self {
+        case .backAndForth: ["ctl", "back-and-forth"]
         case let .switchTarget(workspace): ["ctl", "switch-target", workspace]
         case let .switchTargetWindow(workspace, window): ["ctl", "switch-target", workspace, "--window", String(window)]
         }
@@ -198,6 +201,8 @@ extension SpacemanHealthPresentation {
                 command: .switchTargetWindow(workspace: label, window: window.windowID),
                 confirmation: .focused(display: display, label: label, window: window)
             )
+        case .previousWorkspace:
+            return TapPlan(command: .backAndForth, confirmation: .anotherWorkspace)
         }
     }
 
@@ -245,6 +250,9 @@ private struct TapPlan {
         case onScreen(display: String, label: String)
         /// The same, and that window has focus.
         case focused(display: String, label: String, window: PhysicalWindowIdentity)
+        /// A different workspace is on screen on some display, or focus sits
+        /// in a different workspace than just before the command.
+        case anotherWorkspace
     }
 
     let command: SpacemanTapCommand
@@ -257,6 +265,9 @@ private struct TapPlan {
         case let .focused(display, label, window):
             read.map.workspace(display: display, label: label)?.isOnScreen == true
                 && read.evidence.focusedWindow == window
+        case .anotherWorkspace:
+            read.map.onScreenRows != baseline.map.onScreenRows
+                || read.map.focusedRow.map { $0 != baseline.map.focusedRow } ?? false
         }
     }
 }
@@ -264,5 +275,22 @@ private struct TapPlan {
 nonisolated extension WorkspaceMap {
     func workspace(display: String, label: String) -> WorkspaceMapWorkspace? {
         displays.first { $0.id == display }?.workspaces.first { $0.label == label }
+    }
+
+    /// Every display's on-screen workspace.
+    var onScreenRows: Set<LiveMapRowKey> {
+        Set(displays.flatMap { display in
+            display.workspaces.filter(\.isOnScreen).map { LiveMapRowKey(display: display.id, label: $0.label) }
+        })
+    }
+
+    /// The workspace holding the focused tile, when the Mac identified one.
+    var focusedRow: LiveMapRowKey? {
+        for display in displays {
+            for workspace in display.workspaces where workspace.tiles.contains(where: \.isFocused) {
+                return LiveMapRowKey(display: display.id, label: workspace.label)
+            }
+        }
+        return nil
     }
 }
