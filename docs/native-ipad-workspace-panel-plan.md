@@ -124,7 +124,7 @@ Release each hold and verify that the iPad returns to **Workspace state current*
 
 ## Live workspace map on the paired iPad
 
-Below its status, the paired iPad shows the Mac’s **live map**: the same displays, workspaces and tiled windows as the Mac’s captured map, following the Mac on its own. Switch workspaces with the Mac keyboard and the iPad’s on-screen marker moves within one 3-second health check. The panel has no refresh button and shows no capture time. This slice is read-only, so nothing on the map responds to a tap yet. The Mac’s own map window stays a captured map.
+Below its status, the paired iPad shows the Mac’s **live map**: the same displays, workspaces and tiled windows as the Mac’s captured map, following the Mac on its own. Switch workspaces with the Mac keyboard and the iPad’s on-screen marker moves within one 3-second health check. The panel has no refresh button and shows no capture time. This slice is read-only, so nothing on the map responds to a tap yet. Taps arrive in the next slice. The Mac’s own map window stays a captured map.
 
 **Narrow layout.** Stack one labeled group per display. Give each workspace a row with its label, an **On screen** marker when it is that display’s visible workspace, and one app icon per tiled window in reading order, top to bottom and then left to right. Tiles whose top edges differ only by window gaps share a line. Mark the focused tile with an outline only when the Mac identified it. Two windows of one app sit in position order and get separate VoiceOver labels naming workspace, app, position and state, for example “Workspace 3, Notes, 2 of 3, top right, focused”. Keep the Mac map’s row vocabulary: **No tiled windows**, **Tile details unavailable**, **Window unavailable** (a dashed outline that keeps the tile’s place) and the **Fullscreen Layout** marker. A row scrolls sideways when its icons outgrow the window, text follows Dynamic Type, and the status stays pinned above the map. A collection view with a compositional list layout and a diffable data source keyed by workspace redraws only rows whose content changed. The wide diagram cards wait for a later slice.
 
@@ -139,6 +139,28 @@ Below its status, the paired iPad shows the Mac’s **live map**: the same displ
 **Mac locked.** Each health reply checks the same lock and console-session state that masks the Mac’s map window. When the Mac is locked or another user’s session is active, the reply says so and carries no map, the Mac skips map reads and forgets its live map, and the iPad hides the map, forgets it and shows **MacBook · Mac locked**. The map stays hidden through any silence that follows, while the label follows the link. Once unlocked, the Mac starts a fresh read, and the map returns only when an authenticated reply delivers it.
 
 **Desk check.** Fixture and simulator tests cover the timing. Before merging, run the [live map desk checklist](physical-ipad-live-map-checklist.md) on the physical iPad over Wi-Fi by hand: a keyboard workspace switch and a focus change each reach the panel within one health check, pause and resume leave the map undimmed, lock hides it and unlock restores it, quitting the companion dims it at 6 seconds and relaunching restores **Ready**, and the narrow panel stays readable beside another app with large text. The Mac keeps its frontmost app and keyboard-focused window whenever the iPad is only watching.
+
+## Taps and per-display workspaces
+
+From the narrow panel, a **tap** on a workspace row’s heading switches the Mac to that workspace and keeps its remembered focus. A tap on a tile switches to its workspace and focuses that exact window. A **Previous Workspace** button in the header returns to the workspace that had focus before, by Spaceman’s own history. This slice also makes the map correct when Spaceman runs **per-display workspaces**.
+
+**Both workspace modes.** Spaceman can give every display its own workspaces 1 to 10. The Mac reads that setting on every map read and builds each display’s rows to match. With it off, each workspace sits under its assigned display, as before. With it on, every connected display lists workspaces 1 to 10: the main display’s from the shared saved layouts, every other display’s from its own saved set, and named workspaces under their assigned display. Spaceman prints the same number for both displays’ workspaces, so the Mac places a visible tile by the display its frame sits on. Rows carry their display’s identity. Changing the setting or unplugging a display regroups the map on the next read. A display whose saved set cannot be found shows its on-screen workspace and marks its other rows **Tile details unavailable**.
+
+**When taps work.** Only at **Ready**, and one at a time. Every other status disables every target. A **Window unavailable** tile is never a target. Its row heading still is, and so are empty rows and rows whose tile details are unavailable.
+
+**View only.** The Mac marks each row as one Spaceman can be told to show, or not. As of Spaceman 0.3.9, `ctl switch-target` reaches every workspace when per-display workspaces are off. When they are on, it reaches the main display’s numbered workspaces and every named workspace, and no command names a numbered workspace on another display. Those rows are **view only**: visible, following the Mac, and not tappable. See [the decision record](adr/0003-rows-spaceman-cannot-address-are-view-only.md).
+
+**One command, sent once.** The Mac resolves a tap to `spaceman ctl switch-target WORKSPACE`, `switch-target WORKSPACE --slot ID` or `back-and-forth`, with fixed arguments. The iPad never builds Spaceman arguments. A tap carries a request ID, and the Mac never runs the same one twice. Neither device retries.
+
+**Confirmation.** Spaceman answers “queued” before anything moves. The Mac then reads Spaceman’s state until the workspace is on screen on its display and, for a tile, that tile has focus, or 2 seconds pass. For **Previous Workspace** it waits for a different workspace to come on screen or take focus. The reply carries the outcome together with health evidence and the new map. See [the decision record](adr/0002-a-tap-is-confirmed-by-what-the-mac-observes.md).
+
+**Outcome labels.** A **confirmed tap** leaves **Ready** in place. Otherwise one of three labels replaces **Ready** for 5 seconds or until the next tap: **Switch unconfirmed**, **Switch failed** or **Target changed**. Any status other than Ready shows as itself.
+
+**Stale targets.** The map sent to the iPad has no window identities. The Mac remembers which window stood behind each tile of the maps it recently sent. A tap names the map version the iPad held. If the tapped tile no longer holds the same window, the row is gone, or the map came from another companion session, the Mac sends nothing and answers **Target changed**. On the iPad, a map update that changes the target under a finger cancels the press, and tiles that did not change keep their controls.
+
+**Lock.** The Mac refuses taps while it is locked or another user’s session is active, and the iPad has no map to tap.
+
+**Desk check.** The owner runs `docs/physical-ipad-taps-checklist.md` on the physical iPad in the workspace mode their desk uses. Never change the Spaceman setting for a test: Spaceman moves windows when it changes. The 2-second confirmation window, the iPad’s 4-second wait and the 5-second label are provisional.
 
 ## Build order and proof
 

@@ -39,3 +39,35 @@ The paired iPad’s healthiest status. The Mac is answering, its view of Spacema
 **Mac locked**
 
 The Mac’s screen is locked or another user’s session is active. The **live map** stays hidden, and both devices forget it, until the Mac confirms the session is back and sends the map again.
+
+**Per-display workspaces**
+
+A Spaceman setting that gives every display its own workspaces 1 to 10, so a workspace number names a workspace only together with its display. With the setting off, each numbered workspace belongs to one display. A named workspace belongs to one display either way.
+
+**Tap**
+
+A request from the paired iPad to change what the Mac shows: select a workspace, select one tile, or return to the **previous workspace**. The Mac passes a tap to Spaceman at most once.
+
+**Confirmed tap**
+
+A **tap** whose result the Mac has seen in Spaceman’s own state: the workspace is on screen on its display and, for a tile, that tile has focus. Spaceman accepting the request is not confirmation.
+
+**Switch unconfirmed**
+
+The paired iPad’s status when a **tap** ended without confirmation: the Mac did not see the result in time, or no answer reached the iPad. The switch may or may not have happened. The tap is never sent again, and the **live map** shows what the Mac actually did.
+
+**Switch failed**
+
+The paired iPad’s status when Spaceman refused a **tap** or reported an error for it.
+
+**Target changed**
+
+The paired iPad’s status when the workspace or tile that was tapped was no longer what the iPad showed. Nothing is passed to Spaceman.
+
+**Previous workspace**
+
+The workspace that had focus before the current one, by Spaceman’s own history, so switches made with the Mac keyboard count.
+
+**View only**
+
+A row of the **live map** that accepts no **tap**, because Spaceman offers no command that names its workspace. With **per-display workspaces** on, the numbered workspaces of every display except the main one are view only.
