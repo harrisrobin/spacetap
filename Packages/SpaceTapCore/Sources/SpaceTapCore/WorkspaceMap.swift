@@ -17,12 +17,45 @@ public struct WorkspaceMapDisplay: Codable, Equatable, Sendable {
     public let id: String
     public let name: String
     public let workspaces: [WorkspaceMapWorkspace]
+    /// The rectangle this display's tile frames are normalized to, in the
+    /// Mac's points. Nil when Spaceman reported no usable frame, and in maps
+    /// from a companion that predates it: the iPad then draws 16 to 10.
+    public let size: WorkspaceMapDisplaySize?
 
     /// Without an `id`, the display is identified by its name.
-    public init(id: String? = nil, name: String, workspaces: [WorkspaceMapWorkspace]) {
+    public init(
+        id: String? = nil,
+        name: String,
+        size: WorkspaceMapDisplaySize? = nil,
+        workspaces: [WorkspaceMapWorkspace]
+    ) {
         self.id = id ?? name
         self.name = name
+        self.size = size
         self.workspaces = workspaces
+    }
+}
+
+/// A display's width and height in the Mac's points.
+public struct WorkspaceMapDisplaySize: Codable, Equatable, Hashable, Sendable {
+    public let width: Double
+    public let height: Double
+
+    /// Nil unless both sides are finite and positive.
+    public init?(width: Double, height: Double) {
+        guard width.isFinite, height.isFinite, width > 0, height > 0 else { return nil }
+        self.width = width
+        self.height = height
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let width = try container.decode(Double.self, forKey: .width)
+        let height = try container.decode(Double.self, forKey: .height)
+        guard let size = Self(width: width, height: height) else {
+            throw DecodingError.dataCorruptedError(forKey: .width, in: container, debugDescription: "display size must be positive")
+        }
+        self = size
     }
 }
 

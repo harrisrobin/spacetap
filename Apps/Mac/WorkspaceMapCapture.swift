@@ -212,7 +212,7 @@ public nonisolated struct WorkspaceMapCapture: Sendable {
         }
 
         let displays = displayOrder.map { display in
-            WorkspaceMapDisplay(id: opaque(display), name: display.name, workspaces: rows(display))
+            WorkspaceMapDisplay(id: opaque(display), name: display.name, size: display.size, workspaces: rows(display))
         }
         return (WorkspaceMapSnapshot(capturedAt: date, displays: displays), evidence)
     }
