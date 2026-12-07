@@ -8,7 +8,7 @@ How the iPad panel looks, lays itself out and moves. What a **tap** does and wha
 
 ![Four states: a slow tap with the rest dimmed, Switch failed, Spaceman paused, and Mac locked](design/panel-states.png)
 
-The pictures come from a web prototype, so they fix layout, colour and motion. The native panel uses the system font and system controls and tunes the last of the feel on a real iPad.
+The pictures come from a web prototype, so they fix layout, colour and motion. The native panel uses the system font and system controls and tunes the last of the feel on a real iPad. [Pictures of the built panel](#the-built-panel), drawn from test fixtures, are at the end of this page.
 
 ## What it is for
 
@@ -46,18 +46,20 @@ The panel is always dark, whatever the iPad's appearance setting. All text meets
 | amber | `#F3C26B` | a status that needs attention |
 | red | `#FF8177` | a failed switch |
 | text | `#F1F5F4` | labels, numbers, the focused tile's name |
-| secondary text | `#ECF5F3` at 62% | display names, tile names, the Mac's name |
+| secondary text | `#ECF5F3` at 62% | display names, tile names and initials, the Mac's name; at 80% on an on-screen or pending tile |
 | tertiary text | `#ECF5F3` at 50% | the empty line, “View only”, “Empty” |
 | glyph | `#ECF5F3` at 34% | the display-shape outline, dashed placeholders, the lock |
 | status surface | white at 4.5% | the status control |
 
-With Increase Contrast on: the hairline is white at 22%, secondary text 80%, tertiary text 66%, and the on-screen outline 3 points.
+With Increase Contrast on: the hairline is white at 22%, secondary text 80% (86% on an on-screen tile), tertiary text 66%, and the on-screen outline 3 points.
+
+Tertiary text sits only on the background, a card or the on-screen card, where it reaches 4.8 to 1; it never sits on a tile. A focused tile's name and initial are in the text colour.
 
 ## Type
 
 The system font throughout, sized through text styles so it follows the owner's text size.
 
-- **Workspace label:** 22 point bold, rounded design, tabular digits.
+- **Workspace label:** 22 point bold, rounded design, tabular digits. The header is 44 points, or the label's line height plus 16 when that is taller.
 - **On screen, View only:** 12 point semibold.
 - **Tile name:** 11 point medium, one line, cut at the end.
 - **Display name:** 14 point semibold.
@@ -94,7 +96,7 @@ card(d)    = diagram width + 2p   by   44 + diagram height + p
 tile       = its frame times the diagram, inset 1.5 on every side
 ```
 
-- **Wide:** groups sit side by side, 40 points apart, tops aligned. Group *d* is `columns(d)` cards wide. If the widest diagram would be under 150 points, use the stacked layout instead.
+- **Wide:** groups sit side by side, 40 points apart, tops aligned. Group *d* is `columns(d)` cards wide. If the widest diagram would be under 150 points, or the 94 point floor on a small display would push the groups past the panel's edge, use the stacked layout instead. At 900 points a 2560 by 1410 display beside a 1440 by 2530 one stacks for that reason; from 904 points they sit side by side.
 - **Otherwise:** groups stack, 26 points apart, and cards wrap within the content width. One display at any width uses this layout with `k = 3` from 500 points up.
 - **The 94 point floor** leaves room for two rows and two columns of 44 point targets. It can make a small card a little squarer than its display.
 - **A display with no size** is drawn at 16 to 10 and as wide as the widest display. A display's shape is clamped between 2.4 to 1 and 1 to 2.2.
@@ -116,24 +118,24 @@ At 1194 points wide with a 2560 by 1410 display and a 1440 by 2530 display, the 
 - **Keyboard focus:** the focused tile colour and ring, and its name in full white. Only when the Mac identified the focused window.
 - **Fullscreen Layout:** a small expand symbol after the label, in secondary text.
 - **View only:** no press feedback. On a card at least 132 points wide that is not on screen, “View only” at the header's trailing edge in tertiary text.
-- **Tile details unavailable:** a card with a dashed outline in place of its tiles. At regular and wide widths the words sit in the middle in tertiary text.
+- **Tile details unavailable:** a card with a dashed outline in place of its tiles. At regular and wide widths the words sit in the middle in tertiary text. At compact widths VoiceOver still says them.
 - **On screen with no tiles:** a card with “Empty” in the middle in tertiary text.
-- **Empty-line button:** the label on a tile-coloured capsule, a target of at least 44 by 44 points.
+- **Empty-line button:** the label on a tile-coloured capsule at least 30 points tall and 32 wide, centred in a target of at least 44 by 44 points. Targets sit side by side and wrap at the group's width. A view-only label has no capsule. The reference pictures show bare numbers here; the built panel keeps the capsule so a label reads as a button.
 
 ## Top bar
 
-- **Status control:** a capsule 44 points tall on the status surface: an 8 point dot with a soft halo, the Mac's name in secondary text, a separator, then the status words. Compact widths drop the Mac's name. The dot and words take the status's tone.
+- **Status control:** a capsule 44 points tall on the status surface: an 8 point dot with a soft halo, the Mac's name in secondary text, a separator, then the status words. Compact widths drop the Mac's name. The dot and words take the status's tone. While connecting the words are “Connecting…”; VoiceOver reads the whole status as before, “Connecting to MacBook…”.
 
 | Tone | Dot and words | Statuses |
 | --- | --- | --- |
 | ready | mint dot, words in text colour | Ready |
-| attention | amber | Spaceman paused and every other reported mode, Switch unconfirmed, Target changed, Mac not responding, workspace state stale or unavailable, Workspace map unavailable, tiling mode unknown |
+| attention | amber | Spaceman paused and every other reported mode, Switch unconfirmed, Target changed, Mac not responding, workspace state stale or unavailable, Workspace map unavailable, tiling mode unknown, Local Network access denied |
 | failure | red | Switch failed |
 | inactive | glyph-colour dot, secondary words | Mac locked, Connecting…, Checking Spaceman…, Workspace state current |
 
-- **Previous Workspace:** a tile-coloured capsule 44 points tall with a return arrow and “Previous”. Compact widths and accessibility text sizes show the arrow alone in a 44 point circle. VoiceOver says “Previous Workspace” either way, and holding it shows the title.
+- **Previous Workspace:** a tile-coloured capsule 44 points tall with a return arrow and “Previous”. Compact widths and accessibility text sizes show the arrow alone in a 44 point circle. VoiceOver says “Previous Workspace” either way, and holding it shows the title. When taps cannot work it shows at 40%; while another tap is pending it looks unchanged until the 400 ms dim.
 - **Mac locked:** no map and no Previous Workspace. A lock in the glyph colour, “Mac locked”, and “The map comes back when you unlock.” in the middle.
-- **Pairing and errors:** the same background, type and capsule buttons.
+- **Pairing and errors:** the same background, type and capsule buttons. While a paired panel has no map and is not locked, the status words also sit in the middle in secondary text.
 
 ## Motion
 
@@ -145,7 +147,7 @@ Motion confirms a touch or softens a change. It never delays a tap or a status.
 | A tap awaits its answer | The target keeps its pending colour. Every other target refuses presses at once and looks unchanged. If no answer comes within 400 ms, the others and Previous Workspace fade to 45% over 200 ms, and fade back when the answer arrives. |
 | The map changes: a confirmed tap, or a switch on the Mac keyboard | The outline, card and tile colours, markers and focus ring cross-fade in 180 ms. Nothing travels. |
 | The status changes | The dot and words cross-fade in 200 ms. |
-| A press on a target while the status is not Ready | The status control pulses once: up to 105% and brighter, and back, in 220 ms. Nothing is sent. |
+| A press on a target while the status is not Ready | The status control pulses once: up to 105% and brighter, and back, in 220 ms. Nothing is sent. A press while a tap is pending is refused without a pulse. |
 | Doubt about the map's accuracy | The map fades to 35% in 300 ms and back when trusted. |
 | A card appears or goes, or tiles change place | A spring of about 300 ms with no bounce. A new card fades in from 96%. A press never lands on something that moved. |
 | The map appears after being hidden | Cards fade in and rise 8 points, 35 ms apart, done within 450 ms. Taps work throughout. |
@@ -164,3 +166,20 @@ While the panel is the active scene and shows an undimmed map, the iPad does not
 - **VoiceOver** reads a display's name as a heading, then each card's header as a button with its markers (“Workspace 4, On screen”), each tile with its workspace, app, position and state, then the empty line. A crowded card's diagram reads as a button that opens its window list. A view-only header or label reads “View only” and dimmed. A map in doubt reads “Out of date” on every element.
 - **Text size:** type follows the owner's setting. A card's diagram keeps its size and its header grows with the label. At accessibility sizes tile names hide, “On screen” becomes the dot, and Previous Workspace shows its arrow alone.
 - **Colour is never the only signal:** on screen is also a thicker outline and words or a dot, and every status has words.
+
+## The built panel
+
+Drawn by the hosted tests from a fixture desk like the one in the reference pictures, with stand-in icons. `build/panel-screenshots` gets a fresh set on every test run.
+
+![The built panel full screen at 1194 points](design/built/panel-1194.png)
+
+<img src="design/built/panel-375.png" alt="The built panel at 375 points" width="280"> <img src="design/built/panel-320.png" alt="The built panel at 320 points" width="240">
+
+<img src="design/built/panel-state-slow-tap.png" alt="A slow tap: the pending tile lit, the rest dimmed" width="200"> <img src="design/built/panel-state-switch-failed.png" alt="Switch failed" width="200"> <img src="design/built/panel-state-paused.png" alt="Spaceman paused" width="200"> <img src="design/built/panel-state-locked.png" alt="Mac locked" width="200">
+
+Where the built panel differs from the reference pictures:
+
+- **Empty line:** capsule buttons where the pictures show bare numbers, as the page says.
+- **Top margin:** the top bar sits below the iPad's status bar, so it starts lower than in the pictures.
+- **Icons:** the fixtures use stand-in icons and app names; the real panel shows each app's own icon.
+

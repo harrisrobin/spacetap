@@ -116,6 +116,8 @@ func widthClasses() {
     // the panel's edge, so they stack; with a little more room they sit side by side.
     #expect(LiveMapLayout(width: 900, cards: two).widthClass == .regular)
     #expect(LiveMapLayout(width: 1000, cards: two).widthClass == .wide)
+    #expect(LiveMapLayout(width: 903, cards: two).widthClass == .regular)
+    #expect(LiveMapLayout(width: 904, cards: two).widthClass == .wide)
     // Two landscape displays at 900 points would draw under 150 points wide: stacked.
     #expect(LiveMapLayout(width: 900, cards: LiveMapCards(map: desks[2].map)).widthClass == .regular)
     #expect(LiveMapLayout(width: 1194, cards: two).widthClass == .wide)
