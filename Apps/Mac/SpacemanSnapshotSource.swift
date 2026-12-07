@@ -17,10 +17,13 @@ nonisolated struct LiveMapRead: Sendable {
     let map: WorkspaceMap
     /// Where to find the icon for each key the map names, and no other.
     let iconSources: [String: URL]
+    /// The windows behind the map's tiles. It never leaves the Mac.
+    let evidence: LiveMapEvidence
 
-    init(map: WorkspaceMap, iconSources: [String: URL] = [:]) {
+    init(map: WorkspaceMap, iconSources: [String: URL] = [:], evidence: LiveMapEvidence = .init()) {
         self.map = map
         self.iconSources = iconSources.filter { map.iconKeys.contains($0.key) }
+        self.evidence = evidence
     }
 }
 
@@ -42,7 +45,8 @@ nonisolated struct InstalledSpacemanMapReader: LiveMapReading {
     @concurrent
     func readMap(sharing liveState: SpacemanLiveState?) async throws -> LiveMapRead {
         let (input, iconSources) = try await captureInput(sharing: liveState)
-        return LiveMapRead(map: try WorkspaceMapCapture().capture(input).map, iconSources: iconSources)
+        let captured = try WorkspaceMapCapture().captureWithEvidence(input)
+        return LiveMapRead(map: captured.snapshot.map, iconSources: iconSources, evidence: captured.evidence)
     }
 
     @concurrent

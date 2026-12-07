@@ -1,4 +1,5 @@
 import CoreFoundation
+import CryptoKit
 import Foundation
 import SpaceTapCore
 
@@ -65,10 +66,54 @@ public nonisolated enum WorkspaceMapCaptureError: Error, Equatable {
     case invalidInput(String)
 }
 
+/// Identifies a row of the workspace map: its display's opaque identity and its label.
+nonisolated struct LiveMapRowKey: Hashable, Sendable {
+    let display: String
+    let label: String
+}
+
+/// Identifies a tile by its row and Spaceman slot.
+nonisolated struct LiveMapTileKey: Hashable, Sendable {
+    let row: LiveMapRowKey
+    let slotID: UInt64
+}
+
+/// What the Mac knows about a map but never sends: the window behind each
+/// tile that has a slot, and the focused window.
+nonisolated struct LiveMapEvidence: Equatable, Sendable {
+    var windows: [LiveMapTileKey: PhysicalWindowIdentity] = [:]
+    var focusedWindow: PhysicalWindowIdentity?
+}
+
+/// Opaque display identities, stable for the life of one companion process.
+/// They reveal nothing about the display beyond telling two apart.
+nonisolated enum DisplayIdentity {
+    static let processSalt = UUID().uuidString
+
+    static func opaque(_ spacemanID: String, salt: String) -> String {
+        let digest = Data(SHA256.hash(data: Data("\(salt)\n\(spacemanID)".utf8)).prefix(12))
+        return "display-" + digest.base64EncodedString()
+            .replacingOccurrences(of: "+", with: "-")
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "=", with: "")
+    }
+}
+
 public nonisolated struct WorkspaceMapCapture: Sendable {
-    public init() {}
+    private let displaySalt: String
+
+    public init() { displaySalt = DisplayIdentity.processSalt }
+
+    init(displaySalt: String) { self.displaySalt = displaySalt }
 
     public func capture(_ input: SpacemanCaptureInput, at date: Date = Date()) throws -> WorkspaceMapSnapshot {
+        try captureWithEvidence(input, at: date).snapshot
+    }
+
+    func captureWithEvidence(
+        _ input: SpacemanCaptureInput,
+        at date: Date = Date()
+    ) throws -> (snapshot: WorkspaceMapSnapshot, evidence: LiveMapEvidence) {
         let list = try object(input.workspaceListJSON, named: "workspace list")
         let config = try object(input.effectiveConfigJSON, named: "effective config")
         let live = try LiveWorkspaceProjection(
@@ -82,12 +127,14 @@ public nonisolated struct WorkspaceMapCapture: Sendable {
             try? object($0, named: "workspace state")
         }
 
-        let requestedOrder = ((config["settings"] as? [String: Any])?["workspace_order"] as? [Any] ?? [])
-            .compactMap(WorkspaceID.init)
+        let settings = config["settings"] as? [String: Any]
+        // Absent before Spaceman 0.3.9 and off by default.
+        let perDisplay = settings?["per_display_workspaces"] as? Bool ?? false
+        let requestedOrder = (settings?["workspace_order"] as? [Any] ?? []).compactMap(WorkspaceID.init)
         let entries = listed.compactMap(Route.init)
         let routeIDs = entries.map(\.workspace)
         let liveIDs = live.visibleWorkspaceIDs
-        let orderedIDs = requestedOrder
+        var orderedIDs = requestedOrder
             + routeIDs.filter { !requestedOrder.contains($0) }
             + liveIDs.filter { !requestedOrder.contains($0) && !routeIDs.contains($0) }
 
@@ -97,56 +144,130 @@ public nonisolated struct WorkspaceMapCapture: Sendable {
             return live.resolve(selector: selector)
         }
 
-        var displayOrder: [LiveWorkspaceProjection.Display] = []
-        for id in orderedIDs {
-            guard let display = resolvedDisplay(for: id) else { continue }
-            guard !displayOrder.contains(where: { $0.identity == display.identity })
-            else { continue }
-            displayOrder.append(display)
+        var evidence = LiveMapEvidence(focusedWindow: live.focusedWindow)
+        let mainSet = state.map { SavedWorkspaceSet(values: $0, allowsLegacy: true) }
+        let applications = input.applications
+
+        let displayOrder: [LiveWorkspaceProjection.Display]
+        let rows: (LiveWorkspaceProjection.Display) -> [WorkspaceMapWorkspace]
+        if perDisplay, let main = live.mainDisplay {
+            // Every display has its own workspaces 1 to 10, and Spaceman prints
+            // the same numbers for all of them. Named workspaces keep their display.
+            for number in 1...10 {
+                if let id = WorkspaceID(number), !orderedIDs.contains(id) { orderedIDs.append(id) }
+            }
+            displayOrder = [main] + live.connectedDisplays.filter { $0.identity != main.identity }
+            let pools = (state?["display_pools"] as? [Any] ?? []).compactMap { $0 as? [String: Any] }
+            rows = { display in
+                let saved = display.identity == main.identity
+                    ? mainSet
+                    : live.pool(for: display, in: pools).map { SavedWorkspaceSet(values: $0, allowsLegacy: false) }
+                return orderedIDs.compactMap { id in
+                    if id.isNumbered {
+                        // `switch-target N` always names the main display's workspace N.
+                        return row(
+                            id, on: display, applications: applications, live: live, withinDisplay: true,
+                            saved: saved, acceptsTaps: display.identity == main.identity,
+                            displayID: opaque(display), evidence: &evidence
+                        )
+                    }
+                    guard resolvedDisplay(for: id)?.identity == display.identity else { return nil }
+                    return row(
+                        id, on: display, applications: applications, live: live, withinDisplay: true,
+                        saved: mainSet, acceptsTaps: true,
+                        displayID: opaque(display), evidence: &evidence
+                    )
+                }
+            }
+        } else {
+            var order: [LiveWorkspaceProjection.Display] = []
+            for id in orderedIDs {
+                guard let display = resolvedDisplay(for: id) else { continue }
+                guard !order.contains(where: { $0.identity == display.identity }) else { continue }
+                order.append(display)
+            }
+            displayOrder = order
+            rows = { display in
+                orderedIDs.compactMap { id in
+                    guard resolvedDisplay(for: id)?.identity == display.identity else { return nil }
+                    return row(
+                        id, on: display, applications: applications, live: live, withinDisplay: false,
+                        saved: mainSet, acceptsTaps: true,
+                        displayID: opaque(display), evidence: &evidence
+                    )
+                }
+            }
         }
 
         let displays = displayOrder.map { display in
-            let workspaces = orderedIDs.compactMap { id -> WorkspaceMapWorkspace? in
-                guard resolvedDisplay(for: id)?.identity == display.identity
-                else { return nil }
-                let index = id.index
-                let saved = workspaceDetail(index: index, state: state, applications: input.applications)
-                if let visible = live.visibleWorkspace(id, on: display) {
-                    return WorkspaceMapWorkspace(
-                        label: id.label,
-                        tileDetailsAvailable: true,
-                        tiles: visible.tiles(
-                            applications: input.applications,
-                            savedSlotIDs: savedSlotIDs(index: index, state: state)
-                        ),
-                        isOnScreen: true,
-                        isFullscreenLayout: visible.isFullscreenLayout
-                    )
-                }
-                return WorkspaceMapWorkspace(
-                    label: id.label,
-                    tileDetailsAvailable: saved != nil,
-                    tiles: saved ?? [],
-                    isOnScreen: false,
-                    isFullscreenLayout: savedFullscreenLayout(index: index, state: state)
-                )
-            }
-            return WorkspaceMapDisplay(name: display.name, workspaces: workspaces)
+            WorkspaceMapDisplay(id: opaque(display), name: display.name, workspaces: rows(display))
         }
-        return WorkspaceMapSnapshot(capturedAt: date, displays: displays)
+        return (WorkspaceMapSnapshot(capturedAt: date, displays: displays), evidence)
+    }
+
+    private func opaque(_ display: LiveWorkspaceProjection.Display) -> String {
+        DisplayIdentity.opaque(display.identity, salt: displaySalt)
+    }
+
+    /// One workspace's row on one display: its live tiles when it is that
+    /// display's on-screen workspace, otherwise the tiles of its saved layout.
+    private func row(
+        _ id: WorkspaceID,
+        on display: LiveWorkspaceProjection.Display,
+        applications: [SpacemanApplication],
+        live: LiveWorkspaceProjection,
+        withinDisplay: Bool,
+        saved: SavedWorkspaceSet?,
+        acceptsTaps: Bool,
+        displayID: String,
+        evidence: inout LiveMapEvidence
+    ) -> WorkspaceMapWorkspace {
+        let key = LiveMapRowKey(display: displayID, label: id.label)
+        let index = id.index
+        if let visible = live.visibleWorkspace(id, on: display, withinDisplay: withinDisplay) {
+            let tiles = visible.tiles(
+                applications: applications,
+                savedSlotIDs: savedSlotIDs(index: index, in: saved)
+            )
+            for (tile, window) in tiles {
+                if let slot = tile.slotID, let window { evidence.windows[.init(row: key, slotID: slot)] = window }
+            }
+            return WorkspaceMapWorkspace(
+                label: id.label,
+                tileDetailsAvailable: true,
+                tiles: tiles.map(\.tile),
+                isOnScreen: true,
+                isFullscreenLayout: visible.isFullscreenLayout,
+                acceptsTaps: acceptsTaps
+            )
+        }
+        let detail = workspaceDetail(index: index, in: saved, applications: applications)
+        for (tile, window) in detail ?? [] {
+            if let slot = tile.slotID, let window { evidence.windows[.init(row: key, slotID: slot)] = window }
+        }
+        return WorkspaceMapWorkspace(
+            label: id.label,
+            tileDetailsAvailable: detail != nil,
+            tiles: detail?.map(\.tile) ?? [],
+            isOnScreen: false,
+            isFullscreenLayout: savedFullscreenLayout(index: index, in: saved),
+            acceptsTaps: acceptsTaps
+        )
     }
 
     private func workspaceDetail(
         index: Int,
-        state: [String: Any]?,
+        in saved: SavedWorkspaceSet?,
         applications: [SpacemanApplication]
-    ) -> [WorkspaceMapTile]? {
-        guard let state, let allSlots = state["slots"] as? [Any] else { return nil }
+    ) -> [(tile: WorkspaceMapTile, window: PhysicalWindowIdentity?)]? {
+        guard let saved, let allSlots = saved.values["slots"] as? [Any] else { return nil }
+        let state = saved.values
+        let hasLayouts = state.keys.contains("layouts")
         // Spaceman saves only up to its last non-empty workspace (at least the ten
         // numbered ones) and restores a missing entry as an empty layout.
         guard index < allSlots.count else {
             // A legacy file has no layouts; a current one saves both arrays at the same length.
-            if state.keys.contains("layouts") {
+            if hasLayouts {
                 guard (state["layouts"] as? [Any])?.count == allSlots.count else { return nil }
             }
             return []
@@ -155,29 +276,32 @@ public nonisolated struct WorkspaceMapCapture: Sendable {
 
         let frames: [UInt64: WorkspaceMapFrame]
         do {
-            if state.keys.contains("layouts") {
+            if hasLayouts {
                 guard let layouts = state["layouts"] as? [Any] else { return nil }
                 guard index < layouts.count else { return nil }
                 frames = try layoutFrames(layouts[index])
-            } else {
+            } else if saved.allowsLegacy {
                 let axes = state["axes"] as? [Any]
                 let axis = axes.flatMap { index < $0.count ? $0[index] as? String : nil } ?? "horizontal"
                 frames = try legacyFrames(savedSlots, axis: axis)
+            } else {
+                // A display's own saved set omits its layouts only when it has none.
+                guard savedSlots.isEmpty else { return nil }
+                frames = [:]
             }
             let slots = try savedSlots.map(savedSlot)
             guard Set(slots.map(\.slotID)) == Set(frames.keys), slots.count == frames.count else { return nil }
+            let fullscreen = savedFullscreenLayout(index: index, in: saved)
             return slots.compactMap { slot in
                 guard let splitFrame = frames[slot.slotID] else { return nil }
-                let descriptor = slot.incarnation.flatMap(applications.running)
-                let frame = savedFullscreenLayout(index: index, state: state)
-                    ? WorkspaceMapFrame(x: 0, y: 0, width: 1, height: 1)
-                    : splitFrame
-                return WorkspaceMapTile(
+                let descriptor = slot.window.flatMap { applications.running($0.app) }
+                let frame = fullscreen ? WorkspaceMapFrame(x: 0, y: 0, width: 1, height: 1) : splitFrame
+                return (WorkspaceMapTile(
                     slotID: slot.slotID,
                     app: descriptor?.mapApp,
                     frame: frame,
                     isFocused: false
-                )
+                ), slot.window)
             }
         } catch {
             return nil
@@ -194,18 +318,18 @@ public nonisolated struct WorkspaceMapCapture: Sendable {
             guard let previous = binding["previous"] as? [String: Any],
                   PhysicalWindowIdentity(previous) != nil
             else { throw WorkspaceMapCaptureError.invalidInput("invalid unresolved slot") }
-            return SavedTile(slotID: slot, incarnation: nil)
+            return SavedTile(slotID: slot, window: nil)
         }
         guard state == "bound", let window = PhysicalWindowIdentity(binding)
         else { throw WorkspaceMapCaptureError.invalidInput("invalid bound slot") }
-        return SavedTile(slotID: slot, incarnation: window.app)
+        return SavedTile(slotID: slot, window: window)
     }
 
     private func savedSlotIDs(
         index: Int,
-        state: [String: Any]?
+        in saved: SavedWorkspaceSet?
     ) -> [PhysicalWindowIdentity: UInt64] {
-        guard let allSlots = state?["slots"] as? [Any],
+        guard let allSlots = saved?.values["slots"] as? [Any],
               index < allSlots.count,
               let slots = allSlots[index] as? [[String: Any]]
         else { return [:] }
@@ -303,8 +427,8 @@ public nonisolated struct WorkspaceMapCapture: Sendable {
         return result
     }
 
-    private func savedFullscreenLayout(index: Int, state: [String: Any]?) -> Bool {
-        guard let values = state?["fullscreen_layout"] as? [Any], index < values.count else { return false }
+    private func savedFullscreenLayout(index: Int, in saved: SavedWorkspaceSet?) -> Bool {
+        guard let values = saved?.values["fullscreen_layout"] as? [Any], index < values.count else { return false }
         return values[index] as? Bool ?? false
     }
 }
@@ -321,9 +445,11 @@ private nonisolated struct Route {
     }
 }
 
-nonisolated struct WorkspaceID: Equatable, Hashable {
+nonisolated struct WorkspaceID: Equatable, Hashable, Sendable {
     let label: String
     let index: Int
+
+    var isNumbered: Bool { index < 10 }
 
     init?(_ raw: Any?) {
         if let number = raw as? Int, (1...10).contains(number) {
@@ -341,14 +467,24 @@ nonisolated struct WorkspaceID: Equatable, Hashable {
     }
 }
 
-nonisolated struct AppIncarnation: Equatable, Hashable {
+nonisolated struct AppIncarnation: Equatable, Hashable, Sendable {
     let pid: Int
     let launchedAt: UInt64
 }
 
 private nonisolated struct SavedTile {
     let slotID: UInt64
-    let incarnation: AppIncarnation?
+    /// Nil for a slot whose window Spaceman can no longer identify.
+    let window: PhysicalWindowIdentity?
+}
+
+/// The saved slots and layouts of one set of workspaces: the main display's
+/// and named workspaces at the top of Spaceman's state file, or one other
+/// display's own pool when per-display workspaces are on.
+private nonisolated struct SavedWorkspaceSet {
+    let values: [String: Any]
+    /// Only the top-level set predates saved layouts.
+    let allowsLegacy: Bool
 }
 
 nonisolated func uint(_ raw: Any?) -> UInt64? {

@@ -100,6 +100,12 @@ final class LiveMapView: UIView {
     func cell(forRow id: String) -> LiveMapRowCell? {
         dataSource.indexPath(for: id).flatMap { collectionView.cellForItem(at: $0) as? LiveMapRowCell }
     }
+
+    /// The cell of a workspace's row, on a named display or the first that lists it.
+    func cell(forWorkspace label: String, onDisplay display: String? = nil) -> LiveMapRowCell? {
+        let row = rows?.rows.first { $0.label == label && (display == nil || $0.displayID == display) }
+        return row.flatMap { cell(forRow: $0.id) }
+    }
 }
 
 final class LiveMapRowCell: UICollectionViewListCell {

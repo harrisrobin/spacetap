@@ -1,7 +1,7 @@
 import Foundation
 import SpaceTapCore
 
-nonisolated struct PhysicalWindowIdentity: Equatable, Hashable {
+nonisolated struct PhysicalWindowIdentity: Equatable, Hashable, Sendable {
     let app: AppIncarnation
     let windowID: UInt32
 
@@ -43,12 +43,14 @@ nonisolated struct LiveWorkspaceProjection {
 
         var isFullscreenLayout: Bool { display.isFullscreenLayout }
 
+        /// Each tile with the window behind it, nil for a layout position whose
+        /// window Spaceman cannot identify.
         func tiles(
             applications: [SpacemanApplication],
             savedSlotIDs: [PhysicalWindowIdentity: UInt64]
-        ) -> [WorkspaceMapTile] {
+        ) -> [(tile: WorkspaceMapTile, window: PhysicalWindowIdentity?)] {
             var remainingLayout = Array(display.layout.indices)
-            var placed: [(Int, WorkspaceMapTile)] = []
+            var placed: [(Int, WorkspaceMapTile, PhysicalWindowIdentity?)] = []
 
             for tile in rawTiles {
                 let normalized = tile.frame.normalized(to: display.frame)
@@ -62,7 +64,7 @@ nonisolated struct LiveWorkspaceProjection {
                     app: application?.mapApp,
                     frame: normalized,
                     isFocused: tile.window == focused
-                )))
+                ), tile.window))
             }
 
             for index in remainingLayout {
@@ -71,9 +73,9 @@ nonisolated struct LiveWorkspaceProjection {
                     app: nil,
                     frame: display.layout[index],
                     isFocused: false
-                )))
+                ), nil))
             }
-            return placed.sorted { $0.0 < $1.0 }.map(\.1)
+            return placed.sorted { $0.0 < $1.0 }.map { ($0.1, $0.2) }
         }
     }
 
@@ -175,13 +177,39 @@ nonisolated struct LiveWorkspaceProjection {
 
     var visibleWorkspaceIDs: [WorkspaceID] { displays.compactMap(\.workspace) }
 
-    func visibleWorkspace(_ workspace: WorkspaceID, on display: Display) -> VisibleWorkspace? {
+    /// Displays in the order Spaceman reports them.
+    var connectedDisplays: [Display] { displays }
+
+    var mainDisplay: Display? { displays.first(where: \.isMain) }
+
+    var focusedWindow: PhysicalWindowIdentity? { focused }
+
+    /// `withinDisplay` keeps only tiles whose centre lies on the display: with
+    /// per-display workspaces on, two displays can both show a Workspace 1.
+    func visibleWorkspace(_ workspace: WorkspaceID, on display: Display, withinDisplay: Bool = false) -> VisibleWorkspace? {
         guard display.workspace == workspace else { return nil }
         return VisibleWorkspace(
             display: display,
-            rawTiles: tiles.filter { $0.workspace == workspace },
+            rawTiles: tiles.filter { tile in
+                tile.workspace == workspace && (!withinDisplay || display.frame.containsCentre(of: tile.frame))
+            },
             focused: focused
         )
+    }
+
+    /// The saved workspaces Spaceman keeps for one display other than the main
+    /// one, found by the selector it saved them under.
+    func pool(for display: Display, in pools: [[String: Any]]) -> [String: Any]? {
+        pools.first { pool in
+            switch pool["selector"] {
+            case let name as String:
+                name == "Secondary" && displays.first(where: { !$0.isMain })?.identity == display.identity
+            case let selector as [String: Any]:
+                (selector["Preferred"] as? String).map { $0 == display.id || $0 == display.name } ?? false
+            default:
+                false
+            }
+        }
     }
 }
 
@@ -220,6 +248,12 @@ nonisolated private extension WorkspaceMapFrame {
             width: width / display.width,
             height: height / display.height
         )
+    }
+
+    func containsCentre(of other: WorkspaceMapFrame) -> Bool {
+        let centreX = other.x + other.width / 2
+        let centreY = other.y + other.height / 2
+        return centreX >= x && centreX < x + width && centreY >= y && centreY < y + height
     }
 
     func distance(to other: WorkspaceMapFrame) -> Double {

@@ -108,18 +108,18 @@ func unchangedRowDoesNotRedraw() throws {
 
     view.show(LiveMapRows(map: deskMap(onScreen: "3")))
     view.layoutIfNeeded()
-    let builtIn = try #require(view.cell(forRow: "D"))
+    let builtIn = try #require(view.cell(forWorkspace: "D"))
     let builtInTiles = builtIn.tileViews
-    let studio = try #require(view.cell(forRow: "3"))
+    let studio = try #require(view.cell(forWorkspace: "3"))
     #expect(studio.headingText == "Workspace 3 · On screen")
     #expect(studio.tileViews.map(\.tile.initial) == ["N", "N", "M"])
 
     view.show(LiveMapRows(map: deskMap(onScreen: "1")))
     view.layoutIfNeeded()
-    #expect(view.cell(forRow: "D") === builtIn)
-    #expect(view.cell(forRow: "D")?.tileViews == builtInTiles)
-    #expect(view.cell(forRow: "3")?.headingText == "Workspace 3")
-    #expect(view.cell(forRow: "1")?.headingText == "Workspace 1 · On screen")
+    #expect(view.cell(forWorkspace: "D") === builtIn)
+    #expect(view.cell(forWorkspace: "D")?.tileViews == builtInTiles)
+    #expect(view.cell(forWorkspace: "3")?.headingText == "Workspace 3")
+    #expect(view.cell(forWorkspace: "1")?.headingText == "Workspace 1 · On screen")
 }
 
 @MainActor
@@ -163,12 +163,12 @@ func tileVoiceOverLabels() throws {
 
     view.show(LiveMapRows(map: map))
     view.layoutIfNeeded()
-    let row = try #require(view.cell(forRow: "3"))
+    let row = try #require(view.cell(forWorkspace: "3"))
     #expect(row.tileViews.map(\.accessibilityLabel) == [
         "Workspace 3, Notes, 1 of 2, left, focused",
         "Workspace 3, Window unavailable, 2 of 2, right",
     ])
-    #expect(view.cell(forRow: "4")?.detailText == "Tile details unavailable")
+    #expect(view.cell(forWorkspace: "4")?.detailText == "Tile details unavailable")
 }
 
 @MainActor
@@ -200,7 +200,7 @@ func narrowPanelWithLargeText() throws {
     #expect(status.minY >= window.safeAreaInsets.top)
     #expect(status.maxY <= map.minY)
     #expect(status.maxX <= window.bounds.maxX)
-    let row = try #require(panel.liveMap.cell(forRow: "1"))
+    let row = try #require(panel.liveMap.cell(forWorkspace: "1"))
     #expect(row.tilesScroll)
 }
 
@@ -357,4 +357,46 @@ func lockHidesMapUntilUnlockedDelivery() async {
     await sender.succeedRequest(4, response: verifiedResponse(requestID: 4, update(2, onScreen: "1")))
     await recorder.waitFor("MacBook · Ready", count: 2)
     #expect(maps.last == .shown(deskMap(onScreen: "1")))
+}
+
+/// Per-display workspaces: two displays both list a Workspace 1, each on screen.
+private func perDisplayMap(sideFocus: Bool) -> WorkspaceMap {
+    WorkspaceMap(displays: [
+        .init(id: "display-a", name: "Studio", workspaces: [
+            .init(label: "1", tileDetailsAvailable: true, tiles: [tile("Mail", slot: 11, x: 0, y: 0, width: 1, height: 1)],
+                  isOnScreen: true, isFullscreenLayout: false),
+            .init(label: "2", tileDetailsAvailable: true, tiles: [], isOnScreen: false, isFullscreenLayout: false),
+        ]),
+        .init(id: "display-b", name: "Side", workspaces: [
+            .init(label: "1", tileDetailsAvailable: true,
+                  tiles: [tile("Linear", slot: 71, x: 0, y: 0, width: 1, height: 1, focused: sideFocus)],
+                  isOnScreen: true, isFullscreenLayout: false, acceptsTaps: false),
+            .init(label: "2", tileDetailsAvailable: false, tiles: [], isOnScreen: false, isFullscreenLayout: false, acceptsTaps: false),
+        ]),
+    ])
+}
+
+@MainActor
+@Test("two displays each list their own Workspace 1, and an unchanged row keeps its cell when the other updates")
+func sameLabelOnTwoDisplays() throws {
+    let (window, view) = try hostedMapView(width: 320)
+    defer { window.isHidden = true }
+
+    view.show(LiveMapRows(map: perDisplayMap(sideFocus: false)))
+    view.layoutIfNeeded()
+    #expect(view.rows?.transcript == [
+        "Studio", "Workspace 1 · On screen: M", "Workspace 2: No tiled windows",
+        "Side", "Workspace 1 · On screen · View only: L", "Workspace 2 · View only: Tile details unavailable",
+    ])
+    let studioOne = try #require(view.cell(forWorkspace: "1", onDisplay: "display-a"))
+    let sideOne = try #require(view.cell(forWorkspace: "1", onDisplay: "display-b"))
+    #expect(studioOne !== sideOne)
+    #expect(sideOne.headingText == "Workspace 1 · On screen · View only")
+    let studioTiles = studioOne.tileViews
+
+    view.show(LiveMapRows(map: perDisplayMap(sideFocus: true)))
+    view.layoutIfNeeded()
+    #expect(view.cell(forWorkspace: "1", onDisplay: "display-a") === studioOne)
+    #expect(studioOne.tileViews == studioTiles)
+    #expect(view.cell(forWorkspace: "1", onDisplay: "display-b")?.tileViews.map(\.tile.isFocused) == [true])
 }
