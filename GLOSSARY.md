@@ -30,8 +30,8 @@ A **workspace map** that follows the Mac on its own while someone is watching it
 
 **Ready**
 
-The paired iPad’s healthiest status. The Mac is answering, its view of Spaceman is current with automatic tiling confirmed, and the iPad holds the **live map** from the companion’s current session.
+The paired iPad’s healthiest status. The Mac is answering, its view of Spaceman is current with automatic tiling confirmed, its last **live map** read is under 6 seconds old, and the iPad holds that map from the companion’s current session.
 
 **Mac locked**
 
-The Mac’s screen is locked or another user’s session is active. The **live map** stays hidden until the Mac confirms the session is back.
+The Mac’s screen is locked or another user’s session is active. The **live map** stays hidden, and both devices forget it, until the Mac confirms the session is back and sends the map again.
