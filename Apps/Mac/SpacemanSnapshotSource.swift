@@ -1,42 +1,96 @@
 import AppKit
 import Darwin
 import Foundation
+import SpaceTapCore
 
 nonisolated protocol WorkspaceMapSnapshotSource: Sendable {
     func capture() async throws -> WorkspaceMapSnapshot
 }
+
+/// Spaceman's live report from one `ctl debug` read. The health check takes it
+/// anyway, so a live map read in the same cycle reuses it instead of asking again.
+nonisolated struct SpacemanLiveState: Sendable {
+    let debugJSON: Data
+}
+
+nonisolated struct LiveMapRead: Sendable {
+    let map: WorkspaceMap
+    /// Where to find the icon for each key the map names, and no other.
+    let iconSources: [String: URL]
+
+    init(map: WorkspaceMap, iconSources: [String: URL] = [:]) {
+        self.map = map
+        self.iconSources = iconSources.filter { map.iconKeys.contains($0.key) }
+    }
+}
+
+nonisolated protocol LiveMapReading: Sendable {
+    /// Reads the **live map**. Without a shared live state it runs its own `ctl debug`.
+    func readMap(sharing liveState: SpacemanLiveState?) async throws -> LiveMapRead
+}
+
 actor InstalledSpacemanSnapshotSource: WorkspaceMapSnapshotSource {
+    func capture() async throws -> WorkspaceMapSnapshot {
+        try WorkspaceMapCapture().capture(await InstalledSpacemanMapReader().captureInput(sharing: nil).input)
+    }
+}
+
+/// Runs only the read-only queries the captured map has always used.
+nonisolated struct InstalledSpacemanMapReader: LiveMapReading {
     private let cli = SpacemanCLI()
 
-    func capture() async throws -> WorkspaceMapSnapshot {
+    @concurrent
+    func readMap(sharing liveState: SpacemanLiveState?) async throws -> LiveMapRead {
+        let (input, iconSources) = try await captureInput(sharing: liveState)
+        return LiveMapRead(map: try WorkspaceMapCapture().capture(input).map, iconSources: iconSources)
+    }
+
+    @concurrent
+    func captureInput(
+        sharing liveState: SpacemanLiveState?
+    ) async throws -> (input: SpacemanCaptureInput, iconSources: [String: URL]) {
         let list = try cli.run(["workspaces", "list", "--json"])
         let config = try cli.run(["config", "show", "--json"])
         let displays = try cli.run(["displays"])
-        let live = try cli.run(["ctl", "debug"])
+        let live = try liveState?.debugJSON ?? cli.run(["ctl", "debug"])
         let state = FileManager.default.homeDirectoryForCurrentUser
             .appending(path: "Library/Application Support/Spaceman/workspace-state.json")
         let stateData = try? Data(contentsOf: state)
-        let applications = await MainActor.run {
-            NSWorkspace.shared.runningApplications.compactMap { application -> SpacemanApplication? in
+        let running = await MainActor.run {
+            NSWorkspace.shared.runningApplications.compactMap { application -> (SpacemanApplication, URL?)? in
                 guard application.processIdentifier > 0 else { return nil }
-                return SpacemanApplication(
+                return (SpacemanApplication(
                     pid: Int(application.processIdentifier),
                     launchedAt: launchMilliseconds(application),
                     name: application.localizedName ?? application.bundleIdentifier ?? "Application",
                     bundleIdentifier: application.bundleIdentifier
-                )
+                ), application.bundleURL)
             }
         }
-        return try WorkspaceMapCapture().capture(.init(
+        // Keys read each bundle's Info.plist date, so work them out off the main thread.
+        var iconSources: [String: URL] = [:]
+        let applications = running.map { application, bundle -> SpacemanApplication in
+            guard let bundle else { return application }
+            let key = AppIconKey.key(forBundleAt: bundle)
+            iconSources[key] = bundle
+            return SpacemanApplication(
+                pid: application.pid,
+                launchedAt: application.launchedAt,
+                name: application.name,
+                bundleIdentifier: application.bundleIdentifier,
+                iconKey: key
+            )
+        }
+        let input = SpacemanCaptureInput(
             workspaceListJSON: list,
             effectiveConfigJSON: config,
             displayListJSON: displays,
             liveDebugJSON: live,
             workspaceStateJSON: stateData,
             applications: applications
-        ))
+        )
+        return (input, iconSources)
     }
-
 }
 
 @MainActor

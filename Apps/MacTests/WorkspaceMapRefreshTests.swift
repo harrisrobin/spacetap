@@ -1,4 +1,5 @@
 import Foundation
+import SpaceTapCore
 import Testing
 @testable import SpaceTapCompanion
 

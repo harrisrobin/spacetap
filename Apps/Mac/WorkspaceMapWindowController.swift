@@ -1,4 +1,5 @@
 import AppKit
+import SpaceTapCore
 
 @MainActor
 final class WorkspaceMapWindowController: NSWindowController {

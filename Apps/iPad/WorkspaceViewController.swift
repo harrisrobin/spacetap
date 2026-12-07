@@ -5,7 +5,7 @@ import UniformTypeIdentifiers
 
 final class WorkspaceViewController: UIViewController {
     private let pairingHeading = UILabel()
-    private let statusLabel = UILabel()
+    let statusLabel = UILabel()
     private let scanButton = UIButton(type: .system)
     private let pasteControl: UIPasteControl = {
         var configuration = UIPasteControl.Configuration()
@@ -20,6 +20,10 @@ final class WorkspaceViewController: UIViewController {
     private var remoteHealth: RemoteHealthController?
     private var panelIsActive = false
     private var awaitingLocalNetworkPermission = false
+    let liveMap = LiveMapView()
+    private let icons = AppIconCache()
+    private var centeredLayout: [NSLayoutConstraint] = []
+    private var mapLayout: [NSLayoutConstraint] = []
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -38,17 +42,32 @@ final class WorkspaceViewController: UIViewController {
         pairingHeading.text = "Pair with Mac"
         pairingHeading.font = .preferredFont(forTextStyle: .largeTitle)
         pairingHeading.textAlignment = .center
+        statusLabel.adjustsFontForContentSizeCategory = true
         let stack = UIStackView(arrangedSubviews: [pairingHeading, statusLabel, scanButton, pasteControl])
         stack.axis = .vertical
         stack.spacing = 20
         stack.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(stack)
+        liveMap.translatesAutoresizingMaskIntoConstraints = false
+        liveMap.isHidden = true
+        liveMap.icon = { [icons] key in icons.image(for: key) }
+        view.addSubview(liveMap)
+        let safeArea = view.safeAreaLayoutGuide
         NSLayoutConstraint.activate([
-            stack.centerXAnchor.constraint(equalTo: view.safeAreaLayoutGuide.centerXAnchor),
-            stack.centerYAnchor.constraint(equalTo: view.safeAreaLayoutGuide.centerYAnchor),
-            stack.leadingAnchor.constraint(greaterThanOrEqualTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 24),
-            stack.trailingAnchor.constraint(lessThanOrEqualTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -24),
+            stack.centerXAnchor.constraint(equalTo: safeArea.centerXAnchor),
+            stack.leadingAnchor.constraint(greaterThanOrEqualTo: safeArea.leadingAnchor, constant: 24),
+            stack.trailingAnchor.constraint(lessThanOrEqualTo: safeArea.trailingAnchor, constant: -24),
+            liveMap.leadingAnchor.constraint(equalTo: safeArea.leadingAnchor),
+            liveMap.trailingAnchor.constraint(equalTo: safeArea.trailingAnchor),
+            liveMap.bottomAnchor.constraint(equalTo: view.bottomAnchor),
         ])
+        centeredLayout = [stack.centerYAnchor.constraint(equalTo: safeArea.centerYAnchor)]
+        // With a map below it, the status stays pinned above the scrolling rows.
+        mapLayout = [
+            stack.topAnchor.constraint(equalTo: safeArea.topAnchor, constant: 16),
+            liveMap.topAnchor.constraint(equalTo: stack.bottomAnchor, constant: 8),
+        ]
+        NSLayoutConstraint.activate(centeredLayout)
         setPairingEnabled(false)
         pairingRecovery.resume { [weak self] state in
             guard let self else { return }
@@ -157,14 +176,31 @@ final class WorkspaceViewController: UIViewController {
     private func beginHealth(using pairing: SavedPairing?) {
         guard let pairing else { return }
         remoteHealth?.stop()
-        remoteHealth = RemoteHealthController(pairing: pairing) { [weak self] label in
+        showMap(.hidden)
+        remoteHealth = RemoteHealthController(pairing: pairing, icons: icons) { [weak self] label in
             self?.statusLabel.text = label
         } credentialWasRejected: { [weak self] in
             self?.pairingWasRevoked()
         } identityChanged: { [weak self] in
             self?.showPairingError("This Mac’s identity changed. Pair again with a new invitation.")
         }
+        remoteHealth?.mapDidChange = { [weak self] map in self?.showMap(map) }
+        remoteHealth?.iconsDidArrive = { [weak self] keys in self?.liveMap.iconsArrived(keys) }
         if panelIsActive { remoteHealth?.start() }
+    }
+
+    func showMap(_ presentation: LiveMapPresentation) {
+        let rows: LiveMapRows? = switch presentation {
+        case .hidden: nil
+        case let .shown(map), let .dimmed(map): LiveMapRows(map: map)
+        }
+        liveMap.show(rows)
+        liveMap.isDimmed = if case .dimmed = presentation { true } else { false }
+        let visible = rows != nil
+        guard liveMap.isHidden == visible else { return }
+        liveMap.isHidden = !visible
+        NSLayoutConstraint.deactivate(visible ? centeredLayout : mapLayout)
+        NSLayoutConstraint.activate(visible ? mapLayout : centeredLayout)
     }
 
     private func pairingWasRevoked() {
@@ -174,6 +210,8 @@ final class WorkspaceViewController: UIViewController {
         try? persistence.removePending()
         try? persistence.removePairing()
         remoteHealth = nil
+        icons.removeAll()
+        showMap(.hidden)
         showPairingError("Access was revoked. Create a new invitation on the Mac.")
     }
 

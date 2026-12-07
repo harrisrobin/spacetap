@@ -10,13 +10,26 @@ public enum PairingWireRequest: Codable, Sendable {
         recoveryCredential: PairingCredential
     )
     case authenticate(deviceID: String, credential: PairingCredential)
-    case health(deviceID: String, credential: PairingCredential, requestID: UInt64)
+    /// `heldMap` names the live map version the iPad holds, so the Mac can
+    /// leave an unchanged map out of its reply.
+    case health(deviceID: String, credential: PairingCredential, requestID: UInt64, heldMap: SnapshotVersion?)
+    /// One app icon by key. It does not count as watching the map.
+    case appIcon(deviceID: String, credential: PairingCredential, iconKey: String)
+}
+
+/// Bounds on one framed message. iPad requests stay small. Mac replies may
+/// carry a whole live map, so they get a larger, still bounded, limit.
+public enum PairingWireLimits {
+    public static let request = 16_384
+    public static let reply = 524_288
 }
 
 public enum PairingWireResponse: Codable, Sendable {
     case paired(macID: String, macName: String, credential: PairingCredential)
     case authenticated(macID: String, macName: String)
     case health(macID: String, macName: String, reply: RemoteHealthReply)
+    /// A PNG of `AppIconSize.pixels` square.
+    case appIcon(macID: String, iconKey: String, png: Data)
     case rejected(PairingWireRejection)
 }
 
@@ -26,6 +39,8 @@ public enum PairingWireRejection: String, Codable, Sendable {
     case invitationReplaced
     case invitationSpent
     case credentialRejected
+    /// The key names no app in the Mac's current map.
+    case iconUnavailable
 }
 
 public enum PairingTransportError: Error, Equatable, Sendable {
@@ -98,16 +113,20 @@ public final class PairingTLSListener: @unchecked Sendable {
                 Task {
                     var deviceID: String?
                     do {
-                        let request: PairingWireRequest = try await Self.receiveMessage(from: connection)
+                        let request: PairingWireRequest = try await Self.receiveMessage(
+                            from: connection, limit: PairingWireLimits.request
+                        )
                         deviceID = request.authenticatedDeviceID
                         if let deviceID { self.activeConnections.insert(connection, for: deviceID) }
                         defer {
                             if let deviceID { self.activeConnections.remove(connection, for: deviceID) }
                         }
                         let response = await handler(request)
-                        try await Self.sendMessage(response, over: connection)
+                        try await Self.sendMessage(response, over: connection, limit: PairingWireLimits.reply)
                     } catch {
-                        try? await Self.sendMessage(PairingWireResponse.rejected(.invalidRequest), over: connection)
+                        try? await Self.sendMessage(
+                            PairingWireResponse.rejected(.invalidRequest), over: connection, limit: PairingWireLimits.reply
+                        )
                     }
                     connection.cancel()
                 }
@@ -122,9 +141,13 @@ public final class PairingTLSListener: @unchecked Sendable {
         activeConnections.cancel(for: deviceID)
     }
 
-    fileprivate static func sendMessage<T: Encodable>(_ value: T, over connection: NWConnection) async throws {
+    fileprivate static func sendMessage<T: Encodable>(
+        _ value: T,
+        over connection: NWConnection,
+        limit: Int
+    ) async throws {
         let payload = try JSONEncoder().encode(value)
-        guard payload.count <= 16_384 else { throw PairingTransportError.messageTooLarge }
+        guard payload.count <= limit else { throw PairingTransportError.messageTooLarge }
         var length = UInt32(payload.count).bigEndian
         let framed = withUnsafeBytes(of: &length) { Data($0) } + payload
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
@@ -135,10 +158,13 @@ public final class PairingTLSListener: @unchecked Sendable {
         }
     }
 
-    fileprivate static func receiveMessage<T: Decodable>(from connection: NWConnection) async throws -> T {
+    fileprivate static func receiveMessage<T: Decodable>(
+        from connection: NWConnection,
+        limit: Int
+    ) async throws -> T {
         let header = try await receiveExactly(4, from: connection)
         let length = header.reduce(UInt32.zero) { ($0 << 8) | UInt32($1) }
-        guard length <= 16_384 else { throw PairingTransportError.messageTooLarge }
+        guard length <= limit else { throw PairingTransportError.messageTooLarge }
         let payload = try await receiveExactly(Int(length), from: connection)
         do { return try JSONDecoder().decode(T.self, from: payload) }
         catch { throw PairingTransportError.invalidMessage }
@@ -165,7 +191,7 @@ private extension PairingWireRequest {
     var authenticatedDeviceID: String? {
         switch self {
         case .redeem: nil
-        case let .authenticate(deviceID, _), let .health(deviceID, _, _): deviceID
+        case let .authenticate(deviceID, _), let .health(deviceID, _, _, _), let .appIcon(deviceID, _, _): deviceID
         }
     }
 }
@@ -247,9 +273,11 @@ public final class PairingTLSClient: PairingRequestSending, @unchecked Sendable 
         return try await withTaskCancellationHandler {
             defer { connection.cancel() }
             try await waitUntilReady(connection, identityVerification: identityVerification)
-            try await PairingTLSListener.sendMessage(request, over: connection)
+            try await PairingTLSListener.sendMessage(request, over: connection, limit: PairingWireLimits.request)
             let sentAt = now()
-            let response: PairingWireResponse = try await PairingTLSListener.receiveMessage(from: connection)
+            let response: PairingWireResponse = try await PairingTLSListener.receiveMessage(
+                from: connection, limit: PairingWireLimits.reply
+            )
             return PairingExchange(response: response, sentAt: sentAt)
         } onCancel: {
             connection.cancel()

@@ -1,4 +1,5 @@
 import Foundation
+import SpaceTapCore
 
 nonisolated struct PhysicalWindowIdentity: Equatable, Hashable {
     let app: AppIncarnation
@@ -58,9 +59,7 @@ nonisolated struct LiveWorkspaceProjection {
                 let application = applications.running(tile.window.app)
                 placed.append((layoutIndex ?? Int.max, WorkspaceMapTile(
                     slotID: savedSlotIDs[tile.window],
-                    windowID: application == nil ? nil : tile.window.windowID,
-                    appName: application?.name ?? "Window unavailable",
-                    bundleIdentifier: application?.bundleIdentifier,
+                    app: application?.mapApp,
                     frame: normalized,
                     isFocused: tile.window == focused
                 )))
@@ -69,9 +68,7 @@ nonisolated struct LiveWorkspaceProjection {
             for index in remainingLayout {
                 placed.append((index, WorkspaceMapTile(
                     slotID: nil,
-                    windowID: nil,
-                    appName: "Window unavailable",
-                    bundleIdentifier: nil,
+                    app: nil,
                     frame: display.layout[index],
                     isFocused: false
                 )))

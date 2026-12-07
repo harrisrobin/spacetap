@@ -1,4 +1,5 @@
 import Foundation
+import SpaceTapCore
 import Testing
 @testable import SpaceTapCompanion
 
@@ -8,7 +9,7 @@ actor TestHealthSource: SpacemanHealthSource {
     private enum WorkspaceReply { case success, failure }
     private enum ModeReply { case success(String), failure }
 
-    private var workspaceContinuations: [CheckedContinuation<Void, Error>] = []
+    private var workspaceContinuations: [CheckedContinuation<SpacemanLiveState, Error>] = []
     private var modeContinuations: [CheckedContinuation<SpacemanTilingModeReport, Error>] = []
     private var pendingWorkspaceReplies: [WorkspaceReply] = []
     private var pendingModeReplies: [ModeReply] = []
@@ -20,7 +21,7 @@ actor TestHealthSource: SpacemanHealthSource {
     var workspaceProbeCount: Int { workspaceStarts }
     var modeProbeCount: Int { modeStarts }
 
-    func queryWorkspaceState() async throws {
+    func queryWorkspaceState() async throws -> SpacemanLiveState {
         try await withCheckedThrowingContinuation { continuation in
             workspaceStarts += 1
             if pendingWorkspaceReplies.isEmpty {
@@ -105,9 +106,9 @@ actor TestHealthSource: SpacemanHealthSource {
         resume(modeContinuations.removeFirst(), with: reply)
     }
 
-    private func resume(_ continuation: CheckedContinuation<Void, Error>, with reply: WorkspaceReply) {
+    private func resume(_ continuation: CheckedContinuation<SpacemanLiveState, Error>, with reply: WorkspaceReply) {
         switch reply {
-        case .success: continuation.resume()
+        case .success: continuation.resume(returning: SpacemanLiveState(debugJSON: Data("{}".utf8)))
         case .failure: continuation.resume(throwing: TestHealthError.failed)
         }
     }
@@ -315,5 +316,114 @@ nonisolated private func scheduleTimeout(_ action: @escaping @Sendable () async 
         try? await Task.sleep(for: .seconds(5))
         guard !Task.isCancelled else { return }
         await action()
+    }
+}
+
+/// A live map reader the test drives by hand. Each read waits until the test
+/// answers it, so a read can be held as long as a stalled Spaceman query.
+actor TestMapReader: LiveMapReading {
+    private var continuations: [CheckedContinuation<LiveMapRead, Error>] = []
+    private var readWaiters: [(UUID, Int, CheckedContinuation<Bool, Never>)] = []
+    /// Whether each read reused a health check's `ctl debug` result. The spec
+    /// asks for that sharing and the read count alone cannot show it, so a few
+    /// tests assert it on purpose despite the rule against asserting subprocess use.
+    private(set) var sharedLiveStates: [Bool] = []
+
+    var readCount: Int { sharedLiveStates.count }
+
+    func readMap(sharing liveState: SpacemanLiveState?) async throws -> LiveMapRead {
+        try await withCheckedThrowingContinuation { continuation in
+            sharedLiveStates.append(liveState != nil)
+            continuations.append(continuation)
+            let ready = readWaiters.filter { sharedLiveStates.count >= $0.1 }
+            readWaiters.removeAll { sharedLiveStates.count >= $0.1 }
+            ready.forEach { $0.2.resume(returning: true) }
+        }
+    }
+
+    func waitForRead(count: Int) async {
+        guard sharedLiveStates.count < count else { return }
+        let id = UUID()
+        let reached = await withCheckedContinuation { continuation in
+            readWaiters.append((id, count, continuation))
+            scheduleTimeout { await self.timeoutReadWaiter(id) }
+        }
+        #expect(reached, "Timed out waiting for map read \(count)")
+    }
+
+    func finishRead(with map: WorkspaceMap, iconSources: [String: URL] = [:]) {
+        guard !continuations.isEmpty else {
+            Issue.record("No map read is waiting")
+            return
+        }
+        continuations.removeFirst().resume(returning: LiveMapRead(map: map, iconSources: iconSources))
+    }
+
+    func failRead() {
+        guard !continuations.isEmpty else {
+            Issue.record("No map read is waiting")
+            return
+        }
+        continuations.removeFirst().resume(throwing: TestHealthError.failed)
+    }
+
+    private func timeoutReadWaiter(_ id: UUID) {
+        guard let index = readWaiters.firstIndex(where: { $0.0 == id }) else { return }
+        readWaiters.remove(at: index).2.resume(returning: false)
+    }
+}
+
+/// A one-display map whose on-screen workspace the test chooses.
+func testMap(onScreen: String, apps: [String] = ["Notes"]) -> WorkspaceMap {
+    WorkspaceMap(displays: [
+        .init(name: "Studio", workspaces: ["1", "2"].map { label in
+            .init(
+                label: label,
+                tileDetailsAvailable: true,
+                tiles: label == "1" ? apps.enumerated().map { index, name in
+                    .init(
+                        slotID: UInt64(index + 1),
+                        app: .init(name: name, iconKey: "icon-\(name)"),
+                        frame: .init(x: Double(index) / Double(apps.count), y: 0, width: 1 / Double(apps.count), height: 1),
+                        isFocused: false
+                    )
+                } : [],
+                isOnScreen: label == onScreen,
+                isFullscreenLayout: false
+            )
+        }),
+    ])
+}
+
+/// Waits until the presentation has taken in a number of finished map reads,
+/// so the next reply is built from them.
+@MainActor
+func waitForFinishedMapReads(_ count: Int, in health: SpacemanHealthPresentation) async {
+    let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+    while health.finishedMapReads < count {
+        guard ContinuousClock.now < deadline else {
+            Issue.record("Timed out waiting for finished map read \(count)")
+            return
+        }
+        try? await Task.sleep(for: .milliseconds(5))
+    }
+}
+
+/// The Mac's lock and console-session state, set by the test.
+actor TestSessionSource: WorkspaceMapSessionSource {
+    private var available = true
+
+    func isAvailable() -> Bool { available }
+
+    func setLocked(_ locked: Bool) { available = !locked }
+}
+
+/// Renders a stand-in icon and records what it was asked for.
+actor TestIconRenderer: AppIconRendering {
+    private(set) var rendered: [(bundle: URL, pixels: Int)] = []
+
+    func png(forBundleAt bundleURL: URL, pixels: Int) async -> Data? {
+        rendered.append((bundleURL, pixels))
+        return Data("icon of \(bundleURL.lastPathComponent)".utf8)
     }
 }

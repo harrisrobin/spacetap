@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import SpaceTapCore
 import Testing
@@ -69,7 +70,7 @@ func healthTLSRoundTrip() async throws {
     let identity = try MacTLSIdentityStore(service: service, useDataProtectionKeychain: false).loadOrCreate()
     let sessionID = UUID()
     let listener = try PairingTLSListener(identity: identity.identity) { request in
-        guard case let .health(deviceID, credential, requestID) = request,
+        guard case let .health(deviceID, credential, requestID, _) = request,
               deviceID == "ipad-1", credential.value == "test-credential" else {
             return .rejected(.credentialRejected)
         }
@@ -88,7 +89,7 @@ func healthTLSRoundTrip() async throws {
     defer { listener.cancel() }
 
     let response = try await PairingTLSClient().request(
-        .health(deviceID: "ipad-1", credential: .init(value: "test-credential"), requestID: 7),
+        .health(deviceID: "ipad-1", credential: .init(value: "test-credential"), requestID: 7, heldMap: nil),
         host: "127.0.0.1", port: port, pinnedFingerprint: identity.fingerprint
     )
     guard case let .health(macID, macName, reply) = response else {
@@ -116,7 +117,7 @@ func revocationCancelsInFlightReply() async throws {
     defer { listener.cancel() }
     let request = Task {
         try await PairingTLSClient().request(
-            .health(deviceID: "ipad-1", credential: .init(value: "credential"), requestID: 1),
+            .health(deviceID: "ipad-1", credential: .init(value: "credential"), requestID: 1, heldMap: nil),
             host: "127.0.0.1", port: port, pinnedFingerprint: identity.fingerprint
         )
     }
@@ -149,4 +150,111 @@ private actor BlockingHealthReply {
         releaseContinuation?.resume(returning: .rejected(.credentialRejected))
         releaseContinuation = nil
     }
+}
+
+@MainActor
+@Test("a whole live map larger than a request crosses pinned TLS in one reply")
+func mapSizedReplyRoundTrip() async throws {
+    let service = "org.spacetap.tests.map-identity.\(UUID().uuidString)"
+    defer { try? KeychainDataStore(service: service, useDataProtectionKeychain: false).removeAll() }
+    let identity = try MacTLSIdentityStore(service: service, useDataProtectionKeychain: false).loadOrCreate()
+    let sessionID = UUID()
+    let apps = (0..<12).map { "Application with a long name \($0)" }
+    let map = WorkspaceMap(displays: (0..<3).map { display in
+        .init(name: "Display \(display)", workspaces: (0..<12).map { workspace in
+            testMap(onScreen: "1", apps: apps).displays[0].workspaces[0].relabelled("\(display)-\(workspace)")
+        })
+    })
+    let update = LiveMapUpdate(version: .init(sessionID: sessionID, revision: 1), map: map)
+    #expect(try JSONEncoder().encode(update).count > PairingWireLimits.request)
+    let listener = try PairingTLSListener(identity: identity.identity) { request in
+        guard case let .health(_, _, requestID, heldMap) = request, heldMap == nil else {
+            return .rejected(.invalidRequest)
+        }
+        return .health(macID: identity.macID, macName: "Test Mac", reply: .init(
+            requestID: requestID,
+            sessionID: sessionID,
+            workspace: .observed(remainingMilliseconds: 6_000),
+            mode: .automatic(remainingMilliseconds: 6_000),
+            mapUpdate: update
+        ))
+    }
+    let port = try await listener.start()
+    defer { listener.cancel() }
+
+    let response = try await PairingTLSClient().request(
+        .health(deviceID: "ipad-1", credential: .init(value: "credential"), requestID: 1, heldMap: nil),
+        host: "127.0.0.1", port: port, pinnedFingerprint: identity.fingerprint
+    )
+    guard case let .health(_, _, reply) = response else {
+        Issue.record("Expected a health reply")
+        return
+    }
+    #expect(reply.mapUpdate == update)
+}
+
+@MainActor
+@Test("an iPad request keeps the original size limit")
+func oversizedRequestIsRefused() async throws {
+    let service = "org.spacetap.tests.request-limit.\(UUID().uuidString)"
+    defer { try? KeychainDataStore(service: service, useDataProtectionKeychain: false).removeAll() }
+    let identity = try MacTLSIdentityStore(service: service, useDataProtectionKeychain: false).loadOrCreate()
+    let requests = PairingRequestCounter()
+    let listener = try PairingTLSListener(identity: identity.identity) { _ in
+        await requests.record()
+        return .rejected(.invalidRequest)
+    }
+    let port = try await listener.start()
+    defer { listener.cancel() }
+
+    let oversized = String(repeating: "x", count: PairingWireLimits.request)
+    await #expect(throws: PairingTransportError.messageTooLarge) {
+        try await PairingTLSClient().request(
+            .health(deviceID: oversized, credential: .init(value: "credential"), requestID: 1, heldMap: nil),
+            host: "127.0.0.1", port: port, pinnedFingerprint: identity.fingerprint
+        )
+    }
+    #expect(await requests.count == 0)
+}
+
+private extension WorkspaceMapWorkspace {
+    func relabelled(_ label: String) -> Self {
+        .init(label: label, tileDetailsAvailable: tileDetailsAvailable, tiles: tiles,
+              isOnScreen: isOnScreen, isFullscreenLayout: isFullscreenLayout)
+    }
+}
+
+@MainActor
+@Test("an app icon crosses pinned TLS in one reply")
+func iconSizedReplyRoundTrip() async throws {
+    let service = "org.spacetap.tests.icon-identity.\(UUID().uuidString)"
+    defer { try? KeychainDataStore(service: service, useDataProtectionKeychain: false).removeAll() }
+    let identity = try MacTLSIdentityStore(service: service, useDataProtectionKeychain: false).loadOrCreate()
+    let renderer = WorkspaceAppIconRenderer()
+    let png = try #require(await renderer.png(
+        forBundleAt: URL(filePath: "/System/Applications/Calculator.app"), pixels: AppIconSize.pixels
+    ))
+    let listener = try PairingTLSListener(identity: identity.identity) { request in
+        guard case let .appIcon(_, _, iconKey) = request, iconKey == "icon-v1-calculator" else {
+            return .rejected(.iconUnavailable)
+        }
+        return .appIcon(macID: identity.macID, iconKey: iconKey, png: png)
+    }
+    let port = try await listener.start()
+    defer { listener.cancel() }
+
+    let response = try await PairingTLSClient().request(
+        .appIcon(deviceID: "ipad-1", credential: .init(value: "credential"), iconKey: "icon-v1-calculator"),
+        host: "127.0.0.1", port: port, pinnedFingerprint: identity.fingerprint
+    )
+    guard case let .appIcon(macID, iconKey, received) = response else {
+        Issue.record("Expected an icon reply")
+        return
+    }
+    #expect(macID == identity.macID)
+    #expect(iconKey == "icon-v1-calculator")
+    #expect(received == png)
+    let image = try #require(NSBitmapImageRep(data: received))
+    #expect(image.pixelsWide == AppIconSize.pixels)
+    #expect(image.pixelsHigh == AppIconSize.pixels)
 }

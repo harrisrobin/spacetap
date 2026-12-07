@@ -7,7 +7,7 @@ import SpaceTapCore
 func healthyRemoteObservationCoversNextHeartbeat() async {
     let source = TestHealthSource()
     let clock = TestHealthClock()
-    let health = SpacemanHealthPresentation(source: source, clock: clock)
+    let health = SpacemanHealthPresentation(source: source, clock: clock, session: TestSessionSource())
     _ = await health.remoteHealthRequested(requestID: 1, observerID: "ipad")
     await source.waitForWorkspaceProbe(count: 1)
     await clock.waitForTicker()
@@ -46,7 +46,7 @@ func healthyRemoteObservationCoversNextHeartbeat() async {
 func remoteDemandLifecycle() async {
     let source = TestHealthSource()
     let clock = TestHealthClock()
-    let health = SpacemanHealthPresentation(source: source, clock: clock, pollingInterval: .seconds(100))
+    let health = SpacemanHealthPresentation(source: source, clock: clock, pollingInterval: .seconds(100), session: TestSessionSource())
 
     health.surfaceOpened(.menu)
     await source.waitForWorkspaceProbe(count: 1)
@@ -84,7 +84,7 @@ func remoteDemandLifecycle() async {
 @Test("a workspace reply and automatic mode share one current presentation")
 func sharedCurrentHealthPresentation() async {
     let source = TestHealthSource()
-    let health = SpacemanHealthPresentation(source: source)
+    let health = SpacemanHealthPresentation(source: source, session: TestSessionSource())
 
     health.surfaceOpened(.menu)
     await source.waitForWorkspaceProbe(count: 1)
@@ -103,7 +103,7 @@ func sharedCurrentHealthPresentation() async {
 func visibleSurfacePolling() async {
     let source = TestHealthSource()
     let polling = TestHealthClock()
-    let health = SpacemanHealthPresentation(source: source, clock: polling)
+    let health = SpacemanHealthPresentation(source: source, clock: polling, session: TestSessionSource())
 
     health.surfaceOpened(.menu)
     await source.waitForWorkspaceProbe(count: 1)
@@ -146,7 +146,7 @@ func visibleSurfacePolling() async {
 func reopeningAfterStalledProbesStartsFreshChecks() async {
     let source = TestHealthSource()
     let clock = TestHealthClock()
-    let health = SpacemanHealthPresentation(source: source, clock: clock)
+    let health = SpacemanHealthPresentation(source: source, clock: clock, session: TestSessionSource())
 
     health.surfaceOpened(.menu)
     await source.waitForWorkspaceProbe(count: 1)
@@ -173,7 +173,7 @@ func reopeningAfterStalledProbesStartsFreshChecks() async {
 func independentCoalescedProbes() async {
     let source = TestHealthSource()
     let clock = TestHealthClock()
-    let health = SpacemanHealthPresentation(source: source, clock: clock)
+    let health = SpacemanHealthPresentation(source: source, clock: clock, session: TestSessionSource())
 
     health.surfaceOpened(.menu)
     await source.waitForWorkspaceProbe(count: 1)
@@ -201,7 +201,7 @@ func independentCoalescedProbes() async {
 func initialWorkspaceErrorAndRecovery() async {
     let source = TestHealthSource()
     let clock = TestHealthClock()
-    let health = SpacemanHealthPresentation(source: source, clock: clock)
+    let health = SpacemanHealthPresentation(source: source, clock: clock, session: TestSessionSource())
 
     health.surfaceOpened(.menu)
     await source.waitForWorkspaceProbe(count: 1)
@@ -221,7 +221,7 @@ func initialWorkspaceErrorAndRecovery() async {
 func blockedInitialWorkspaceQueryExpiresAtAbsoluteDeadline() async {
     let source = TestHealthSource()
     let clock = TestHealthClock()
-    let health = SpacemanHealthPresentation(source: source, clock: clock)
+    let health = SpacemanHealthPresentation(source: source, clock: clock, session: TestSessionSource())
 
     health.surfaceOpened(.menu)
     await source.waitForWorkspaceProbe(count: 1)
@@ -244,7 +244,7 @@ func blockedInitialWorkspaceQueryExpiresAtAbsoluteDeadline() async {
 func successfulWorkspaceQueryExpiresAndRecovers() async {
     let source = TestHealthSource()
     let clock = TestHealthClock()
-    let health = SpacemanHealthPresentation(source: source, clock: clock)
+    let health = SpacemanHealthPresentation(source: source, clock: clock, session: TestSessionSource())
 
     health.surfaceOpened(.workspaceMap)
     await source.waitForWorkspaceProbe(count: 1)
@@ -270,7 +270,7 @@ func successfulWorkspaceQueryExpiresAndRecovers() async {
 func oldDeadlineCannotResurrectAfterRecoveryOrReopen() async {
     let source = TestHealthSource()
     let clock = TestHealthClock()
-    let health = SpacemanHealthPresentation(source: source, clock: clock)
+    let health = SpacemanHealthPresentation(source: source, clock: clock, session: TestSessionSource())
 
     health.surfaceOpened(.menu)
     await source.waitForWorkspaceProbe(count: 1)
@@ -298,7 +298,7 @@ func oldDeadlineCannotResurrectAfterRecoveryOrReopen() async {
 func pausedModeExpiresToUnavailableWorkspace() async {
     let source = TestHealthSource()
     let clock = TestHealthClock()
-    let health = SpacemanHealthPresentation(source: source, clock: clock)
+    let health = SpacemanHealthPresentation(source: source, clock: clock, session: TestSessionSource())
 
     health.surfaceOpened(.menu)
     await source.waitForWorkspaceProbe(count: 1)
@@ -319,7 +319,7 @@ func pausedModeExpiresToUnavailableWorkspace() async {
 func pausedModeExpiresToStaleWorkspace() async {
     let source = TestHealthSource()
     let clock = TestHealthClock()
-    let health = SpacemanHealthPresentation(source: source, clock: clock)
+    let health = SpacemanHealthPresentation(source: source, clock: clock, session: TestSessionSource())
 
     health.surfaceOpened(.workspaceMap)
     await source.waitForWorkspaceProbe(count: 1)

@@ -4,7 +4,7 @@ nonisolated struct InstalledSpacemanHealthSource: SpacemanHealthSource {
     private let cli = SpacemanCLI()
 
     @concurrent
-    func queryWorkspaceState() async throws {
+    func queryWorkspaceState() async throws -> SpacemanLiveState {
         let data = try cli.run(["ctl", "debug"])
         guard
             let object = try JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -13,6 +13,7 @@ nonisolated struct InstalledSpacemanHealthSource: SpacemanHealthSource {
         else {
             throw SpacemanHealthSourceError.invalidWorkspaceState
         }
+        return SpacemanLiveState(debugJSON: data)
     }
 
     @concurrent
