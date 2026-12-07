@@ -225,14 +225,14 @@ func unansweredTapAsksForHealth() async throws {
     await panel.sender.waitForRequests(2)
     await panel.clock.waitForSleep(at: .seconds(4))
 
-    // The 3-second poll waits for the tap, whose reply carries health.
+    // The 3-second poll goes on while the tap waits.
     await panel.clock.advance(to: .seconds(3))
-    try? await Task.sleep(for: .milliseconds(50))
-    #expect(await panel.sender.requestCount == 2)
+    await panel.sender.waitForRequests(3)
+    await panel.sender.succeedRequest(3, response: verifiedResponse(requestID: 3, tapUpdate(1, onScreen: "1"), sending: false))
 
     await panel.clock.advance(to: .seconds(4))
-    await panel.sender.waitForRequests(3)
-    #expect(await panel.sender.tap(inRequest: 3) == nil)
+    await panel.sender.waitForRequests(4)
+    #expect(await panel.sender.tap(inRequest: 4) == nil)
     #expect(try !panel.heading("2").isPending)
     #expect(try panel.heading("2").isEnabled)
     #expect(await panel.sender.taps.count == 1)
@@ -301,7 +301,7 @@ func unansweredTapIsUnconfirmedThenReconciled() async throws {
     await panel.status.waitFor("MacBook · Switch unconfirmed")
     #expect(panel.announcements.values == ["MacBook · Switch unconfirmed"])
 
-    // The health check asked at once finds the switch did happen.
+    // The health check that went out meanwhile finds the switch did happen.
     await panel.sender.waitForRequests(3)
     await panel.sender.succeedRequest(3, response: verifiedResponse(requestID: 3, tapUpdate(2, onScreen: "2")))
     await panelCondition { panel.view.cell(forWorkspace: "2")?.headingText == "Workspace 2 · On screen" }
@@ -524,4 +524,28 @@ private extension UILabel {
         )
         return needed.height > bounds.height + 1
     }
+}
+
+@MainActor
+@Test("a slow tap near the end of a poll interval never lets the status leave Ready, and its reply still moves the marker", .timeLimit(.minutes(1)))
+func slowTapKeepsTheLinkFresh() async throws {
+    let panel = try await TapPanel.ready()
+    defer { panel.close() }
+    let sinceReady = panel.status.values.count
+    await panel.clock.advance(to: .milliseconds(2_900))
+    panel.press(try panel.heading("2"))
+    await panel.sender.waitForRequests(2)
+
+    // The poll due at three seconds still goes out, and its quick answer keeps the link fresh.
+    await panel.clock.advance(to: .seconds(3))
+    await panel.sender.waitForRequests(3)
+    #expect(await panel.sender.tap(inRequest: 3) == nil)
+    await panel.sender.succeedRequest(3, response: verifiedResponse(requestID: 3, tapUpdate(1, onScreen: "1"), sending: false))
+    await panel.clock.advance(to: .milliseconds(6_500))
+    #expect(panel.status.values.dropFirst(sinceReady).allSatisfy { $0 == "MacBook · Ready" })
+
+    // The tap's answer comes after that poll's, and still lands.
+    await panel.sender.succeedRequest(2, response: tapReply(requestID: 2, outcome: .confirmed, tapUpdate(2, onScreen: "2")))
+    await panelCondition { panel.view.cell(forWorkspace: "2")?.headingText == "Workspace 2 · On screen" }
+    #expect(panel.status.values.dropFirst(sinceReady).allSatisfy { $0 == "MacBook · Ready" })
 }

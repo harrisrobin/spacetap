@@ -102,9 +102,13 @@ public struct RemoteHealthState: Sendable {
     /// The version to name in the next health request.
     public var heldMapVersion: SnapshotVersion? { heldMap?.version }
 
+    /// `isTapReply`: the reply answers a tap. The Mac builds it only after
+    /// watching for the tap's result, so it is no older than a health reply to
+    /// a request sent while the tap was out, whatever their request IDs.
     public mutating func received(
         _ reply: RemoteHealthReply,
         requestStartedAt: Duration? = nil,
+        isTapReply: Bool = false,
         at now: Duration
     ) {
         if let currentSessionID, currentSessionID != reply.sessionID {
@@ -118,10 +122,10 @@ public struct RemoteHealthState: Sendable {
         } else if currentSessionID == nil {
             currentSessionID = reply.sessionID
         }
-        guard latestRequestID.map({ reply.requestID > $0 }) ?? true else { return }
+        guard isTapReply || latestRequestID.map({ reply.requestID > $0 }) ?? true else { return }
         explicitlyDisconnected = false
         if connectionAttemptedAt == nil { connectionAttemptedAt = now }
-        latestRequestID = reply.requestID
+        latestRequestID = max(latestRequestID ?? 0, reply.requestID)
         replyReceivedAt = now
         let evidenceAnchor = requestStartedAt ?? now
         func expiry(_ milliseconds: Int64) -> Duration { evidenceAnchor + .milliseconds(max(0, milliseconds)) }

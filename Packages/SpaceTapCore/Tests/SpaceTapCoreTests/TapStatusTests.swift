@@ -118,3 +118,22 @@ func tapRoundTrip() throws {
     #expect(tap.isWellFormed)
     #expect(!TapRequest(requestID: 1, heldMap: nil, target: .workspace(display: "", label: "2")).isWellFormed)
 }
+
+@Test("a tap's reply lands even after a health reply to a later request")
+func tapReplyIsNotDroppedAsOlder() {
+    var health = ready()
+    health.tapBegan(two)
+    health.received(reply(3), at: .seconds(3))
+    let switched = LiveMapUpdate(version: .init(sessionID: session, revision: 2), map: deskMap)
+    health.received(.init(
+        requestID: 2, sessionID: session,
+        workspace: .observed(remainingMilliseconds: 60_000), mode: .automatic(remainingMilliseconds: 60_000),
+        map: .verified(version: switched.version, remainingMilliseconds: 60_000), mapUpdate: switched
+    ), isTapReply: true, at: .seconds(4))
+    health.tapEnded(.confirmed, at: .seconds(4))
+    #expect(health.heldMapVersion == switched.version)
+    #expect(health.label(at: .seconds(4)) == "MacBook · Ready")
+    // An ordinary reply to an older request is still ignored.
+    health.received(reply(1), at: .seconds(5))
+    #expect(health.heldMapVersion == switched.version)
+}

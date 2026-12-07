@@ -137,8 +137,9 @@ final class RemoteHealthController {
     }
 
     private func requestHealth(generation: Int) {
-        // A tap's own reply carries health evidence, so the poll waits for it.
-        guard requestTask == nil, tapTask == nil else { return }
+        // The poll keeps going while a tap waits: a slow tap must never let
+        // the link's 6-second deadline pass.
+        guard requestTask == nil else { return }
         let requestID = nextRequestID
         nextRequestID += 1
         requestTask = Task { [weak self, pairing] in
@@ -222,7 +223,7 @@ final class RemoteHealthController {
             explicitStatus = nil
             // The reply was built after the Mac watched for the result, so its
             // evidence is anchored when it arrives, not when the tap was sent.
-            state.received(reply, requestStartedAt: nil, at: now)
+            state.received(reply, requestStartedAt: nil, isTapReply: true, at: now)
             state.tapEnded(outcome, at: now)
             publishAndScheduleDeadline(generation: generation)
             announceOutcome()
