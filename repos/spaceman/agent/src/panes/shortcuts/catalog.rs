@@ -67,38 +67,21 @@ impl Action {
     }
 }
 
-const fn action(
-    id: &'static str,
-    title: &'static str,
-    command: &'static str,
-    default: Option<(bool, Key)>,
-) -> Action {
+const fn action(id: &'static str, title: &'static str, command: &'static str) -> Action {
     Action {
         id,
         title,
         command,
-        default,
+        default: spaceman::shortcuts::built_in_action_default(command),
     }
 }
 
-const TAB: Key = Key::Code(0x30);
-const SPACE: Key = Key::Code(0x31);
-const fn letter(shift: bool, character: char) -> Option<(bool, Key)> {
-    Some((shift, Key::Character(character)))
-}
-
 pub const WORKSPACE_ACTIONS: &[Action] = &[
-    action(
-        "back-and-forth",
-        "Previous workspace",
-        "back-and-forth",
-        Some((false, TAB)),
-    ),
+    action("back-and-forth", "Previous workspace", "back-and-forth"),
     action(
         "move-workspace",
         "Move workspace to next display",
         "move-workspace next",
-        Some((true, TAB)),
     ),
 ];
 
@@ -108,86 +91,42 @@ pub const WORKSPACE_STEP_ACTIONS: &[Action] = &[
         "switch-next",
         "Step to next workspace on display",
         "switch next",
-        None,
     ),
     action(
         "switch-prev",
         "Step to previous workspace on display",
         "switch prev",
-        None,
     ),
     action(
         "move-next",
         "Move window to next workspace on display",
         "move next",
-        None,
     ),
     action(
         "move-prev",
         "Move window to previous workspace on display",
         "move prev",
-        None,
     ),
 ];
 
 pub const LAYOUT_ACTIONS: &[Action] = &[
-    action(
-        "focus-next",
-        "Next window",
-        "focus next",
-        letter(false, '`'),
-    ),
-    action(
-        "focus-prev",
-        "Previous window",
-        "focus prev",
-        letter(true, '`'),
-    ),
-    action("focus-left", "Focus left", "focus left", letter(false, 'h')),
-    action("focus-down", "Focus down", "focus down", letter(false, 'j')),
-    action("focus-up", "Focus up", "focus up", letter(false, 'k')),
-    action(
-        "focus-right",
-        "Focus right",
-        "focus right",
-        letter(false, 'l'),
-    ),
-    action(
-        "move-left",
-        "Move left",
-        "move-direction left",
-        letter(true, 'h'),
-    ),
-    action(
-        "move-down",
-        "Move down",
-        "move-direction down",
-        letter(true, 'j'),
-    ),
-    action("move-up", "Move up", "move-direction up", letter(true, 'k')),
-    action(
-        "move-right",
-        "Move right",
-        "move-direction right",
-        letter(true, 'l'),
-    ),
-    action("layout", "Flip split", "layout", letter(false, '/')),
-    action("shrink", "Shrink tile", "resize shrink", letter(false, '-')),
-    action("grow", "Grow tile", "resize grow", letter(false, '=')),
-    action(
-        "float",
-        "Toggle floating window",
-        "float",
-        Some((true, SPACE)),
-    ),
-    action(
-        "fullscreen",
-        "Fullscreen layout",
-        "fullscreen",
-        letter(true, 'f'),
-    ),
-    action("balance", "Balance layout", "balance", None),
-    action("retile", "Retile", "retile", None),
+    action("focus-next", "Next window", "focus next"),
+    action("focus-prev", "Previous window", "focus prev"),
+    action("focus-left", "Focus left", "focus left"),
+    action("focus-down", "Focus down", "focus down"),
+    action("focus-up", "Focus up", "focus up"),
+    action("focus-right", "Focus right", "focus right"),
+    action("move-left", "Move left", "move-direction left"),
+    action("move-down", "Move down", "move-direction down"),
+    action("move-up", "Move up", "move-direction up"),
+    action("move-right", "Move right", "move-direction right"),
+    action("layout", "Flip split", "layout"),
+    action("shrink", "Shrink tile", "resize shrink"),
+    action("grow", "Grow tile", "resize grow"),
+    action("float", "Toggle floating window", "float"),
+    action("fullscreen", "Fullscreen layout", "fullscreen"),
+    action("balance", "Balance layout", "balance"),
+    action("retile", "Retile", "retile"),
 ];
 
 pub fn all() -> impl Iterator<Item = &'static Action> {

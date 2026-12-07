@@ -81,7 +81,7 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
         follow: bool,
         outputs: macos::DisplayOutputs,
         cancelled: &AtomicBool,
-    ) -> Result<CycleStatus, String> {
+    ) -> Result<CycleStatus, WorkerError> {
         self.ensure_managed_workspace(target)?;
         // Capture who had focus when the command arrived, before waiting for an
         // earlier detach whose settlement may switch workspaces or focus the
@@ -153,7 +153,7 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
                 if let Some(keyed) = keyed {
                     self.hand_back_keyed(keyed, &window);
                 }
-                Err(format!("Move Tab to New Window failed: {error}"))
+                Err(format!("Move Tab to New Window failed: {error}").into())
             }
             macos::TabDetachResult::Detached => {
                 log_event!("move tab: detached a tab of {window:?} for workspace {target}");
@@ -245,7 +245,7 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
         &mut self,
         outputs: &macos::DisplayOutputs,
         cancelled: &AtomicBool,
-    ) -> Result<Option<(crate::PhysicalWindowId, crate::PhysicalWindowId)>, String> {
+    ) -> Result<Option<(crate::PhysicalWindowId, crate::PhysicalWindowId)>, WorkerError> {
         let mut was_cancelled = false;
         while let Some(pending) = self.tab_detach.as_ref() {
             let expires_at = pending.expires_at;
@@ -398,9 +398,7 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
 
     /// Per-window evidence about `window` on `workspace`, which no longer owns it.
     fn forget_window_state(&mut self, workspace: WorkspaceId, window: &crate::PhysicalWindowId) {
-        self.constrained[workspace.index()].remove(window);
-        self.applied[workspace.index()].remove(window);
-        self.apply_attempts[workspace.index()].remove(window);
+        self.frame_state[workspace.index()].remove_window(window);
         self.minimum_sizes.remove(window);
         self.space_transition.departed_layouts.forget_window(window);
     }
@@ -413,7 +411,7 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
         mut status: CycleStatus,
         outputs: &macos::DisplayOutputs,
         cancelled: &AtomicBool,
-    ) -> Result<CycleStatus, String> {
+    ) -> Result<CycleStatus, WorkerError> {
         let Some(pending) = self.tab_detach.take() else {
             return Ok(status);
         };
@@ -449,6 +447,7 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
             log_event!("move tab: {detached:?} did not reach workspace {target}");
             return Ok(status);
         }
+        self.cycle_cues_cache = None;
         // Routing already put it on the target's display, parked there if the target is hidden.
         let target_visible = self.is_visible(target, outputs);
         if pending.follow && !target_visible {

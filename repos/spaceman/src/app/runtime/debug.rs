@@ -14,13 +14,6 @@ pub(in crate::app) struct RuntimeDebug {
     targets: DebugTargets,
 }
 
-impl RuntimeDebug {
-    /// The focused window Accessibility reported as this was built.
-    pub(in crate::app) const fn focused(&self) -> Option<&crate::PhysicalWindowId> {
-        self.focused.as_ref()
-    }
-}
-
 #[derive(Clone, Debug, serde::Serialize)]
 struct DebugFloatingWindow {
     window: crate::PhysicalWindowId,
@@ -49,15 +42,10 @@ struct DebugTargets {
 }
 
 impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
-    /// The result of a restore, carrying the debug state it leaves behind on
-    /// the last known displays.
-    pub(in crate::app) fn restored(&mut self, failed: usize) -> WorkerResult {
-        let debug = self
-            .displays
-            .known_outputs()
-            .cloned()
-            .map(|outputs| Box::new(self.debug_state(&outputs)));
-        WorkerResult::Restored { failed, debug }
+    /// The result of a restore. `spaceman ctl debug` requests live debug state
+    /// on demand via `WorkerCommand::Debug`.
+    pub(in crate::app) const fn restored(&self, failed: usize) -> WorkerResult {
+        WorkerResult::Restored { failed }
     }
 
     pub(in crate::app) fn debug_state(&mut self, outputs: &macos::DisplayOutputs) -> RuntimeDebug {

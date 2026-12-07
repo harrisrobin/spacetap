@@ -5,14 +5,10 @@ use super::*;
 const MAIN_WINDOW: u32 = 10;
 const OTHER_MAIN_WINDOW: u32 = 11;
 
-fn ws(n: u8) -> WorkspaceId {
-    WorkspaceId::new(n).unwrap()
-}
-
 fn act(
     rt: &mut WorkspaceRuntime<FakeBackend>,
     action: WorkerAction,
-) -> Result<CycleStatus, String> {
+) -> Result<CycleStatus, WorkerError> {
     let Some(WorkerResult::Status { result, .. }) = rt.execute(
         WorkerCommand::Action(action, outputs()),
         &AtomicBool::new(false),

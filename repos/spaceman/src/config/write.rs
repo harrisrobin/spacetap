@@ -584,7 +584,7 @@ mod tests {
             saved[0]
         );
         let routed = format!(
-            "{source}\n[[rules]]\nbundle_id = \"x\"\naction = \"route\"\nworkspace = \"A\"\n"
+            "{source}\n[[rules]]\nbundle_id = \"com.example.x\"\naction = \"route\"\nworkspace = \"A\"\n"
         );
         let saved = save("routed", &routed, &[(a, DisplaySelector::Main)]);
         assert!(!saved[0].contains("[[workspaces]]"), "{}", saved[0]);

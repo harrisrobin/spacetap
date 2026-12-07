@@ -67,6 +67,7 @@ pub enum UiAction {
     SetSwipeMode(Option<crate::swipe::Fingers>),
     SetSwipeThreshold(crate::swipe::SwipeThreshold),
     SetPauseOnBuiltinDisplay(bool),
+    SetFocusLab(crate::config::LabFeature, bool),
     SwitchWorkspace(WorkspaceId),
     Retile,
     MarkWrong,
@@ -76,6 +77,7 @@ pub enum UiAction {
     SwitcherHover(UiSwitcherSelection),
     /// Pointer clicked a target inside the Desk Switcher overlay.
     SwitcherCommit(UiSwitcherSelection),
+    SwitcherCancel,
     /// Pointer dropped a window on a workspace or its float shelf inside the Desk Switcher.
     SwitcherDrop(UiSwitcherDrop),
 }
@@ -83,34 +85,13 @@ pub enum UiAction {
 impl From<UiAction> for Action {
     fn from(action: UiAction) -> Self {
         match action {
-            UiAction::ToggleAutomatic => Self::ToggleAutomatic,
-            UiAction::FinishSetup => Self::FinishSetup,
-            UiAction::SkipSetup => Self::SkipSetup,
-            UiAction::PlanSetup => Self::PlanSetup,
-            UiAction::Arrange(arrangement) => Self::Arrange(arrangement),
-            UiAction::UndoArrangement => Self::UndoArrangement,
-            UiAction::Quit => Self::Quit,
-            UiAction::OpenSettings => Self::OpenSettings,
-            UiAction::OpenAccessibility => Self::OpenAccessibility,
-            UiAction::CheckForUpdates => Self::CheckForUpdates,
-            UiAction::InstallUpdate => Self::InstallUpdate,
-            UiAction::ConfirmUpdateSwitch => Self::ConfirmUpdateSwitch,
-            UiAction::DownloadUpdate => Self::DownloadUpdate,
-            UiAction::ToggleLaunchAtLogin => Self::ToggleLaunchAtLogin,
-            UiAction::SetLaunchAtLogin(enabled) => Self::SetLaunchAtLogin(enabled),
-            UiAction::SetHud(enabled) => Self::SetHud(enabled),
-            UiAction::SetSwipeMode(mode) => Self::SetSwipeMode(mode),
-            UiAction::SetSwipeThreshold(threshold) => Self::SetSwipeThreshold(threshold),
-            UiAction::SetPauseOnBuiltinDisplay(enabled) => Self::SetPauseOnBuiltinDisplay(enabled),
             UiAction::SwitchWorkspace(workspace) => {
                 Self::Worker(WorkerAction::SelectWorkspace(workspace))
             }
             UiAction::Retile => Self::Worker(WorkerAction::Retile),
             UiAction::MarkWrong => Self::Worker(WorkerAction::MarkWrong(None)),
             UiAction::WindowOverlay(command) => Self::Worker(WorkerAction::WindowOverlay(command)),
-            UiAction::SwitcherHover(selection) => Self::SwitcherHover(selection),
-            UiAction::SwitcherCommit(selection) => Self::SwitcherCommit(selection),
-            UiAction::SwitcherDrop(drop) => Self::SwitcherDrop(drop),
+            other => Self::Ui(other),
         }
     }
 }
@@ -193,12 +174,26 @@ pub struct UiHudDisplay {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct UiHudWorkspace {
     pub workspace: WorkspaceId,
-    /// Fullscreen Layout: the first tile is the window in front.
+    /// Fullscreen Layout: tiles are stacked instead of tiled side by side.
     pub fullscreen: bool,
-    /// Tiles in layout order.
+    /// In Fullscreen Layout, the slot key (`UiHudTile::key`) of the window in front.
+    /// `None` outside Fullscreen Layout or when the workspace has no tiles.
+    pub front_tile: Option<u64>,
+    /// Tiles in stable layout order (never reordered for focus).
     pub tiles: Vec<UiHudTile>,
     /// Bundle IDs of the floating windows the workspace owns, once each.
     pub floating: Vec<String>,
+}
+
+impl UiHudWorkspace {
+    /// The tile in front of a Fullscreen Layout stack, falling back to the first tile
+    /// if `front_tile` is unset or absent.
+    #[must_use]
+    pub fn front(&self) -> Option<&UiHudTile> {
+        self.front_tile
+            .and_then(|key| self.tiles.iter().find(|tile| tile.key == key))
+            .or_else(|| self.tiles.first())
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -354,6 +349,10 @@ pub struct UiAgentSnapshot {
     /// The named workspaces this session registers shortcuts for, fixed when it started; `None`
     /// when unknown. A workspace enabled by a later config edit gets its shortcuts on next start.
     pub shortcut_workspaces: Option<Vec<WorkspaceId>>,
+    /// Monotonic count of `UiAction::UndoArrangement` actions processed by `MainThreadAgent`.
+    /// Lets the setup tour drop strictly pre-Undo `automatic: true` snapshots without losing
+    /// acknowledgements to `UiBridge` snapshot deduplication or coalescing.
+    pub undo_ack: u64,
 }
 
 impl UiAgentSnapshot {
@@ -410,6 +409,24 @@ pub struct UiDragOutline {
     pub frame: Rect,
 }
 
+/// Active-window highlight ring geometry for `[labs] focus_border` (#886).
+/// Contains only display ID and screen/window bounds (never window titles).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct UiFocusBorder {
+    pub display_id: String,
+    pub screen: Rect,
+    pub frame: Rect,
+}
+
+/// Live visual focus cues for `[labs] focus_border` and `[labs] dim_inactive_displays` (#886).
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct UiFocusCues {
+    /// Highlight ring around the focused window, when `focus_border` is enabled.
+    pub border: Option<UiFocusBorder>,
+    /// Display IDs of inactive displays to dim, when `dim_inactive_displays` is enabled.
+    pub dimmed_displays: Vec<String>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct UiNews {
     pub snapshot: Option<UiAgentSnapshot>,
@@ -420,6 +437,8 @@ pub struct UiNews {
     /// Drag drop-zone outline update: `Some(Some(outline))` shows or moves it,
     /// `Some(None)` hides it, and `None` means unchanged since the last poll.
     pub drag_outline: Option<Option<UiDragOutline>>,
+    /// Focus border / inactive-display dim update; `None` means unchanged since the last poll.
+    pub focus_cues: Option<UiFocusCues>,
     /// The `⌘Tab` switcher opened, moved or closed.
     pub switcher: Option<UiSwitcherState>,
     /// The open windows the setup tour asked for, title-free.
@@ -438,6 +457,7 @@ struct SharedState {
     pending_toast: Option<UiHudToast>,
     pending_window_overlay: Option<UiWindowOverlayNews>,
     pending_drag_outline: Option<Option<UiDragOutline>>,
+    pending_focus_cues: Option<UiFocusCues>,
     pending_switcher: Option<UiSwitcherState>,
     pending_inventory: Option<Inventory>,
     pending_undo_kept: Option<usize>,
@@ -476,6 +496,7 @@ impl UiBridge {
             || shared.pending_toast.is_some()
             || shared.pending_window_overlay.is_some()
             || shared.pending_drag_outline.is_some()
+            || shared.pending_focus_cues.is_some()
             || shared.pending_switcher.is_some()
             || shared.pending_inventory.is_some()
             || shared.pending_undo_kept.is_some()
@@ -500,6 +521,7 @@ impl UiBridge {
             toast: shared.pending_toast.take(),
             window_overlay: shared.pending_window_overlay.take(),
             drag_outline: shared.pending_drag_outline.take(),
+            focus_cues: shared.pending_focus_cues.take(),
             switcher: shared.pending_switcher.take(),
             inventory: shared.pending_inventory.take(),
             undo_kept: shared.pending_undo_kept.take(),
@@ -532,11 +554,34 @@ impl UiBridge {
         }
     }
 
-    pub(super) fn publish_switcher(&self, snapshot: UiSwitcherSnapshot) {
+    /// Publishes `snapshot` when a consumer Lab (`command_tab` or `swipe_scrub`)
+    /// is enabled, returning `true` if a snapshot was published. Clears any
+    /// cached snapshot when neither Lab is enabled so an in-flight worker result
+    /// can never repopulate stale state after both Labs turn off.
+    pub(super) fn sync_switcher_result(
+        &self,
+        needed: bool,
+        snapshot: Option<UiSwitcherSnapshot>,
+    ) -> bool {
+        if !needed {
+            self.clear_switcher();
+            return false;
+        }
+        let Some(snapshot) = snapshot else {
+            return false;
+        };
         self.shared
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .switcher = Some(snapshot);
+        true
+    }
+
+    pub(super) fn clear_switcher(&self) {
+        self.shared
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .switcher = None;
     }
 
     pub fn send(&self, action: UiAction) {
@@ -613,6 +658,20 @@ impl UiBridge {
         }
     }
 
+    pub(super) fn publish_focus_cues(&self, cues: UiFocusCues) {
+        let waker = {
+            let mut shared = self
+                .shared
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            shared.pending_focus_cues = Some(cues);
+            shared.waker.clone()
+        };
+        if let Some(waker) = waker {
+            waker();
+        }
+    }
+
     pub(super) fn publish_inventory(&self, inventory: Inventory) {
         let waker = {
             let mut shared = self
@@ -655,6 +714,7 @@ impl UiBridge {
                 shared.last = Some(snapshot.clone());
                 shared.pending_snapshot = Some(snapshot);
             }
+
             shared.config_changed |= config_changed;
             shared.waker.clone()
         };
@@ -674,6 +734,37 @@ mod tests {
     use super::*;
 
     #[test]
+    fn switcher_cache_clears_when_both_labs_off_and_rejects_stale_in_flight_results() {
+        let sample = |workspace| UiSwitcherSnapshot {
+            focused_visible_workspace: Some(workspace),
+            ..UiSwitcherSnapshot::default()
+        };
+        let (tx, _rx) = channel();
+        let bridge = UiBridge::new(tx);
+
+        // Lab enabled: publishes snapshot.
+        assert!(bridge.sync_switcher_result(true, Some(sample(WorkspaceId::ONE))));
+        assert_eq!(
+            bridge.switcher().and_then(|s| s.focused_visible_workspace),
+            Some(WorkspaceId::ONE)
+        );
+
+        // Drag preview (None) while Lab still enabled keeps the cached snapshot intact.
+        assert!(!bridge.sync_switcher_result(true, None));
+        assert_eq!(
+            bridge.switcher().and_then(|s| s.focused_visible_workspace),
+            Some(WorkspaceId::ONE)
+        );
+
+        // Both Labs turn off: clear_switcher drops the cache, and a late in-flight
+        // WorkerResult::Status carrying Some(old_snapshot) must NOT repopulate it.
+        bridge.clear_switcher();
+        assert!(bridge.switcher().is_none());
+        assert!(!bridge.sync_switcher_result(false, Some(sample(WorkspaceId::TWO))));
+        assert!(bridge.switcher().is_none());
+    }
+
+    #[test]
     fn deduplicates_identical_snapshots_and_wakes_late_subscriber() {
         let (sender, receiver) = channel();
         let bridge = UiBridge::new(sender);
@@ -690,6 +781,7 @@ mod tests {
             secure_input: None,
             running_shortcuts: None,
             shortcut_workspaces: None,
+            undo_ack: 0,
         };
         bridge.publish(initial.clone(), false);
 
@@ -707,6 +799,7 @@ mod tests {
                 toast: None,
                 window_overlay: None,
                 drag_outline: None,
+                focus_cues: None,
                 switcher: None,
                 inventory: None,
                 undo_kept: None,
@@ -730,6 +823,7 @@ mod tests {
                 toast: None,
                 window_overlay: None,
                 drag_outline: None,
+                focus_cues: None,
                 switcher: None,
                 inventory: None,
                 undo_kept: None,
@@ -753,6 +847,7 @@ mod tests {
                 toast: None,
                 window_overlay: None,
                 drag_outline: None,
+                focus_cues: None,
                 switcher: None,
                 inventory: None,
                 undo_kept: None,
@@ -771,6 +866,7 @@ mod tests {
                 toast: Some(toast),
                 window_overlay: None,
                 drag_outline: None,
+                focus_cues: None,
                 switcher: None,
                 inventory: None,
                 undo_kept: None,
@@ -779,14 +875,20 @@ mod tests {
         );
 
         bridge.send(UiAction::ToggleAutomatic);
-        assert_eq!(receiver.try_recv().ok(), Some(Action::ToggleAutomatic));
+        assert_eq!(
+            receiver.try_recv().ok(),
+            Some(Action::Ui(UiAction::ToggleAutomatic))
+        );
         bridge.send(UiAction::SetLaunchAtLogin(true));
         assert_eq!(
             receiver.try_recv().ok(),
-            Some(Action::SetLaunchAtLogin(true))
+            Some(Action::Ui(UiAction::SetLaunchAtLogin(true)))
         );
         bridge.send(UiAction::OpenSettings);
-        assert_eq!(receiver.try_recv().ok(), Some(Action::OpenSettings));
+        assert_eq!(
+            receiver.try_recv().ok(),
+            Some(Action::Ui(UiAction::OpenSettings))
+        );
         bridge.send(UiAction::SwitchWorkspace(WorkspaceId::THREE));
         assert_eq!(
             receiver.try_recv().ok(),
@@ -802,18 +904,27 @@ mod tests {
 
         // The setup tour's plan crosses as its own actions, and its inventory comes back.
         bridge.send(UiAction::PlanSetup);
-        assert_eq!(receiver.try_recv().ok(), Some(Action::PlanSetup));
+        assert_eq!(
+            receiver.try_recv().ok(),
+            Some(Action::Ui(UiAction::PlanSetup))
+        );
         bridge.send(UiAction::SkipSetup);
-        assert_eq!(receiver.try_recv().ok(), Some(Action::SkipSetup));
+        assert_eq!(
+            receiver.try_recv().ok(),
+            Some(Action::Ui(UiAction::SkipSetup))
+        );
         bridge.send(UiAction::Arrange(Arrangement::default()));
         assert_eq!(
             receiver.try_recv().ok(),
-            Some(Action::Arrange(Arrangement::default()))
+            Some(Action::Ui(UiAction::Arrange(Arrangement::default())))
         );
         bridge.send(UiAction::UndoArrangement);
-        assert_eq!(receiver.try_recv().ok(), Some(Action::UndoArrangement));
+        assert_eq!(
+            receiver.try_recv().ok(),
+            Some(Action::Ui(UiAction::UndoArrangement))
+        );
         bridge.send(UiAction::Quit);
-        assert_eq!(receiver.try_recv().ok(), Some(Action::Quit));
+        assert_eq!(receiver.try_recv().ok(), Some(Action::Ui(UiAction::Quit)));
         bridge.publish_inventory(Inventory::default());
         assert_eq!(wakes.load(Ordering::SeqCst), 5);
         assert_eq!(bridge.take_news().inventory, Some(Inventory::default()));
@@ -872,6 +983,7 @@ mod tests {
             secure_input: None,
             running_shortcuts: None,
             shortcut_workspaces: None,
+            undo_ack: 0,
         };
         let value = snapshot.to_settings_json();
         assert_eq!(value["accessibility"], true);

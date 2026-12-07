@@ -52,6 +52,10 @@ pub struct Tour {
     recheck_conflicts_at: Option<Instant>,
     /// Arrange & start was pressed, so tiling runs with the plan applied.
     started: bool,
+    /// Expected `UiAgentSnapshot::undo_ack` sequence from the latest live `Undo & restore`.
+    /// Snapshots strictly older than this clamp `automatic = false`; any snapshot at or newer
+    /// clears it (surviving both deduplication and `false -> true` coalescing in `UiBridge`).
+    pending_undo_ack: Option<u64>,
     /// The step the tour's side effects (reading conflicts, asking for the plan, listening
     /// for shortcuts) were last brought in line with.
     synced: Option<Step>,
@@ -74,6 +78,7 @@ impl Tour {
             advance_at: None,
             recheck_conflicts_at: None,
             started: false,
+            pending_undo_ack: None,
             synced: None,
             #[cfg(target_os = "macos")]
             keys: None,
@@ -159,6 +164,22 @@ impl Tour {
 fn look_up_demo_apps(ui: &mut Ui) {
     for bundle_id in demo::APPS.iter().flatten() {
         ui.apps.get(bundle_id);
+    }
+}
+
+/// Clamps strictly pre-Undo `automatic: true` snapshots from `UiBridge` until a snapshot with
+/// `undo_ack >= expected` arrives (surviving both dedup and `false -> true` coalescing).
+pub fn filter_agent_snapshot(ui: &mut Ui, snapshot: &mut spaceman::app::UiAgentSnapshot) {
+    let Some(tour) = &mut ui.tour else {
+        return;
+    };
+    if let Some(expected) = tour.pending_undo_ack {
+        if snapshot.undo_ack.wrapping_sub(expected) < (u64::MAX / 2) {
+            tour.pending_undo_ack = None;
+            tour.flow.clear_awaiting_pause();
+        } else {
+            snapshot.automatic = false;
+        }
     }
 }
 
@@ -527,23 +548,28 @@ fn apply(ui: &mut Ui, effect: Effect) {
             }
             let manual = ui.tour.as_ref().is_none_or(|tour| tour.flow.manual());
             let fixture = ui.fixture;
+            let undo_seq = if fixture { 0 } else { ui.undo_arrangement() };
             if let Some(tour) = &mut ui.tour {
                 tour.started = false;
+                tour.pending_undo_ack = (!fixture).then_some(undo_seq);
                 tour.undo_notice = None;
                 tour.play = try_it::Play::default();
                 if !manual {
                     persist_paused_after_skip(tour, fixture);
                 }
             }
-            ui.undo_arrangement();
             if !manual {
                 ui.skip_setup();
+            }
+            if let Some(agent) = &mut ui.agent {
+                agent.automatic = false;
             }
             set_fixture_tiling(ui, false);
         }
         Effect::Finish {
             apply_launch_at_login,
-        } => finish(ui, apply_launch_at_login),
+            start_tiling,
+        } => finish(ui, apply_launch_at_login, start_tiling),
     }
 }
 
@@ -559,6 +585,7 @@ fn arrange_and_start(ui: &mut Ui, launch_at_login: bool) {
         return;
     };
     tour.started = true;
+    tour.pending_undo_ack = None;
     tour.undo_notice = None;
     tour.play = try_it::Play::default();
     tour.play.sync_chords(&chords);
@@ -611,11 +638,11 @@ fn set_fixture_tiling(ui: &mut Ui, tiling: bool) {
 }
 
 /// Ends the tour. A first-run tour holds automatic tiling, and how it ends decides what
-/// happens to that hold: started with Arrange & start, tiling is already running and any
-/// post-skip pause marker is cleared; ended without starting (Skip, or closing the tour
-/// window before arranging), `paused-after-skip` keeps Spaceman paused across launches until
-/// the user resumes and confirms their arrangement.
-fn finish(ui: &mut Ui, apply_launch_at_login: Option<bool>) {
+/// happens to that hold: started with Arrange & start, or ended with Skip on Arrange
+/// (`start_tiling = true`, #898), tiling starts (without moving windows across workspaces when
+/// skipped) and any `paused-after-skip` marker is cleared; closing the tour window early before
+/// choosing writes `paused-after-skip` so Spaceman stays paused until resumed.
+fn finish(ui: &mut Ui, apply_launch_at_login: Option<bool>, start_tiling: bool) {
     if let Some(enabled) = apply_launch_at_login {
         set_launch_at_login(ui, enabled);
     }
@@ -631,9 +658,13 @@ fn finish(ui: &mut Ui, apply_launch_at_login: Option<bool>) {
     if tour.flow.manual() {
         return;
     }
-    if tour.started || ui_setup_state(ui).tiling {
+    let tiling_live = tour.pending_undo_ack.is_none() && ui_setup_state(ui).tiling;
+    if start_tiling || tour.started || tour.flow.view().tiling || tiling_live {
         clear_paused_after_skip(&tour, ui.fixture);
         ui.finish_setup();
+        if start_tiling {
+            set_fixture_tiling(ui, true);
+        }
     } else {
         persist_paused_after_skip(&tour, ui.fixture);
         ui.skip_setup();

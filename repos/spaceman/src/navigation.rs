@@ -1,3 +1,4 @@
+use crate::geometry::union_rect;
 use std::{fmt, str::FromStr};
 
 use crate::{PhysicalWindowId, Rect, WorkspaceId};
@@ -283,7 +284,7 @@ fn cross_workspace_neighbor(
             .iter_mut()
             .find(|(workspace, _)| *workspace == tile.workspace)
         {
-            *bounds = union_rect(*bounds, tile.workspace_area());
+            *bounds = crate::geometry::union_rect(*bounds, tile.workspace_area());
         } else {
             workspaces.push((tile.workspace, tile.workspace_area()));
         }
@@ -315,7 +316,7 @@ fn workspace_containing_center(tiles: &[NavigationTile], frame: Rect) -> Option<
             .iter_mut()
             .find(|(workspace, _)| *workspace == tile.workspace)
         {
-            *bounds = union_rect(*bounds, tile.workspace_area());
+            *bounds = crate::geometry::union_rect(*bounds, tile.workspace_area());
         } else {
             workspaces.push((tile.workspace, tile.workspace_area()));
         }
@@ -324,17 +325,6 @@ fn workspace_containing_center(tiles: &[NavigationTile], frame: Rect) -> Option<
         .into_iter()
         .find(|(_, bounds)| bounds.contains_center(frame))
         .map(|(workspace, _)| workspace)
-}
-
-fn union_rect(left: Rect, right: Rect) -> Rect {
-    let x = left.x.min(right.x);
-    let y = left.y.min(right.y);
-    Rect {
-        x,
-        y,
-        width: (left.x + left.width).max(right.x + right.width) - x,
-        height: (left.y + left.height).max(right.y + right.height) - y,
-    }
 }
 
 fn neighbor<'a>(

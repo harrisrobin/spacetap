@@ -602,6 +602,19 @@ impl EventRegistration {
     }
 }
 
+thread_local! {
+    static AX_WINDOW_CREATED: CFRetained<CFString> = CFString::from_static_str("AXWindowCreated");
+    static AX_TITLE_CHANGED: CFRetained<CFString> = CFString::from_static_str("AXTitleChanged");
+    static AX_WINDOW_NOTIFICATIONS: [CFRetained<CFString>; 6] = [
+        CFString::from_static_str("AXUIElementDestroyed"),
+        CFString::from_static_str("AXMoved"),
+        CFString::from_static_str("AXResized"),
+        CFString::from_static_str("AXWindowMiniaturized"),
+        CFString::from_static_str("AXWindowDeminiaturized"),
+        CFString::from_static_str("AXTitleChanged"),
+    ];
+}
+
 unsafe extern "C-unwind" fn window_event_callback(
     observer: NonNull<AXObserver>,
     element: NonNull<AXUIElement>,
@@ -610,8 +623,8 @@ unsafe extern "C-unwind" fn window_event_callback(
 ) {
     // SAFETY: Core Foundation guarantees `notification` is a valid `CFString` for the callback.
     let notification = unsafe { notification.as_ref() };
-    let window_created = notification == &*CFString::from_static_str("AXWindowCreated");
-    let title_changed = notification == &*CFString::from_static_str("AXTitleChanged");
+    let window_created = AX_WINDOW_CREATED.with(|created| notification == &**created);
+    let title_changed = AX_TITLE_CHANGED.with(|changed| notification == &**changed);
     // SAFETY: `refcon` was created from `Arc::as_ptr(&invalidation)` and stays valid until the
     // event thread removes all sources before `WindowEventMonitor` drops the `Arc`.
     if let Some(invalidation) = unsafe { refcon.cast::<EventInvalidation>().as_ref() } {
@@ -651,19 +664,12 @@ fn subscribe_window_notifications(
 
 fn subscribe_one_window(observer: &AXObserver, window: &AXUIElement, refcon: *mut c_void) {
     set_ax_timeout(window);
-    for notification in [
-        "AXUIElementDestroyed",
-        "AXMoved",
-        "AXResized",
-        "AXWindowMiniaturized",
-        "AXWindowDeminiaturized",
-        "AXTitleChanged",
-    ] {
-        // SAFETY: `observer` and `window` are live AX objects and `refcon` outlives the observer.
-        let _: AXError = unsafe {
-            observer.add_notification(window, &CFString::from_static_str(notification), refcon)
-        };
-    }
+    AX_WINDOW_NOTIFICATIONS.with(|notifications| {
+        for notification in notifications {
+            // SAFETY: `observer` and `window` are live AX objects and `refcon` outlives the observer.
+            let _: AXError = unsafe { observer.add_notification(window, notification, refcon) };
+        }
+    });
 }
 
 pub(super) fn running_application_instances() -> Vec<AppInstanceId> {

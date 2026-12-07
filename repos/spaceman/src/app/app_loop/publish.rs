@@ -7,78 +7,118 @@ impl MainThreadAgent {
         if self.last_drag_outline != outline {
             self.last_drag_outline = outline.clone();
             self.bridge.publish_drag_outline(outline);
+            self.sync_focus_cues();
         }
     }
 
-    pub(super) fn maybe_publish_ui(&mut self) {
-        let periodic = self.last_ui_refresh.elapsed() >= APPLICATION_REFRESH_INTERVAL;
-        let accessibility_poll = !self.accessibility
-            && (self.accessibility_requested || permission_guide::active())
-            && self.last_accessibility_poll.elapsed() >= ACCESSIBILITY_POLL_INTERVAL;
-        if !self.ui_dirty && !periodic && !accessibility_poll {
-            self.poll_return_from_settings();
-            return;
+    pub(super) fn clear_focus_cues(&mut self) {
+        self.latest_focus_cues = UiFocusCues::default();
+        self.sync_focus_cues();
+    }
+
+    pub(super) fn sync_focus_cues(&mut self) {
+        let suppressed = !self.automatic
+            || self.exit_intent.is_some()
+            || self.input.overlay_hold().is_shown()
+            || self.command_tab_open();
+        let effective = if suppressed {
+            UiFocusCues::default()
+        } else {
+            let gesture_busy = self.gesture_tracker.is_dragging()
+                || self.worker_gesture_in_flight
+                || self.last_drag_outline.is_some()
+                || self.pending_inputs.has_gesture();
+            UiFocusCues {
+                border: (self.focus_border && !gesture_busy)
+                    .then(|| self.latest_focus_cues.border.clone())
+                    .flatten(),
+                dimmed_displays: if self.dim_inactive_displays {
+                    self.latest_focus_cues.dimmed_displays.clone()
+                } else {
+                    Vec::new()
+                },
+            }
+        };
+        if self.published_focus_cues != effective {
+            self.published_focus_cues = effective.clone();
+            self.bridge.publish_focus_cues(effective);
         }
+    }
+
+    fn apply_settings(&mut self, settings: RuntimeSettingsSnapshot) {
+        self.hud = settings.hud;
+        status_item::set_hud(settings.hud);
+        self.apply_shortcuts(settings.shortcuts);
+        self.trackpad_swipe = settings.trackpad_swipe;
+        self.swipe_fingers = settings.swipe_fingers;
+        self.set_swipe_threshold(settings.swipe_threshold);
+        self.trackpad_swipe_suppress_scroll = settings.trackpad_swipe_suppress_scroll;
+        if settings.labs.swipe_scrub && !self.swipe_scrub {
+            self.events.invalidate();
+        }
+        self.swipe_scrub = settings.labs.swipe_scrub;
+        let focus_cues_changed = self.focus_border != settings.labs.focus_border
+            || self.dim_inactive_displays != settings.labs.dim_inactive_displays;
+        self.focus_border = settings.labs.focus_border;
+        self.dim_inactive_displays = settings.labs.dim_inactive_displays;
+        if focus_cues_changed {
+            if self.focus_border || self.dim_inactive_displays {
+                self.events.invalidate();
+            }
+            self.sync_focus_cues();
+        }
+        self.sync_swipe_monitor();
+        status_item::set_visible(settings.menu_bar_icon != crate::config::MenuBarIcon::Off);
+        self.focus_follows_mouse = settings.labs.focus_follows_mouse;
+        self.hover.interrupt();
+        self.input.set_overlay_lab(settings.labs.window_overlay);
+        self.set_command_tab_lab(settings.labs.command_tab);
+        if !self.command_tab_lab_enabled() && !self.swipe_scrub {
+            self.bridge.clear_switcher();
+        }
+        self.set_pause_on_builtin_display(settings.pause_on_builtin_display);
+    }
+
+    pub(super) fn maybe_publish_ui(&mut self) {
         let mut config_changed = false;
-        if periodic {
-            self.last_ui_refresh = Instant::now();
-            while let Ok(probe) = self.probe.results.try_recv() {
-                if let Some(status) = probe.launch_at_login {
+        let mut probe_received = false;
+        while let Ok(probe) = self.probe.results.try_recv() {
+            probe_received = true;
+            if let Some(status) = probe.launch_at_login {
+                if probe.login_change_requested {
+                    self.apply_launch_at_login(status);
+                } else {
                     apply_login_probe(
                         &mut self.launch_at_login,
                         status,
                         status_item::set_launch_at_login,
                     );
                 }
-                if probe.config_stamp != self.config_stamp {
-                    config_changed = true;
-                    self.config_stamp = probe.config_stamp;
-                    if let Some(hud) = probe.hud {
-                        self.hud = hud;
-                        status_item::set_hud(hud);
-                    }
-                    if let Some(shortcuts) = probe.shortcuts {
-                        self.apply_shortcuts(shortcuts);
-                    }
-                    if let Some(on) = probe.trackpad_swipe {
-                        self.trackpad_swipe = on;
-                    }
-                    if let Some(fingers) = probe.swipe_fingers {
-                        self.swipe_fingers = fingers;
-                    }
-                    if let Some(threshold) = probe.swipe_threshold {
-                        self.set_swipe_threshold(threshold);
-                    }
-                    if let Some(on) = probe.trackpad_swipe_suppress_scroll {
-                        self.trackpad_swipe_suppress_scroll = on;
-                    }
-                    if let Some(on) = probe.swipe_scrub {
-                        self.swipe_scrub = on;
-                    }
-                    self.sync_swipe_monitor();
-                    if let Some(icon) = probe.menu_bar_icon {
-                        status_item::set_visible(icon != crate::config::MenuBarIcon::Off);
-                    }
-                    if let Some(on) = probe.focus_follows_mouse {
-                        self.focus_follows_mouse = on;
-                        self.hover.interrupt();
-                    }
-                    if let Some(on) = probe.window_overlay {
-                        self.input.set_overlay_lab(on);
-                    }
-                    if let Some(on) = probe.command_tab {
-                        self.set_command_tab_lab(on);
-                    }
-                    if let Some(on) = probe.pause_on_builtin_display {
-                        self.set_pause_on_builtin_display(on);
-                    }
+            }
+            if probe.config_stamp != self.config_stamp {
+                config_changed = true;
+                self.config_stamp = probe.config_stamp;
+                if let Some(settings) = probe.config {
+                    self.apply_settings(settings);
                 }
             }
+        }
+        let periodic = self.last_ui_refresh.elapsed() >= APPLICATION_REFRESH_INTERVAL;
+        let accessibility_poll = !self.accessibility
+            && (self.accessibility_requested || permission_guide::active())
+            && self.last_accessibility_poll.elapsed() >= ACCESSIBILITY_POLL_INTERVAL;
+        if !self.ui_dirty && !probe_received && !periodic && !accessibility_poll {
+            self.poll_return_from_settings();
+            return;
+        }
+        if periodic {
+            self.last_ui_refresh = Instant::now();
             // Approval happens in System Settings; watch for it closely until then.
             if self.launch_at_login == UiLaunchAtLogin::NeedsApproval {
                 self.probe.refresh_login();
             }
         }
+
         if accessibility_poll {
             self.last_accessibility_poll = Instant::now();
         }
@@ -105,13 +145,15 @@ impl MainThreadAgent {
             match self.startup_tiling.accessibility_granted() {
                 TilingStart::Now => {
                     self.awaiting_accessibility = false;
-                    self.start_automatic(false);
+                    let manual = self.setup.take_pending_manual_start();
+                    self.start_automatic(manual);
                 }
                 TilingStart::AfterSetup => {
                     status_item::set_status("Setup in progress · tiling starts when you finish");
                 }
                 TilingStart::PausedAfterSkip => {
                     self.awaiting_accessibility = false;
+                    let _ = self.setup.take_pending_manual_start();
                     status_item::set_status(self.paused_status());
                 }
             }
@@ -158,6 +200,7 @@ impl MainThreadAgent {
                     .filter(|workspace| workspace.letter().is_some())
                     .collect(),
             ),
+            undo_ack: self.setup.undo_ack(),
         }
     }
 }

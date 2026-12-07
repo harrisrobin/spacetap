@@ -54,7 +54,7 @@ objc2::define_class!(
 
         #[unsafe(method(toggleAutomatic:))]
         fn toggle_automatic(&self, _sender: &NSObject) {
-            drop(self.ivars().actions.send(Action::ToggleAutomatic));
+            drop(self.ivars().actions.send(Action::Ui(crate::app::UiAction::ToggleAutomatic)));
         }
 
         #[unsafe(method(toggleHud:))]
@@ -64,7 +64,7 @@ objc2::define_class!(
 
         #[unsafe(method(openSettings:))]
         fn open_settings(&self, _sender: &NSObject) {
-            drop(self.ivars().actions.send(Action::OpenSettings));
+            drop(self.ivars().actions.send(Action::Ui(crate::app::UiAction::OpenSettings)));
         }
 
         #[unsafe(method(openShortcuts:))]
@@ -75,18 +75,18 @@ objc2::define_class!(
         /// Checks and opens Settings, whose sidebar shows the check's progress.
         #[unsafe(method(checkForUpdates:))]
         fn check_for_updates(&self, _sender: &NSObject) {
-            drop(self.ivars().actions.send(Action::CheckForUpdates));
-            drop(self.ivars().actions.send(Action::OpenSettings));
+            drop(self.ivars().actions.send(Action::Ui(crate::app::UiAction::CheckForUpdates)));
+            drop(self.ivars().actions.send(Action::Ui(crate::app::UiAction::OpenSettings)));
         }
 
         #[unsafe(method(installUpdate:))]
         fn install_update(&self, _sender: &NSObject) {
-            drop(self.ivars().actions.send(Action::InstallUpdate));
+            drop(self.ivars().actions.send(Action::Ui(crate::app::UiAction::InstallUpdate)));
         }
 
         #[unsafe(method(toggleLaunchAtLogin:))]
         fn toggle_launch_at_login(&self, _sender: &NSObject) {
-            drop(self.ivars().actions.send(Action::ToggleLaunchAtLogin));
+            drop(self.ivars().actions.send(Action::Ui(crate::app::UiAction::ToggleLaunchAtLogin)));
         }
 
         #[unsafe(method(switchWorkspace:))]
@@ -100,7 +100,7 @@ objc2::define_class!(
 
         #[unsafe(method(quit:))]
         fn quit(&self, _sender: &NSObject) {
-            drop(self.ivars().actions.send(Action::Quit));
+            drop(self.ivars().actions.send(Action::Ui(crate::app::UiAction::Quit)));
         }
     }
 );

@@ -5,7 +5,7 @@ description: Install, configure, verify, troubleshoot, or uninstall the Spaceman
 
 # Spaceman Setup
 
-Spaceman is an experimental native macOS tiling window manager for Apple silicon. Version 0.3.9 is
+Spaceman is an experimental native macOS tiling window manager for Apple silicon. Version 0.3.10 is
 signed by Anomaly (`anomaly.spaceman`), notarized, and distributed outside the Mac App Store. The
 preview declares macOS 14.0 as its minimum; compatibility is not yet broadly qualified.
 
@@ -46,7 +46,7 @@ Spaceman opens a four-step setup tour: `Welcome`, `Give Spaceman window access`,
 **System Settings > Privacy & Security**. `Your workspaces` shows the windows open now as miniature
 workspaces and suggests where each app would tile; click or drag an icon to move it, or `Skip`.
 Tiling stays paused while the tour is open, so granting permission never rearranges windows behind
-it; pressing `Arrange & start` moves them, and `Undo & restore` on `Try it` puts them back.
+it; pressing `Arrange & start` moves them, `Skip` starts tiling without moving windows across workspaces, and `Undo & restore` on `Try it` puts them back.
 `Try it` teaches the shortcuts on a miniature desktop - `Option+2` and `Option+1` to switch
 workspaces, `Option+Shift+Space` to float, `Option+Shift+F` to fill the screen - and
 `Launch at login` lives there. None of your real windows move while it has the keyboard.
@@ -104,7 +104,7 @@ spaceman displays
 
 ## Troubleshoot
 
-- **Tiling never starts**: the setup tour is still open and waiting for `Arrange & start`, or
+- **Tiling never starts**: the setup tour is still open and waiting for `Arrange & start` or `Skip`, or
   Accessibility permission is missing. Open Settings, run the tour again, and check the menu bar item.
 - **Hotkeys do nothing**: another app owns the `Option` shortcuts, or Accessibility permission is
   missing — the menu bar item reports which.

@@ -29,6 +29,7 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
     pub(in crate::app) fn disable_per_display_pools(
         &mut self,
         outputs: Option<&macos::DisplayOutputs>,
+        config: &Config,
     ) {
         if !self.workspaces.is_per_display() {
             return;
@@ -36,7 +37,8 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
         for pool in 1..=WorkspaceId::EXTRA_DISPLAY_POOLS {
             self.rehome_pool(pool, outputs.map(|out| out.main().frame));
         }
-        self.workspaces.set_per_display(false);
+        self.workspaces
+            .set_per_display_with(false, |ws| config.workspace_monitor_or_default(ws));
     }
 
     /// Synchronizes per-display workspace pools with `outputs`, rehoming windows from any
@@ -45,8 +47,11 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
     pub(in crate::app) fn sync_display_pools(&mut self, outputs: &macos::DisplayOutputs) {
         if !self.config.per_display_workspaces() {
             if self.workspaces.is_per_display() {
-                self.disable_per_display_pools(Some(outputs));
+                let named: HashSet<_> = self.config.named_workspaces().collect();
+                self.workspaces
+                    .retain_named(|workspace| named.contains(&workspace));
                 let config = self.config.clone();
+                self.disable_per_display_pools(Some(outputs), &config);
                 config.configure_workspaces(&mut self.workspaces);
             }
             return;
@@ -88,10 +93,9 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
             }
             let selector = DisplaySelector::Preferred(display.id.clone());
             if self.workspaces.pool_for_selector(&selector).is_none()
-                && let Some(pool) = self.workspaces.claim_free_pool(selector)
-                && let Some(ws1) = WorkspaceId::for_pool(pool, 1)
+                && self.workspaces.claim_free_pool(selector.clone()).is_some()
             {
-                self.workspaces.show_on(&display.id, ws1);
+                self.workspaces.seed_display_front(&display.id, &selector);
             }
         }
     }
@@ -101,8 +105,6 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
     }
 
     fn rehome_pool(&mut self, pool: usize, main_output: Option<crate::Rect>) {
-        let selector =
-            WorkspaceId::for_pool(pool, 1).map(|ws| self.workspaces.assignment(ws).clone());
         let moved = self
             .workspaces
             .rehome_pool_to_main(pool, self.config.layout());
@@ -120,9 +122,7 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
             ) {
                 let apps = std::mem::take(&mut self.known_apps[source.index()]);
                 self.known_apps[target.index()].extend(apps);
-                self.constrained[source.index()].clear();
-                self.applied[source.index()].clear();
-                self.apply_attempts[source.index()].clear();
+                self.frame_state[source.index()].clear();
                 self.space_transition
                     .departed_layouts
                     .forget_workspace(source);
@@ -130,9 +130,6 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
             }
         }
         self.workspaces.disable_pool(pool);
-        if let Some(DisplaySelector::Preferred(id)) = selector {
-            self.workspaces.forget_display_front(&id);
-        }
         self.reconcile_mru();
     }
 
@@ -199,6 +196,35 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
             }
             Err(_) => workspace,
         }
+    }
+
+    /// `ctl switch-target N`: N names the focused display's workspace, as `ctl switch N` does.
+    /// With a window or slot, the display whose workspace N holds it wins, so a client can
+    /// reach a tile on any display; one found nowhere keeps the focused display's workspace.
+    pub(in crate::app) fn resolve_switch_target(
+        &mut self,
+        workspace: WorkspaceId,
+        target: Option<crate::window_mru::SwitchWindowTarget>,
+        from_control: bool,
+        outputs: &macos::DisplayOutputs,
+    ) -> WorkspaceId {
+        if !from_control || !self.config.per_display_workspaces() || workspace.pool() != Some(0) {
+            return workspace;
+        }
+        let focused = self.resolve_switch_workspace(workspace, outputs);
+        let (Some(target), Some(number)) = (target, workspace.number()) else {
+            return focused;
+        };
+        if self.switch_target_window(focused, target).is_some() {
+            return focused;
+        }
+        (0..=WorkspaceId::EXTRA_DISPLAY_POOLS)
+            .filter_map(|pool| WorkspaceId::for_pool(pool, number))
+            .find(|candidate| {
+                self.workspaces.is_enabled(*candidate)
+                    && self.switch_target_window(*candidate, target).is_some()
+            })
+            .unwrap_or(focused)
     }
 
     pub(in crate::app) fn resolve_move_workspace(
@@ -311,7 +337,7 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
         target: DisplayTarget,
         outputs: macos::DisplayOutputs,
         cancelled: &AtomicBool,
-    ) -> Option<Result<CycleStatus, String>> {
+    ) -> Option<Result<CycleStatus, WorkerError>> {
         if !self.config.per_display_workspaces() {
             return None;
         }
@@ -322,7 +348,7 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
         let (source_resolved, focused_window) =
             match self.focused_visible_workspace(&visible, &outputs) {
                 Ok(found) => found,
-                Err(error) => return Some(Err(error)),
+                Err(error) => return Some(Err(error.into())),
             };
         let number = source_resolved.workspace.number()?;
         let ordered = outputs.ordered();
@@ -341,7 +367,8 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
                     return Some(Err(format!(
                         "Display {:?} is not connected",
                         selector.as_str()
-                    )));
+                    )
+                    .into()));
                 }
             },
         };
@@ -355,7 +382,8 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
             return Some(Err(format!(
                 "Display {} is outside the managed display scope",
                 target_display.name
-            )));
+            )
+            .into()));
         }
         let target_frame = target_display.frame;
         let source_ws = source_resolved.workspace;

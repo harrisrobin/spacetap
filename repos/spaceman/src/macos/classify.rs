@@ -248,3 +248,228 @@ pub(crate) fn is_dialog(
     }
     bar.close != TitleButton::Absent && !bar.is_primary()
 }
+
+/// Accessibility and window-server traits evaluated by [`is_rescuable_offscreen_dialog`].
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct OffscreenDialogTraits {
+    pub(crate) layer: i64,
+    pub(crate) accessory: bool,
+    pub(crate) subrole: WindowSubrole,
+    pub(crate) modal: bool,
+    pub(crate) bar: TitleBar,
+    pub(crate) close_enabled: TitleButton,
+    pub(crate) minimize_enabled: TitleButton,
+    pub(crate) hint: DialogHint,
+}
+
+/// Whether an off-screen unmanaged window on `layer` (0 = normal, 3 = floating, 8 = modal panel)
+/// is a genuine rescuable dialog/modal rather than a floating utility overlay (PiP, Huddle, HUD)
+/// or buttonless hidden popup (#894).
+pub(crate) fn is_rescuable_offscreen_dialog(traits: OffscreenDialogTraits) -> bool {
+    if is_ignored(
+        traits.accessory,
+        traits.subrole,
+        traits.modal,
+        traits.bar,
+        traits.hint,
+    ) {
+        return false;
+    }
+    match traits.layer {
+        0 | 8 => true,
+        3 => {
+            if traits.modal
+                || traits.subrole == WindowSubrole::Dialog
+                || traits.hint.cancel_button
+                || traits.hint.default_button
+                || traits.hint.file_panel
+            {
+                return true;
+            }
+            // JetBrains Runtime (`AWTWindow_Normal`) raises owned `JDialog`s — including
+            // IntelliJ's "Confirm Exit" modal — to `NSFloatingWindowLevel` (layer 3) with
+            // `AXStandardWindow`, `AXModal = false`, Swing-painted buttons (no AX default/cancel
+            // buttons), enabled `AXCloseButton`, and disabled/absent `AXMinimizeButton`.
+            !traits.accessory
+                && !traits.hint.browser_popup
+                && traits.subrole == WindowSubrole::Standard
+                && traits.close_enabled == TitleButton::Enabled
+                && (!traits.bar.is_primary() || traits.minimize_enabled != TitleButton::Enabled)
+        }
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod modal_rescue_tests {
+    use super::*;
+
+    fn bar(fullscreen: TitleButton, zoom: TitleButton, close: TitleButton) -> TitleBar {
+        TitleBar {
+            fullscreen,
+            zoom,
+            close,
+        }
+    }
+
+    #[test]
+    fn layer_3_jetbrains_jdialog_non_resizable_and_resizable_are_rescuable() {
+        // IntelliJ "Confirm Exit" JDialog: Standard, modal=false, close=Enabled, non-primary, no minimize.
+        assert!(is_rescuable_offscreen_dialog(OffscreenDialogTraits {
+            layer: 3,
+            accessory: false,
+            subrole: WindowSubrole::Standard,
+            modal: false,
+            bar: bar(
+                TitleButton::Absent,
+                TitleButton::Absent,
+                TitleButton::Enabled,
+            ),
+            close_enabled: TitleButton::Enabled,
+            minimize_enabled: TitleButton::Disabled,
+            hint: DialogHint::default(),
+        }));
+        // IntelliJ resizable JDialog ("Commit Changes" / "Process Is Running"): Standard,
+        // close=Enabled, fullscreen/zoom may exist, but minimize is disabled/absent on Dialog.
+        assert!(is_rescuable_offscreen_dialog(OffscreenDialogTraits {
+            layer: 3,
+            accessory: false,
+            subrole: WindowSubrole::Standard,
+            modal: false,
+            bar: bar(
+                TitleButton::Enabled,
+                TitleButton::Enabled,
+                TitleButton::Enabled,
+            ),
+            close_enabled: TitleButton::Enabled,
+            minimize_enabled: TitleButton::Absent,
+            hint: DialogHint::default(),
+        }));
+    }
+
+    #[test]
+    fn layer_8_appkit_modal_panel_is_rescuable() {
+        assert!(is_rescuable_offscreen_dialog(OffscreenDialogTraits {
+            layer: 8,
+            accessory: false,
+            subrole: WindowSubrole::Dialog,
+            modal: true,
+            bar: bar(
+                TitleButton::Absent,
+                TitleButton::Absent,
+                TitleButton::Absent
+            ),
+            close_enabled: TitleButton::Absent,
+            minimize_enabled: TitleButton::Absent,
+            hint: DialogHint {
+                default_button: true,
+                cancel_button: true,
+                ..DialogHint::default()
+            },
+        }));
+    }
+
+    #[test]
+    fn layer_3_pip_huddle_floating_palettes_and_always_on_top_frames_are_rejected() {
+        // Frameless layer-3 PiP / Slack Huddle overlay (no close button).
+        assert!(!is_rescuable_offscreen_dialog(OffscreenDialogTraits {
+            layer: 3,
+            accessory: false,
+            subrole: WindowSubrole::Standard,
+            modal: false,
+            bar: bar(
+                TitleButton::Absent,
+                TitleButton::Absent,
+                TitleButton::Absent
+            ),
+            close_enabled: TitleButton::Absent,
+            minimize_enabled: TitleButton::Absent,
+            hint: DialogHint::default(),
+        }));
+        // Floating NSPanel utility palette on layer 3 (non-modal, no dialog hints).
+        assert!(!is_rescuable_offscreen_dialog(OffscreenDialogTraits {
+            layer: 3,
+            accessory: false,
+            subrole: WindowSubrole::Floating,
+            modal: false,
+            bar: bar(
+                TitleButton::Absent,
+                TitleButton::Absent,
+                TitleButton::Enabled,
+            ),
+            close_enabled: TitleButton::Enabled,
+            minimize_enabled: TitleButton::Absent,
+            hint: DialogHint::default(),
+        }));
+        // Minimizable always-on-top primary Frame / BrowserWindow on layer 3.
+        assert!(!is_rescuable_offscreen_dialog(OffscreenDialogTraits {
+            layer: 3,
+            accessory: false,
+            subrole: WindowSubrole::Standard,
+            modal: false,
+            bar: bar(
+                TitleButton::Enabled,
+                TitleButton::Enabled,
+                TitleButton::Enabled,
+            ),
+            close_enabled: TitleButton::Enabled,
+            minimize_enabled: TitleButton::Enabled,
+            hint: DialogHint::default(),
+        }));
+    }
+
+    #[test]
+    fn layer_0_buttonless_posframe_popup_is_rejected() {
+        assert!(!is_rescuable_offscreen_dialog(OffscreenDialogTraits {
+            layer: 0,
+            accessory: false,
+            subrole: WindowSubrole::Dialog,
+            modal: false,
+            bar: bar(
+                TitleButton::Absent,
+                TitleButton::Absent,
+                TitleButton::Absent
+            ),
+            close_enabled: TitleButton::Absent,
+            minimize_enabled: TitleButton::Absent,
+            hint: DialogHint::default(),
+        }));
+    }
+
+    #[test]
+    fn layer_0_dialog_is_rescuable_and_layer_3_browser_popup_is_rejected() {
+        // Layer-0 standard dialog with enabled close button is rescuable.
+        assert!(is_rescuable_offscreen_dialog(OffscreenDialogTraits {
+            layer: 0,
+            accessory: false,
+            subrole: WindowSubrole::Dialog,
+            modal: false,
+            bar: bar(
+                TitleButton::Absent,
+                TitleButton::Absent,
+                TitleButton::Enabled,
+            ),
+            close_enabled: TitleButton::Enabled,
+            minimize_enabled: TitleButton::Absent,
+            hint: DialogHint::default(),
+        }));
+        // Layer-3 Chromium browser popup (not a modal dialog) is rejected.
+        assert!(!is_rescuable_offscreen_dialog(OffscreenDialogTraits {
+            layer: 3,
+            accessory: false,
+            subrole: WindowSubrole::Standard,
+            modal: false,
+            bar: bar(
+                TitleButton::Absent,
+                TitleButton::Absent,
+                TitleButton::Enabled,
+            ),
+            close_enabled: TitleButton::Enabled,
+            minimize_enabled: TitleButton::Absent,
+            hint: DialogHint {
+                browser_popup: true,
+                ..DialogHint::default()
+            },
+        }));
+    }
+}

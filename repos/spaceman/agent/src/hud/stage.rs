@@ -117,7 +117,7 @@ impl HudPreview {
 
 fn hud_workspace(number: u8, workspace: &DemoWorkspace) -> Option<UiHudWorkspace> {
     let count = workspace.apps.len() as i32;
-    let tiles = workspace
+    let tiles: Vec<UiHudTile> = workspace
         .apps
         .iter()
         .zip(0..)
@@ -127,9 +127,14 @@ fn hud_workspace(number: u8, workspace: &DemoWorkspace) -> Option<UiHudWorkspace
             bundle: Some((*bundle).to_owned()),
         })
         .collect();
+    let fullscreen = workspace.shape == Shape::Fullscreen;
+    let front_tile = fullscreen
+        .then(|| tiles.first().map(|tile| tile.key))
+        .flatten();
     Some(UiHudWorkspace {
         workspace: WorkspaceId::new(number).ok()?,
-        fullscreen: workspace.shape == Shape::Fullscreen,
+        fullscreen,
+        front_tile,
         tiles,
         floating: Vec::new(),
     })
@@ -194,10 +199,10 @@ pub fn stage(preview: &HudPreview, p: Paint, reduce_motion: bool) -> El {
             .find(|entry| entry.workspace == visible)
     });
     if let Some(entry) = visible {
-        let tiles = if entry.fullscreen {
-            &entry.tiles[..entry.tiles.len().min(1)]
+        let tiles: Vec<&UiHudTile> = if entry.fullscreen {
+            entry.front().into_iter().collect()
         } else {
-            &entry.tiles[..]
+            entry.tiles.iter().collect()
         };
         for tile in tiles {
             let frame = grow::scale_tile(tile.rect, PAD, inner_w, inner_h, 4.0, 12.0);

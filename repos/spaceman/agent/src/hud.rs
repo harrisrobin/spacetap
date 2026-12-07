@@ -26,8 +26,8 @@ use std::{
 };
 
 use rune::{
-    Align, Cx, DisplayTarget, El, KeyPolicy, NativeDisplayId, OverlayHandle, OverlayInput,
-    OverlayOptions, OverlaySpec, ScreenEdge, Tx, row,
+    Align, Cx, DisplayTarget, El, KeyPolicy, OverlayHandle, OverlayInput, OverlayOptions,
+    OverlaySpec, ScreenEdge, Tx, row,
 };
 use spaceman::{
     WorkspaceId,
@@ -48,16 +48,16 @@ use menu::NoopHudSink;
 pub use pill::{Icons, PILL_HEIGHT};
 pub(crate) use stage::{HudPreview, SCENES, miniature, stage, triggers};
 
-use crate::{apps, controls::Paint};
+use crate::{
+    apps,
+    controls::Paint,
+    overlay::{
+        self, DISPLAY_CHECK_MS, HUD_PANEL_NAMES, REVEAL_FADE, display_ids, native, reduce_motion,
+    },
+};
 
-/// While a panel is up, how often it checks its display is still connected.
-const DISPLAY_CHECK_MS: u64 = 250;
 /// Only the first show fades the panel itself over 100 ms: nothing has been drawn to enter from yet.
 const FIRST_FADE: Duration = Duration::from_millis(100);
-/// Subsequent reveals use a brief fade (>= 33 ms) instead of `show()` so AppKit marks the
-/// panel visible before Rune's occlusion check runs, avoiding its 250 ms retry
-/// (anomalyco/rune#1714) while letting the capsule's own entry spring carry the motion.
-const REVEAL_FADE: Duration = Duration::from_millis(33);
 /// Room on every side of the capsule for its shadow, which the panel's edge would cut, and
 /// for ten or so workspaces before the row scrolls.
 const OVERLAY_SIZE: (f32, f32) = (860.0, pill::PILL_HEIGHT + 2.0 * pill::SHADOW_REACH);
@@ -72,13 +72,6 @@ pub const fn panel_edge(position: HudPosition) -> ScreenEdge {
         HudPosition::Top => ScreenEdge::Top,
     }
 }
-/// One panel per display, up to this many displays.
-const PANEL_NAMES: [&str; 4] = [
-    "Spaceman HUD",
-    "Spaceman HUD 2",
-    "Spaceman HUD 3",
-    "Spaceman HUD 4",
-];
 
 pub(super) struct HudOverlay {
     flow: HudFlow,
@@ -128,6 +121,73 @@ impl HudOverlay {
             return clock.load(std::sync::atomic::Ordering::Relaxed);
         }
         spaceman::journal::unix_millis()
+    }
+
+    /// Runs `transition` and records `display` only when the HUD actually shows or updates,
+    /// so an `Ignored` trigger (e.g. while disabled) never leaves a stale `self.display` on a
+    /// hidden panel.
+    fn apply_transition(
+        &mut self,
+        display: Option<u32>,
+        now_ms: u64,
+        transition: impl FnOnce(&mut HudFlow, u64) -> HudTransition,
+    ) -> Option<(HudTransition, bool)> {
+        let outcome = transition(&mut self.flow, now_ms);
+        if outcome == HudTransition::Ignored {
+            return None;
+        }
+        let retarget = self.display != display || display.is_none();
+        self.display = display;
+        Some((outcome, retarget))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn present_update(
+        &mut self,
+        display: Option<u32>,
+        target: DisplayTarget,
+        icons: Icons,
+        names: HashMap<String, String>,
+        reduce_motion: bool,
+        tx: &mut Tx,
+        transition: impl FnOnce(&mut HudFlow, u64) -> HudTransition,
+    ) -> bool {
+        let now_ms = self.now_ms();
+        let Some((outcome, retarget)) = self.apply_transition(display, now_ms, transition) else {
+            return false;
+        };
+        if retarget && let Some(handle) = &self.handle {
+            handle.set_display(target);
+        }
+        let handle = self.handle.clone();
+        match outcome {
+            HudTransition::Ignored => return false,
+            HudTransition::Show if self.primed => {
+                if let Some(handle) = handle {
+                    handle.fade_in(REVEAL_FADE);
+                }
+            }
+            HudTransition::Show => {
+                self.primed = true;
+                if let Some(handle) = handle {
+                    handle.fade_in(FIRST_FADE);
+                }
+            }
+            HudTransition::Update => {}
+        }
+        self.icons.extend(icons);
+        self.names.extend(names);
+        self.reduce_motion = reduce_motion;
+        self.schedule_wake(now_ms, tx);
+        true
+    }
+
+    fn clear_hidden_display(&mut self) {
+        self.display = None;
+        self.clear_hover();
+        if let Some(handle) = &self.handle {
+            handle.hide();
+        }
     }
 
     fn schedule_wake(&self, now_ms: u64, tx: &mut Tx) {
@@ -205,8 +265,26 @@ impl HudOverlay {
             if let Some(picked) = picked
                 && let Some(new_place) =
                     menu::resolve_app_menu_pick(picked, workspace, current, floats_by_default)
+                && let Err(error) = overlay.sink.set_app_place(&bundle_id, new_place)
             {
-                drop(overlay.sink.set_app_place(&bundle_id, new_place));
+                match overlay.flow.trigger_toast(
+                    spaceman::app::UiHudToast::paused(format!("Could not save rule: {error}")),
+                    close_ms,
+                ) {
+                    HudTransition::Show => {
+                        overlay.clear_hover();
+                        let fade = if overlay.primed {
+                            REVEAL_FADE
+                        } else {
+                            overlay.primed = true;
+                            FIRST_FADE
+                        };
+                        if let Some(handle) = overlay.handle.as_ref() {
+                            handle.fade_in(fade);
+                        }
+                    }
+                    HudTransition::Ignored | HudTransition::Update => {}
+                }
             }
             overlay.flow.set_menu_open(false, close_ms);
             overlay.schedule_wake(close_ms, tx);
@@ -257,8 +335,9 @@ pub fn install<S: 'static>(
     style: HudStyle,
     position: HudPosition,
     sink: Arc<dyn HudSink>,
+    shared_apps: apps::SharedCatalog,
 ) -> HudDriver {
-    let panels: Vec<Panel> = PANEL_NAMES
+    let panels: Vec<Panel> = HUD_PANEL_NAMES
         .iter()
         .map(|&name| {
             let spec = OverlaySpec {
@@ -300,7 +379,7 @@ pub fn install<S: 'static>(
     HudDriver {
         panels: Arc::new(Mutex::new(Panels {
             panels,
-            apps: apps::Catalog::default(),
+            apps: apps::Catalog::with_shared(shared_apps),
         })),
     }
 }
@@ -321,7 +400,7 @@ impl HudDriver {
                 let id = *connected.get(&row.id)?;
                 Some((row.clone(), native(id), Some(id)))
             })
-            .take(PANEL_NAMES.len())
+            .take(HUD_PANEL_NAMES.len())
             .collect();
         if rows.is_empty()
             && let Some(row) = event.display_of(event.workspace)
@@ -341,34 +420,15 @@ impl HudDriver {
             let icons = icons.clone();
             let names = names.clone();
             panel.handle.update_if(move |overlay, tx| {
-                if overlay.display != display || display.is_none() {
-                    if let Some(handle) = &overlay.handle {
-                        handle.set_display(target);
-                    }
-                    overlay.display = display;
-                }
-                let now_ms = overlay.now_ms();
-                let handle = overlay.handle.clone();
-                match overlay.flow.trigger(row, now_ms) {
-                    HudTransition::Ignored => return false,
-                    HudTransition::Show if overlay.primed => {
-                        if let Some(handle) = handle {
-                            handle.fade_in(REVEAL_FADE);
-                        }
-                    }
-                    HudTransition::Show => {
-                        overlay.primed = true;
-                        if let Some(handle) = handle {
-                            handle.fade_in(FIRST_FADE);
-                        }
-                    }
-                    HudTransition::Update => {}
-                }
-                overlay.icons.extend(icons);
-                overlay.names.extend(names);
-                overlay.reduce_motion = reduce_motion;
-                overlay.schedule_wake(now_ms, tx);
-                true
+                overlay.present_update(
+                    display,
+                    target,
+                    icons,
+                    names,
+                    reduce_motion,
+                    tx,
+                    |flow, now_ms| flow.trigger(row, now_ms),
+                )
             });
         }
     }
@@ -401,34 +461,15 @@ impl HudDriver {
                     return;
                 };
                 panel.handle.update_if(move |overlay, tx| {
-                    if overlay.display != display || display.is_none() {
-                        if let Some(handle) = &overlay.handle {
-                            handle.set_display(target);
-                        }
-                        overlay.display = display;
-                    }
-                    let now_ms = overlay.now_ms();
-                    let handle = overlay.handle.clone();
-                    match overlay.flow.scrub_update(row, position, selected, now_ms) {
-                        HudTransition::Ignored => return false,
-                        HudTransition::Show if overlay.primed => {
-                            if let Some(handle) = handle {
-                                handle.fade_in(REVEAL_FADE);
-                            }
-                        }
-                        HudTransition::Show => {
-                            overlay.primed = true;
-                            if let Some(handle) = handle {
-                                handle.fade_in(FIRST_FADE);
-                            }
-                        }
-                        HudTransition::Update => {}
-                    }
-                    overlay.icons.extend(icons);
-                    overlay.names.extend(names);
-                    overlay.reduce_motion = reduce_motion;
-                    overlay.schedule_wake(now_ms, tx);
-                    true
+                    overlay.present_update(
+                        display,
+                        target,
+                        icons,
+                        names,
+                        reduce_motion,
+                        tx,
+                        |flow, now_ms| flow.scrub_update(row, position, selected, now_ms),
+                    )
                 });
             }
             UiHudScrub::Commit { display_id, target } => {
@@ -475,6 +516,7 @@ impl HudDriver {
             panel.display = None;
             panel.handle.update_if(|overlay, _| {
                 overlay.flow.dismiss();
+                overlay.display = None;
                 overlay.clear_hover();
                 if let Some(handle) = &overlay.handle {
                     handle.hide();
@@ -523,6 +565,7 @@ impl HudDriver {
                 return false;
             }
             overlay.flow.dismiss();
+            overlay.display = None;
             overlay.clear_hover();
             if let Some(handle) = &overlay.handle {
                 handle.hide();
@@ -609,11 +652,16 @@ impl Panels {
             .iter()
             .map(|panel| panel.display.clone())
             .collect();
-        let wanted: Vec<&str> = rows.iter().map(|(row, _, _)| row.id.as_str()).collect();
-        for (panel, display) in self.panels.iter_mut().zip(assign_panels(&current, &wanted)) {
+        let wanted: Vec<String> = rows.iter().map(|(row, _, _)| row.id.clone()).collect();
+        for (panel, display) in self
+            .panels
+            .iter_mut()
+            .zip(overlay::assign_panels(&current, &wanted))
+        {
             if panel.display.is_some() && panel.display != display {
                 panel.handle.update_if(|overlay, _| {
                     overlay.flow.dismiss();
+                    overlay.display = None;
                     overlay.clear_hover();
                     if let Some(handle) = &overlay.handle {
                         handle.hide();
@@ -626,50 +674,6 @@ impl Panels {
     }
 }
 
-/// Which display each panel shows: every display it already showed and `wanted` still lists
-/// stays put, the rest are freed, and new displays take free panels in order. Displays past
-/// the pool get none.
-#[must_use]
-pub fn assign_panels(current: &[Option<String>], wanted: &[&str]) -> Vec<Option<String>> {
-    let mut panels: Vec<Option<String>> = current
-        .iter()
-        .map(|display| display.clone().filter(|id| wanted.contains(&id.as_str())))
-        .collect();
-    for id in wanted {
-        if panels.iter().any(|display| display.as_deref() == Some(*id)) {
-            continue;
-        }
-        if let Some(free) = panels.iter_mut().find(|display| display.is_none()) {
-            *free = Some((*id).to_owned());
-        }
-    }
-    panels
-}
-
-const fn native(id: u32) -> DisplayTarget {
-    DisplayTarget::Native(NativeDisplayId::MacOS(id))
-}
-
-#[cfg(target_os = "macos")]
-pub(crate) fn display_ids() -> std::collections::HashMap<String, u32> {
-    spaceman::macos::display_ids()
-}
-
-#[cfg(not(target_os = "macos"))]
-pub(crate) fn display_ids() -> std::collections::HashMap<String, u32> {
-    std::collections::HashMap::new()
-}
-
-#[cfg(target_os = "macos")]
-pub(crate) fn reduce_motion() -> bool {
-    objc2_app_kit::NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion()
-}
-
-#[cfg(not(target_os = "macos"))]
-pub(crate) fn reduce_motion() -> bool {
-    false
-}
-
 fn overlay_poll(overlay: &mut HudOverlay, _clock: f64, tx: &mut Tx) -> bool {
     let now_ms = overlay.now_ms();
     if overlay.flow.is_up()
@@ -679,18 +683,12 @@ fn overlay_poll(overlay: &mut HudOverlay, _clock: f64, tx: &mut Tx) -> bool {
         // Its display went away: Rune would move the panel to the main display, over that
         // display's own capsule.
         overlay.flow.dismiss();
-        overlay.clear_hover();
-        if let Some(handle) = &overlay.handle {
-            handle.hide();
-        }
+        overlay.clear_hidden_display();
         return false;
     }
     let tick = overlay.flow.tick(now_ms);
     if tick == HudTick::Gone {
-        overlay.clear_hover();
-        if let Some(handle) = &overlay.handle {
-            handle.hide();
-        }
+        overlay.clear_hidden_display();
     }
     overlay.schedule_wake(now_ms, tx);
     matches!(tick, HudTick::Arrive | HudTick::Leave)

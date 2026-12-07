@@ -12,7 +12,7 @@ use rune::{
 };
 use spaceman::app::UiDragOutline;
 
-use crate::hud;
+use crate::overlay::{self, DISPLAY_CHECK, PanelAction, REVEAL_FADE};
 
 /// Matches macOS window corners (`window_overlay::dim::RADIUS`).
 pub const RADIUS: f32 = 12.0;
@@ -24,27 +24,7 @@ pub const TRAVEL: Spring = Spring::new(0.16, 0.0);
 
 const ENTER: Spring = Spring::new(0.10, 0.0);
 const EXIT: Spring = Spring::new(0.09, 0.0);
-const DISPLAY_CHECK: Duration = Duration::from_millis(250);
-const REVEAL_FADE: Duration = Duration::from_millis(33);
 const LEAVE_FADE: Duration = Duration::from_millis(90);
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum PanelAction {
-    Noop,
-    Show {
-        display: u32,
-        retarget: bool,
-        instant: bool,
-    },
-    Update {
-        display: u32,
-        retarget: bool,
-        instant: bool,
-    },
-    Hide {
-        instant: bool,
-    },
-}
 
 #[derive(Default)]
 struct OverlayState {
@@ -123,12 +103,7 @@ impl OverlayState {
 /// Converts a global `UiDragOutline` into display-local `(x, y, width, height)` points.
 #[must_use]
 pub fn local_rect(outline: &UiDragOutline) -> (f32, f32, f32, f32) {
-    (
-        (outline.frame.x - outline.screen.x) as f32,
-        (outline.frame.y - outline.screen.y) as f32,
-        outline.frame.width as f32,
-        outline.frame.height as f32,
-    )
+    overlay::local_rect(outline.frame, outline.screen)
 }
 
 #[must_use]
@@ -161,6 +136,7 @@ pub fn install<S: 'static>(app: &mut rune::App<S>) -> DragOverlayDriver {
             prewarm: false,
             ..Default::default()
         })
+        .macos_level(spaceman::macos::CLICK_THROUGH_OVERLAY_LEVEL as isize)
         .animate_reveal()
         .release_gpu_when_hidden()
         .poll(overlay_poll);
@@ -175,12 +151,12 @@ pub fn install<S: 'static>(app: &mut rune::App<S>) -> DragOverlayDriver {
 impl DragOverlayDriver {
     /// Call on the main thread, where connected displays and Reduce Motion are read.
     pub fn apply(&self, outline: Option<UiDragOutline>) {
-        let connected = hud::display_ids();
+        let connected = overlay::display_ids();
         let next = outline.and_then(|outline| {
             let native = *connected.get(&outline.display_id)?;
             Some((outline, native))
         });
-        let reduce_motion = hud::reduce_motion();
+        let reduce_motion = overlay::reduce_motion();
         let handle = self.handle.clone();
         self.handle
             .update_if(move |state, tx| match state.apply(next, reduce_motion) {
@@ -228,7 +204,7 @@ impl DragOverlayDriver {
 }
 
 fn overlay_poll(state: &mut OverlayState, _clock: f64, tx: &mut Tx) -> bool {
-    if state.dismiss_if_disconnected(hud::display_ids().into_values()) {
+    if state.dismiss_if_disconnected(overlay::display_ids().into_values()) {
         if let Some(handle) = &state.handle {
             handle.hide();
         }

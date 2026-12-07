@@ -1,13 +1,17 @@
-//! Keeping a tile's place while its window visits macOS native fullscreen (#874).
+//! Keeping a tile's workspace and place while its window visits macOS native
+//! fullscreen (#874, #884).
 //!
 //! A window in native fullscreen lives on its own Space, so observation skips
 //! it and its slot is released once the omission settles. Leaving fullscreen
 //! adopts the window again; without remembering where it was, it is inserted
-//! like a new window, beside the focused tile, and a side-by-side pair can come
-//! back stacked or swapped. Right before a cycle releases a tile whose window
-//! macOS confirms is in native fullscreen, its split position relative to its
-//! neighbors is kept in memory; when that same window is adopted again on that
-//! workspace, it returns to that position. Nothing is persisted.
+//! like a new window: beside the focused tile, so a side-by-side pair can come
+//! back stacked or swapped (#874), and on whichever workspace is active by
+//! then, so a workspace switch right after leaving fullscreen takes it along
+//! (#884). Right before a cycle releases a tile whose window macOS confirms is
+//! in native fullscreen, its workspace and, beside other tiles, its split
+//! position relative to its neighbors are kept in memory; when that same window
+//! is seen again unowned, it is sent back to that workspace (parked there when
+//! hidden) and returns to that position. Nothing is persisted.
 
 use super::*;
 use crate::window_memory::RememberedTile;
@@ -17,7 +21,7 @@ const MAX_REMEMBERED: usize = 32;
 
 #[derive(Default)]
 pub(in crate::app) struct FullscreenTiles {
-    by_window: HashMap<crate::PhysicalWindowId, (WorkspaceId, RememberedTile)>,
+    by_window: HashMap<crate::PhysicalWindowId, (WorkspaceId, Option<RememberedTile>)>,
 }
 
 impl FullscreenTiles {
@@ -42,7 +46,12 @@ impl FullscreenTiles {
         self.by_window
             .get(window)
             .filter(|(owner, _)| *owner == workspace)
-            .map(|(_, tile)| tile)
+            .and_then(|(_, tile)| tile.as_ref())
+    }
+
+    /// The workspace `window` was released from for native fullscreen.
+    pub(super) fn workspace_for(&self, window: &crate::PhysicalWindowId) -> Option<WorkspaceId> {
+        self.by_window.get(window).map(|(owner, _)| *owner)
     }
 }
 
@@ -109,14 +118,26 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
             .flatten()
     }
 
-    /// Before reconciling `workspace`: the split positions of its bound tiles
-    /// that `observation` no longer lists and whose windows are in native
-    /// fullscreen, in case this cycle releases them.
+    /// The workspace a window seen unowned was released from for native
+    /// fullscreen, when that workspace can still take it (#884).
+    pub(super) fn fullscreen_home(&self, window: &crate::PhysicalWindowId) -> Option<WorkspaceId> {
+        let fullscreen = &self.space_transition.departed_layouts.fullscreen_tiles;
+        fullscreen.workspace_for(window).filter(|&workspace| {
+            self.workspaces.is_enabled(workspace)
+                && self
+                    .scope
+                    .manages_selector(self.workspaces.assignment(workspace))
+        })
+    }
+
+    /// Before reconciling `workspace`: the bound tiles that `observation` no
+    /// longer lists and whose windows are in native fullscreen, with their
+    /// split positions beside other tiles, in case this cycle releases them.
     pub(super) fn native_fullscreen_positions(
         &mut self,
         workspace: WorkspaceId,
         observation: &crate::NativeObservation,
-    ) -> Vec<(crate::PhysicalWindowId, RememberedTile)> {
+    ) -> Vec<(crate::PhysicalWindowId, Option<RememberedTile>)> {
         // Only a complete snapshot that omits a window can release its tile;
         // an unavailable or terminated app's tiles are held this cycle, so
         // probing them would only cost an Accessibility query each.
@@ -129,9 +150,6 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
             }
         }
         let slots = &self.workspaces.engine(workspace).model().workspace.slots;
-        if slots.len() < 2 {
-            return Vec::new();
-        }
         let missing: Vec<(crate::SlotId, crate::PhysicalWindowId)> = slots
             .iter()
             .filter_map(|slot| {
@@ -157,20 +175,20 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
             .collect();
         missing
             .into_iter()
-            .filter_map(|(slot, window)| {
-                let tile = engine.layout().remember_tile(slot, &slot_bundles)?;
-                Some((window, tile))
+            .map(|(slot, window)| {
+                let tile = engine.layout().remember_tile(slot, &slot_bundles);
+                (window, tile)
             })
             .collect()
     }
 
-    /// After reconciling `workspace`: keep the positions of tiles this cycle
-    /// released for native fullscreen, and drop those of windows that are
-    /// tiled again anywhere.
+    /// After reconciling `workspace`: keep the workspaces and positions of
+    /// tiles this cycle released for native fullscreen, and drop those of
+    /// windows that are tiled again anywhere.
     pub(super) fn settle_native_fullscreen_positions(
         &mut self,
         workspace: WorkspaceId,
-        before: Vec<(crate::PhysicalWindowId, RememberedTile)>,
+        before: Vec<(crate::PhysicalWindowId, Option<RememberedTile>)>,
         server_frames: Option<&HashMap<u32, crate::Rect>>,
     ) {
         let workspaces = &self.workspaces;
@@ -189,7 +207,7 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
                 continue;
             }
             log_event!(
-                "native fullscreen: keeping {:?}'s tile position on workspace {} until it returns",
+                "native fullscreen: keeping {:?}'s tile on workspace {} until it returns",
                 window,
                 workspace
             );

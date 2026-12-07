@@ -50,10 +50,76 @@ impl Rule {
     }
 }
 
+mod cached_doc {
+    use std::ops::{Deref, DerefMut};
+    use std::sync::Mutex;
+
+    use spaceman::shortcuts::Shortcuts;
+    use toml_edit::DocumentMut;
+
+    pub(super) struct CachedDoc {
+        doc: DocumentMut,
+        shortcuts: Mutex<Option<Shortcuts>>,
+    }
+
+    impl Clone for CachedDoc {
+        fn clone(&self) -> Self {
+            let cached = self.shortcuts.lock().ok().and_then(|guard| guard.clone());
+            Self {
+                doc: self.doc.clone(),
+                shortcuts: Mutex::new(cached),
+            }
+        }
+    }
+
+    impl CachedDoc {
+        pub(super) fn new(doc: DocumentMut, shortcuts: Option<Shortcuts>) -> Self {
+            Self {
+                doc,
+                shortcuts: Mutex::new(shortcuts),
+            }
+        }
+
+        pub(super) fn shortcuts(&self) -> Shortcuts {
+            if let Ok(guard) = self.shortcuts.lock()
+                && let Some(cached) = guard.as_ref()
+            {
+                return cached.clone();
+            }
+            let parsed = spaceman::config::Config::parse(&self.doc.to_string())
+                .map(|config| config.shortcuts().clone())
+                .unwrap_or_default();
+            if let Ok(mut guard) = self.shortcuts.lock() {
+                *guard = Some(parsed.clone());
+            }
+            parsed
+        }
+    }
+
+    impl Deref for CachedDoc {
+        type Target = DocumentMut;
+
+        fn deref(&self) -> &DocumentMut {
+            &self.doc
+        }
+    }
+
+    impl DerefMut for CachedDoc {
+        fn deref_mut(&mut self) -> &mut DocumentMut {
+            if let Ok(mut guard) = self.shortcuts.lock() {
+                *guard = None;
+            }
+            &mut self.doc
+        }
+    }
+}
+
+use cached_doc::CachedDoc;
+
 #[derive(Clone)]
 pub struct Doc {
     path: Option<PathBuf>,
-    doc: DocumentMut,
+    doc: CachedDoc,
     /// Why the file couldn't be read, while it can't; saving is refused until it can.
     pub error: Option<String>,
     /// True when an external config change arrived while a drag deferred reloading.
@@ -81,12 +147,18 @@ impl Doc {
 
     pub fn parse(source: &str) -> Doc {
         match source.parse::<DocumentMut>() {
-            Ok(doc) => Doc {
-                path: None,
-                doc,
-                error: spaceman::config::Config::parse(source).err(),
-                pending_reload: false,
-            },
+            Ok(doc) => {
+                let (shortcuts, error) = match spaceman::config::Config::parse(source) {
+                    Ok(config) => (Some(config.shortcuts().clone()), None),
+                    Err(error) => (Some(spaceman::shortcuts::Shortcuts::default()), Some(error)),
+                };
+                Doc {
+                    path: None,
+                    doc: CachedDoc::new(doc, shortcuts),
+                    error,
+                    pending_reload: false,
+                }
+            }
             Err(error) => Doc::broken(None, error.to_string()),
         }
     }
@@ -94,7 +166,10 @@ impl Doc {
     fn broken(path: Option<PathBuf>, error: String) -> Doc {
         Doc {
             path,
-            doc: DocumentMut::new(),
+            doc: CachedDoc::new(
+                DocumentMut::new(),
+                Some(spaceman::shortcuts::Shortcuts::default()),
+            ),
             error: Some(error),
             pending_reload: false,
         }

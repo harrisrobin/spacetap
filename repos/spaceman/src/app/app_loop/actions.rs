@@ -13,6 +13,7 @@ impl MainThreadAgent {
     pub(super) fn start_automatic(&mut self, manual: bool) {
         if self.worker.is_gone() {
             self.awaiting_accessibility = false;
+            let _ = self.setup.take_pending_manual_start();
             self.ui_dirty = true;
             status_item::set_status("Paused · worker unavailable");
             return;
@@ -20,12 +21,14 @@ impl MainThreadAgent {
         let trusted = macos::accessibility_trusted();
         self.accessibility = trusted;
         if !trusted {
+            self.setup.note_pending_manual_start(manual);
             self.awaiting_accessibility = true;
             self.last_error = Some(permission_guide::required_error());
             self.ui_dirty = true;
             status_item::set_status(&permission_guide::paused_status());
             return;
         }
+        let manual = self.setup.consume_manual_start(manual);
         self.awaiting_accessibility = false;
         let topology = self
             .pause_on_builtin_display
@@ -85,7 +88,7 @@ impl MainThreadAgent {
                 continue;
             }
             match action {
-                Action::ToggleAutomatic if self.automatic => {
+                Action::Ui(UiAction::ToggleAutomatic) if self.automatic => {
                     self.awaiting_accessibility = false;
                     self.builtin_display.on_manual_pause();
                     self.stop_automatic_and_restore(RestoreKind::Restore);
@@ -95,13 +98,15 @@ impl MainThreadAgent {
                         "Paused · worker unavailable"
                     });
                 }
-                Action::ToggleAutomatic if self.worker.is_restoring_or_pending() => {
+                Action::Ui(UiAction::ToggleAutomatic) if self.worker.is_restoring_or_pending() => {
                     status_item::set_status("Restoring windows...");
                 }
-                Action::ToggleAutomatic if self.startup_tiling.paused_after_skip() => {
+                Action::Ui(UiAction::ToggleAutomatic)
+                    if self.startup_tiling.paused_after_skip() =>
+                {
                     self.resume_via_arrange_preview();
                 }
-                Action::ToggleAutomatic => {
+                Action::Ui(UiAction::ToggleAutomatic) => {
                     // An explicit start also ends a first-run tour's hold.
                     self.startup_tiling.setup_finished();
                     crate::config::clear_paused_after_skip();
@@ -116,24 +121,27 @@ impl MainThreadAgent {
                     self.start_automatic(true);
                 }
                 Action::ResumeAutomatic => {}
-                Action::FinishSetup => {
+                Action::Ui(UiAction::FinishSetup) => {
+                    let manual = self.startup_tiling.paused_after_skip();
                     self.startup_tiling.setup_finished();
+                    crate::config::clear_paused_after_skip();
                     if !self.automatic {
                         if self.worker.is_restoring_or_pending() {
-                            // The normal gate starts tiling once restoration ends.
+                            // The normal gate starts tiling once restoration ends; leave any
+                            // staged arrangement intact when finishing `Try it` mid-restore.
+                            self.setup.note_pending_manual_start(manual);
                             self.awaiting_accessibility = true;
-                            self.ui_dirty = true;
                         } else {
-                            self.start_automatic(false);
+                            self.start_automatic(manual);
                         }
                     }
                     self.ui_dirty = true;
                 }
-                Action::SkipSetup => self.skip_setup(),
-                Action::PlanSetup => self.want_inventory(),
-                Action::Arrange(arrangement) => self.arrange(arrangement),
-                Action::UndoArrangement => self.undo_arrangement(),
-                Action::OpenSettings => {
+                Action::Ui(UiAction::SkipSetup) => self.skip_setup(),
+                Action::Ui(UiAction::PlanSetup) => self.want_inventory(),
+                Action::Ui(UiAction::Arrange(arrangement)) => self.arrange(arrangement),
+                Action::Ui(UiAction::UndoArrangement) => self.undo_arrangement(),
+                Action::Ui(UiAction::OpenSettings) => {
                     if let Err(error) = (self.callbacks.open_settings)() {
                         status_item::set_status(&format!("Could not open Settings: {error}"));
                     }
@@ -151,7 +159,7 @@ impl MainThreadAgent {
                         status_item::set_status(&format!("Could not open Setup: {error}"));
                     }
                 }
-                Action::OpenAccessibility => {
+                Action::Ui(UiAction::OpenAccessibility) => {
                     if permission_guide::prompt_accessibility_trust() {
                         permission_guide::close();
                         self.accessibility_requested = false;
@@ -180,13 +188,13 @@ impl MainThreadAgent {
                         }
                     }
                 }
-                Action::SetHud(enabled) => {
+                Action::Ui(UiAction::SetHud(enabled)) => {
                     // As for `ToggleHud`, the probe's next reading applies the whole saved file.
                     self.hud = enabled;
                     status_item::set_hud(enabled);
                     self.ui_dirty = true;
                 }
-                Action::SetSwipeMode(mode) => {
+                Action::Ui(UiAction::SetSwipeMode(mode)) => {
                     // As for `ToggleHud`, the probe's next reading applies the whole saved file.
                     self.trackpad_swipe = mode.is_some();
                     if let Some(fingers) = mode {
@@ -195,45 +203,65 @@ impl MainThreadAgent {
                     self.sync_swipe_monitor();
                     self.ui_dirty = true;
                 }
-                Action::SetSwipeThreshold(threshold) => {
+                Action::Ui(UiAction::SetSwipeThreshold(threshold)) => {
                     // As for `ToggleHud`, the probe's next reading applies the whole saved file.
                     self.set_swipe_threshold(threshold);
                     self.ui_dirty = true;
                 }
-                Action::SetPauseOnBuiltinDisplay(enabled) => {
+                Action::Ui(UiAction::SetPauseOnBuiltinDisplay(enabled)) => {
                     // As for `ToggleHud`, the probe's next reading applies the whole saved file.
                     self.set_pause_on_builtin_display(enabled);
                     self.ui_dirty = true;
                 }
-                Action::CheckForUpdates => {
+                Action::Ui(UiAction::SetFocusLab(feature, enabled)) => {
+                    match feature {
+                        crate::config::LabFeature::FocusBorder => self.focus_border = enabled,
+                        crate::config::LabFeature::DimInactiveDisplays => {
+                            self.dim_inactive_displays = enabled;
+                        }
+                        _ => {}
+                    }
+                    if enabled {
+                        self.events.invalidate();
+                    }
+                    self.sync_focus_cues();
+                    self.ui_dirty = true;
+                }
+                Action::Ui(UiAction::CheckForUpdates) => {
                     self.clear_update_failed_error();
                     self.updater.check_now();
                     self.ui_dirty = true;
                 }
-                Action::InstallUpdate if !self.updater.ready() => {
+                Action::Ui(UiAction::InstallUpdate) if !self.updater.ready() => {
                     status_item::set_status("No update is ready to install");
                 }
-                Action::ConfirmUpdateSwitch => {
+                Action::Ui(UiAction::ConfirmUpdateSwitch) => {
                     self.clear_update_failed_error();
                     self.updater.confirm_switch();
                     self.ui_dirty = true;
                 }
-                Action::DownloadUpdate => match self.updater.open_download() {
+                Action::Ui(UiAction::DownloadUpdate) => match self.updater.open_download() {
                     Ok(()) => self.clear_update_failed_error(),
                     Err(error) => {
                         status_item::set_status(&format!("Could not open the update: {error}"));
                     }
                 },
-                Action::ToggleLaunchAtLogin => {
-                    self.apply_launch_at_login(login_item::toggle());
+                Action::Ui(UiAction::ToggleLaunchAtLogin) => {
+                    if !self.probe.toggle_login() {
+                        self.apply_launch_at_login(Err("settings probe unavailable".into()));
+                    }
                 }
-                Action::SetLaunchAtLogin(enabled) => {
-                    self.apply_launch_at_login(login_item::set(enabled));
+                Action::Ui(UiAction::SetLaunchAtLogin(enabled)) => {
+                    if !self.probe.set_login(enabled) {
+                        self.apply_launch_at_login(Err("settings probe unavailable".into()));
+                    }
                 }
-                Action::Restart | Action::Quit | Action::InstallUpdate | Action::Terminate => {
+                Action::Restart
+                | Action::Ui(UiAction::Quit | UiAction::InstallUpdate)
+                | Action::Terminate => {
                     let intent = match action {
                         Action::Restart => ExitIntent::Restart,
-                        Action::InstallUpdate => ExitIntent::Update,
+                        Action::Ui(UiAction::InstallUpdate) => ExitIntent::Update,
                         Action::Terminate => ExitIntent::Terminate,
                         _ => ExitIntent::Quit,
                     };
@@ -268,9 +296,18 @@ impl MainThreadAgent {
                 Action::CommandTab { backward } => self.command_tab_pressed(backward),
                 Action::SwipeScrub(event, point) => self.handle_swipe_scrub(event, point),
                 Action::SwitcherTap(event) => self.switcher_tap(event),
-                Action::SwitcherHover(selection) => self.switcher_hover(selection),
-                Action::SwitcherCommit(selection) => self.switcher_commit(selection),
-                Action::SwitcherDrop(drop) => self.switcher_drop(drop),
+                Action::Ui(UiAction::SwitcherHover(selection)) => self.switcher_hover(selection),
+                Action::Ui(UiAction::SwitcherCommit(selection)) => self.switcher_commit(selection),
+                Action::Ui(UiAction::SwitcherCancel) => self.cancel_switcher(),
+                Action::Ui(UiAction::SwitcherDrop(drop)) => self.switcher_drop(drop),
+                Action::Ui(
+                    UiAction::SwitchWorkspace(_)
+                    | UiAction::Retile
+                    | UiAction::MarkWrong
+                    | UiAction::WindowOverlay(_),
+                ) => {
+                    debug_assert!(false, "worker UiActions convert to Action::Worker via From");
+                }
                 Action::Worker(action) => {
                     if self.automatic
                         && crate::app::input::admits_action(&action, self.swipe_fingers, || {
@@ -296,7 +333,7 @@ impl MainThreadAgent {
         }
     }
 
-    fn apply_launch_at_login(&mut self, result: Result<login_item::Status, String>) {
+    pub(super) fn apply_launch_at_login(&mut self, result: Result<login_item::Status, String>) {
         self.launch_at_login = UiLaunchAtLogin::from_result(result.clone());
         self.ui_dirty = true;
         match result {

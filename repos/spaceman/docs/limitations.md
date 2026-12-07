@@ -23,7 +23,9 @@ Spaceman is an experimental public preview rather than a broadly qualified relea
   adopted when shown, and returning to a Space where every saved tiled window is still present
   restores its saved tile order, splits, weights, Fullscreen Layout, and focus before placing any
   newly arrived windows (falling back to normal tiling if a saved window closed, moved away, or
-  stopped tiling, while floats and pins on inactive Spaces keep floating). Layout and queued
+  stopped tiling, while floats and pins on inactive Spaces keep floating). A tile dragged in
+  Mission Control onto the desktop you then switch to is left out of the saved layout, so the
+  remaining tiles keep their order when you return. Layout and queued
   shortcuts/commands briefly hold (~0.7 s after Space slides or cross-Space app activations, and
   during plus ~1.5 s after 3- or 4-finger horizontal trackpad swipes) so two Spaces' windows are
   never tiled together; `Control+arrow` holds only once macOS reports the Space change. Accessibility

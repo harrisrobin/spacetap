@@ -503,6 +503,25 @@ fn opening_a_new_tiled_window_keeps_fullscreen_layout_and_emits_hud() {
         .unwrap();
     assert!(ws_hud.fullscreen);
     assert_eq!(ws_hud.tiles.len(), 2);
+    // Stable layout order: the newly focused second window is tracked via front_tile
+    // without reordering tiles[0] and tiles[1].
+    let first_slot = runtime
+        .workspaces
+        .engine(WorkspaceId::ONE)
+        .slot_for_window(&first)
+        .unwrap()
+        .0;
+    let second_slot = runtime
+        .workspaces
+        .engine(WorkspaceId::ONE)
+        .slot_for_window(&second)
+        .unwrap()
+        .0;
+    assert_eq!(
+        ws_hud.tiles.iter().map(|tile| tile.key).collect::<Vec<_>>(),
+        vec![first_slot, second_slot]
+    );
+    assert_eq!(ws_hud.front_tile, Some(second_slot));
 
     // Steady-state cycles do not spam the HUD.
     runtime.backend.observation = Some(observation_for_windows(

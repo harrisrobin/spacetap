@@ -7,7 +7,7 @@ use objc2_app_kit::{NSApplication, NSScreen};
 use objc2_core_foundation::{CFRetained, CFUUID};
 use objc2_foundation::{NSNumber, ns_string};
 
-use crate::{DisplaySelector, Rect};
+use crate::{DisplaySelector, Rect, geometry::union_rect};
 
 use super::SnapshotError;
 
@@ -497,17 +497,6 @@ fn rect_axis_distance(rect: Rect, x: i32, y: i32) -> (i64, i64) {
         0
     };
     (dx, dy)
-}
-
-fn union_rect(left: Rect, right: Rect) -> Rect {
-    let x = left.x.min(right.x);
-    let y = left.y.min(right.y);
-    Rect {
-        x,
-        y,
-        width: (left.x + left.width).max(right.x + right.width) - x,
-        height: (left.y + left.height).max(right.y + right.height) - y,
-    }
 }
 
 /// Whether `first` and `second` share some horizontal span, as stacked displays do.

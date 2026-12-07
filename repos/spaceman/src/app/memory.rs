@@ -5,7 +5,7 @@ use crate::{
     journal::{CORRECTION_WINDOW, PlacementSource},
     window_memory::{
         MAX_BUNDLE_ID_LEN, MAX_DOCUMENT_LEN, MAX_TITLE_LEN, RememberedWindow, WindowCandidate,
-        WindowMemory, same_placement_list, same_window_list,
+        WindowMemory, same_placement_list,
     },
 };
 
@@ -545,7 +545,16 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
             .collect();
         let mut live_windows: HashSet<crate::PhysicalWindowId> =
             self.parked.keys().cloned().collect();
-        let mut current: BTreeMap<String, Vec<(u32, RememberedWindow)>> = BTreeMap::new();
+        struct ObservedPlacement {
+            window_id: u32,
+            workspace: WorkspaceId,
+            frame: crate::Rect,
+            floating: bool,
+            tile: Option<crate::window_memory::RememberedTile>,
+            document: Option<Arc<str>>,
+            title: Option<Arc<str>>,
+        }
+        let mut current: BTreeMap<String, Vec<ObservedPlacement>> = BTreeMap::new();
         let mut tile_placements: HashMap<
             crate::PhysicalWindowId,
             crate::window_memory::RememberedTile,
@@ -593,20 +602,19 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
                 .then(|| tile_placements.remove(window))
                 .flatten();
             let identity = identities.get(window);
-            current.entry(bundle_id.clone()).or_default().push((
-                window.window_id,
-                RememberedWindow {
+            current
+                .entry(bundle_id.clone())
+                .or_default()
+                .push(ObservedPlacement {
+                    window_id: window.window_id,
                     workspace: workspace.canonical(),
                     frame,
                     floating,
                     tile,
-                    document: identity
-                        .and_then(|entry| entry.document.as_deref().map(str::to_owned)),
-                    title: identity.and_then(|entry| {
-                        normalize_arc(entry.title.as_ref(), MAX_TITLE_LEN).map(|t| t.to_string())
-                    }),
-                },
-            ));
+                    document: identity.and_then(|entry| entry.document.clone()),
+                    title: identity
+                        .and_then(|entry| normalize_arc(entry.title.as_ref(), MAX_TITLE_LEN)),
+                });
         };
         for workspace in WorkspaceId::all_slots() {
             for window in self.workspaces.engine(workspace).bound_windows() {
@@ -624,31 +632,54 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
             .pending
             .retain(|bundle_id, _| current.contains_key(bundle_id));
         let mut recorded = Vec::new();
-        for (bundle_id, mut windows) in current {
-            windows.sort_by_key(|(window_id, _)| *window_id);
-            let mut windows: Vec<_> = windows
-                .into_iter()
-                .map(|(_, placement)| placement)
-                .take(crate::window_memory::MAX_WINDOWS_PER_APP)
-                .collect();
-            // A lone window is unambiguous: its placement is all recall needs, so
-            // its title and `AXDocument` never reach the file. Only a multi-window
-            // app stores them, to match each remembered window to the right new one
-            // (docs/security-and-privacy.md).
-            if windows.len() <= 1 {
-                for window in &mut windows {
-                    window.clear_identity();
-                }
-            }
+        for (bundle_id, mut entries) in current {
+            entries.sort_by_key(|entry| entry.window_id);
+            entries.truncate(crate::window_memory::MAX_WINDOWS_PER_APP);
+            let keep_identity = entries.len() > 1;
+            // Fast path: skip owned String allocations when settled memory
+            // already matches every placement and identity.
             if self
                 .memory
                 .memory
                 .get(&bundle_id)
-                .is_some_and(|remembered| same_window_list(&remembered.windows, &windows))
+                .is_some_and(|remembered| {
+                    remembered.windows.len() == entries.len()
+                        && remembered
+                            .windows
+                            .iter()
+                            .zip(&entries)
+                            .all(|(saved, entry)| {
+                                saved.matches_borrowed(
+                                    entry.workspace,
+                                    entry.frame,
+                                    entry.floating,
+                                    entry.tile.as_ref(),
+                                    keep_identity.then_some(entry.document.as_deref()).flatten(),
+                                    keep_identity.then_some(entry.title.as_deref()).flatten(),
+                                )
+                            })
+                })
             {
                 self.memory.pending.remove(&bundle_id);
                 continue;
             }
+            let windows: Vec<_> = entries
+                .into_iter()
+                .map(|entry| RememberedWindow {
+                    workspace: entry.workspace,
+                    frame: entry.frame,
+                    floating: entry.floating,
+                    tile: entry.tile,
+                    document: keep_identity
+                        .then_some(entry.document)
+                        .flatten()
+                        .map(|d| d.to_string()),
+                    title: keep_identity
+                        .then_some(entry.title)
+                        .flatten()
+                        .map(|t| t.to_string()),
+                })
+                .collect();
             match self.memory.pending.get_mut(&bundle_id) {
                 // Order-insensitive: a newer native tab taking an older
                 // window's slot reorders the creation-ordered list without

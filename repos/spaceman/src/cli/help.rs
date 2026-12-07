@@ -104,7 +104,7 @@ pub(crate) fn subcommand(executable: &str, name: &str) -> Option<String> {
         "ctl" => ctl_help(executable),
         #[cfg(target_os = "macos")]
         "open" => format!(
-            "Open Spaceman Settings on a specific pane, feature, or Lab via control.sock.\n\nUsage:\n  {executable} open <url-or-target>\n\nExamples:\n  {executable} open spaceman://settings/workspaces\n  {executable} open spaceman://labs/scrolling-strip\n  {executable} open spaceman://features/gaps\n  {executable} open rules\n\nNotes:\n  - Deep links only open Settings and highlight a target; they never mutate config.toml."
+            "Open Spaceman Settings on a specific pane, feature, or Lab via control.sock.\n\nUsage:\n  {executable} open <url-or-target>\n\nExamples:\n  {executable} open spaceman://settings/workspaces\n  {executable} open spaceman://labs/swipe-scrub\n  {executable} open spaceman://features/gaps\n  {executable} open rules\n\nNotes:\n  - Deep links only open Settings and highlight a target; they never mutate config.toml."
         ),
         "config-check" => format!(
             "Validate a Spaceman configuration file.\n\nUsage:\n  {executable} config-check <config.toml>"
@@ -190,6 +190,8 @@ pub(crate) fn config_help(executable: &str) -> String {
         "  labs.window_overlay         true | false  Hold Option+Shift for a card on the window under the pointer",
         "  labs.command_tab            true | false  Command+Tab switches windows across workspaces",
         "  labs.swipe_scrub            true | false  Interactive finger-tracked swipe picker in the HUD",
+        "  labs.focus_border           true | false  Highlight ring around the focused window",
+        "  labs.dim_inactive_displays  true | false  Subtle dark wash over inactive displays",
         "",
         "Notes:",
         "  - Respects SPACEMAN_CONFIG and SPACEMAN_APPLICATION_SUPPORT.",

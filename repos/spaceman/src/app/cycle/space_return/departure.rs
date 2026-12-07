@@ -30,8 +30,8 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
             scoped_observation,
             settings,
             &observed_here,
-            server_frames,
-            onscreen_frames,
+            (server_frames, onscreen_frames),
+            provisional.is_none(),
         ) {
             return Some(departure);
         }
@@ -112,33 +112,87 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
             || !self.backend.is_process_running(&window.app))
     }
 
+    /// Snapshot the settled tiles when every one of them left with the
+    /// departing desktop. With `allow_moved_out`, tiles already shown on the
+    /// arriving desktop (moved there in Mission Control before the departing
+    /// desktop retiled) are left out of the save as if they had closed, so the
+    /// rest keep their order on return (#887).
     fn capture_settled_departure(
         &mut self,
         resolved: &ResolvedWorkspace,
         scoped_observation: &crate::NativeObservation,
         settings: &Settings,
         observed_here: &HashSet<crate::PhysicalWindowId>,
-        server_frames: &HashMap<u32, crate::Rect>,
-        onscreen_frames: &HashMap<u32, crate::Rect>,
+        (server_frames, onscreen_frames): (&HashMap<u32, crate::Rect>, &HashMap<u32, crate::Rect>),
+        allow_moved_out: bool,
     ) -> Option<PendingSpaceDeparture> {
         let workspace = resolved.workspace;
         let engine = self.workspaces.engine(workspace).space_snapshot()?;
+        let mut kept = HashSet::new();
+        let mut moved_out = 0usize;
         for (_, window) in &engine.slots {
-            if !self.departed_off_screen(
+            if self.departed_off_screen(
                 window,
                 scoped_observation,
                 observed_here,
                 server_frames,
                 onscreen_frames,
             ) {
+                kept.insert(window.clone());
+            } else if allow_moved_out
+                && self.moved_to_arriving_space(resolved, window, observed_here, onscreen_frames)
+            {
+                moved_out += 1;
+            } else {
                 return None;
             }
         }
+        let engine = if moved_out == 0 {
+            engine
+        } else {
+            if kept.is_empty() {
+                return None;
+            }
+            log_event!(
+                "space slide: workspace {workspace} on {} saved departing layout without {moved_out} tile(s) moved to the arriving desktop",
+                resolved.display_id
+            );
+            engine.retain_windows(&kept, settings)?
+        };
         Some(PendingSpaceDeparture {
             workspace,
             display_id: resolved.display_id.clone(),
             snapshot: self.departure_snapshot(workspace, engine, settings),
         })
+    }
+
+    /// Whether `window`, a settled tile of the desktop just left, is instead
+    /// on screen on the arriving desktop, and is not one of that desktop's own
+    /// saved windows returning (#887).
+    fn moved_to_arriving_space(
+        &mut self,
+        resolved: &ResolvedWorkspace,
+        window: &crate::PhysicalWindowId,
+        observed_here: &HashSet<crate::PhysicalWindowId>,
+        onscreen_frames: &HashMap<u32, crate::Rect>,
+    ) -> bool {
+        let key = (resolved.workspace, resolved.display_id.clone());
+        let returning = self
+            .space_transition
+            .departed_layouts
+            .by_target
+            .get(&key)
+            .is_some_and(|snapshots| {
+                snapshots
+                    .iter()
+                    .any(|snapshot| snapshot.claims_bound(window))
+            });
+        observed_here.contains(window)
+            && onscreen_frames.contains_key(&window.window_id)
+            && !returning
+            && !self.parked.contains_key(window)
+            && !self.backend.confirms_set_aside(window)
+            && !self.backend.confirms_native_fullscreen(window)
     }
 
     fn departure_snapshot(
@@ -161,7 +215,7 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
                     .map(|min| (window.clone(), min))
             })
             .collect();
-        let constrained_table = &self.constrained[workspace.index()];
+        let constrained_table = &self.frame_state[workspace.index()].constrained;
         let constrained = windows
             .iter()
             .filter_map(|window| {

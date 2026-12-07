@@ -212,7 +212,8 @@ fn constrained_tile_only_reports_overlap_with_a_visible_tiled_neighbor() {
         ..left
     };
     runtime.backend.frames.insert(second.clone(), right);
-    runtime.constrained[WorkspaceId::ONE.index()]
+    runtime.frame_state[WorkspaceId::ONE.index()]
+        .constrained
         .insert(first.clone(), (crate::Rect { width: 500, ..left }, left));
     assert!(
         anomaly_kinds(&mut runtime).contains(&(AnomalyKind::ConstrainedOverlap, first.window_id))

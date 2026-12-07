@@ -14,7 +14,7 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
         window: crate::PhysicalWindowId,
         outputs: macos::DisplayOutputs,
         cancelled: &AtomicBool,
-    ) -> Option<Result<CycleStatus, String>> {
+    ) -> Option<Result<CycleStatus, WorkerError>> {
         let Some(Residency::Floating {
             workspace: source,
             pin,

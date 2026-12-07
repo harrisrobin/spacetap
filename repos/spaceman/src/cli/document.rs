@@ -5,11 +5,12 @@ use std::{
 };
 
 use serde::{Deserialize, Serialize};
+pub(crate) use spaceman::config::LabsDoc;
 use spaceman::{
     DisplaySelector, WorkspaceId, Workspaces,
     config::{
-        Config, HudPosition, HudStyle, LabFeature, LayoutMode, MenuBarIcon, MouseFollowsFocus,
-        RouteWindows, UpdateChannel, config_path, lock_config, write_config_atomic,
+        Config, HudPosition, HudStyle, LayoutMode, MenuBarIcon, MouseFollowsFocus, RouteWindows,
+        UpdateChannel, config_path, lock_config, write_config_atomic,
     },
     spacing::{Spacing, SpacingKey, check_outer},
     swipe::{Fingers, SwipeThreshold},
@@ -31,121 +32,6 @@ pub(crate) struct ConfigDoc {
     /// `[shortcuts]`, carried through untouched: no CLI command edits it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shortcuts: Option<ShortcutsDoc>,
-}
-
-#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct LabsDoc {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub scratchpad: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub activity: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub focus_follows_mouse: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub window_overlay: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub command_tab: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub swipe_scrub: Option<bool>,
-
-    // Retired Labs kept deserializable so legacy config.toml files parse and unrelated CLI
-    // edits preserve untouched keys (notably legacy `four_finger_swipe`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub portrait_edge_rows: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub physical_displays: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub recent_focus: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub swipe_switch: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub empty_workspace_focus: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub float_follows_display: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub workspace_steps: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub four_finger_swipe: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub single_window_height: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub route_all_windows: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub menu_bar_icon_style: Option<bool>,
-}
-
-impl LabsDoc {
-    fn is_empty(&self) -> bool {
-        self.scratchpad.is_none()
-            && self.activity.is_none()
-            && self.focus_follows_mouse.is_none()
-            && self.window_overlay.is_none()
-            && self.command_tab.is_none()
-            && self.swipe_scrub.is_none()
-            && self.portrait_edge_rows.is_none()
-            && self.physical_displays.is_none()
-            && self.recent_focus.is_none()
-            && self.swipe_switch.is_none()
-            && self.empty_workspace_focus.is_none()
-            && self.float_follows_display.is_none()
-            && self.workspace_steps.is_none()
-            && self.four_finger_swipe.is_none()
-            && self.single_window_height.is_none()
-            && self.route_all_windows.is_none()
-            && self.menu_bar_icon_style.is_none()
-    }
-
-    /// Only the active Lab switches set in the file, for `config show`.
-    pub(crate) fn active(self) -> Option<Self> {
-        let active = Self {
-            scratchpad: self.scratchpad,
-            activity: self.activity,
-            focus_follows_mouse: self.focus_follows_mouse,
-            window_overlay: self.window_overlay,
-            command_tab: self.command_tab,
-            swipe_scrub: self.swipe_scrub,
-            ..Self::default()
-        };
-        (!active.is_empty()).then_some(active)
-    }
-
-    /// The switch as the file asks for it: off while unset.
-    pub(crate) fn enabled(&self, feature: LabFeature) -> bool {
-        self.slot(feature).unwrap_or(false)
-    }
-
-    /// Whether the file sets the switch at all.
-    pub(crate) fn is_set(&self, feature: LabFeature) -> bool {
-        self.slot(feature).is_some()
-    }
-
-    /// Sets the switch; off removes the key, and the table with it once empty.
-    pub(crate) fn set(&mut self, feature: LabFeature, on: bool) {
-        *self.slot_mut(feature) = on.then_some(true);
-    }
-
-    const fn slot(&self, feature: LabFeature) -> Option<bool> {
-        match feature {
-            LabFeature::Scratchpad => self.scratchpad,
-            LabFeature::Activity => self.activity,
-            LabFeature::FocusFollowsMouse => self.focus_follows_mouse,
-            LabFeature::WindowOverlay => self.window_overlay,
-            LabFeature::CommandTab => self.command_tab,
-            LabFeature::SwipeScrub => self.swipe_scrub,
-        }
-    }
-
-    const fn slot_mut(&mut self, feature: LabFeature) -> &mut Option<bool> {
-        match feature {
-            LabFeature::Scratchpad => &mut self.scratchpad,
-            LabFeature::Activity => &mut self.activity,
-            LabFeature::FocusFollowsMouse => &mut self.focus_follows_mouse,
-            LabFeature::WindowOverlay => &mut self.window_overlay,
-            LabFeature::CommandTab => &mut self.command_tab,
-            LabFeature::SwipeScrub => &mut self.swipe_scrub,
-        }
-    }
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -700,7 +586,7 @@ pub(crate) fn resolve_config_path(override_path: Option<&Path>) -> Result<PathBu
 }
 
 pub(crate) fn default_monitor_for(workspace: WorkspaceId) -> &'static str {
-    match Workspaces::default().assignment(workspace) {
+    match Workspaces::default_assignment(workspace) {
         DisplaySelector::Main => "main",
         DisplaySelector::Secondary => "secondary",
         DisplaySelector::Preferred(_) => "main",

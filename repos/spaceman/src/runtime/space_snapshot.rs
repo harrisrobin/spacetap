@@ -10,6 +10,42 @@ pub(crate) struct EngineSpaceSnapshot {
     pub(crate) focus_order: Vec<crate::SlotId>,
 }
 
+impl EngineSpaceSnapshot {
+    /// This snapshot with `kept` as its only tiles, dropping the others the
+    /// way a closing tile leaves the layout: order and weights stay and, in
+    /// Dwindle, auto-chosen splits re-orient to their new shape (#887).
+    pub(crate) fn retain_windows(
+        mut self,
+        kept: &std::collections::HashSet<PhysicalWindowId>,
+        settings: &Settings,
+    ) -> Option<Self> {
+        self.slots.retain(|(_, window)| kept.contains(window));
+        if self.slots.is_empty() {
+            return None;
+        }
+        let slots: Vec<Slot> = self
+            .slots
+            .iter()
+            .map(|(id, window)| Slot {
+                id: *id,
+                binding: crate::BindingState::Bound(window.clone()),
+            })
+            .collect();
+        self.layout.sync_near(
+            self.layout.root_axis(),
+            &slots,
+            None,
+            settings.layout,
+            settings.canvas(),
+        );
+        self.layout.validate(&slots).ok()?;
+        let has = |id: &crate::SlotId| slots.iter().any(|slot| slot.id == *id);
+        self.insertion_focus = self.insertion_focus.filter(|id| has(id));
+        self.focus_order.retain(|id| has(id));
+        Some(self)
+    }
+}
+
 impl Engine {
     /// Snapshot the workspace's settled tile bindings, layout tree and focus
     /// order when every slot is cleanly bound (#826).

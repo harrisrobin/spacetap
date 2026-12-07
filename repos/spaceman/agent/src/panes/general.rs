@@ -15,14 +15,18 @@ use crate::{
     view::scroll_body,
 };
 
-/// The HUD's choices, each with what it shows: the row's description says what is true now.
-const HUD_MODES: [(&str, Option<HudStyle>, &str); 3] = [
-    ("Off", None, "Hidden"),
-    ("Icons", Some(HudStyle::Icons), "Each workspace's apps"),
+/// The HUD's choices, each with what it shows when active; Off needs no caption.
+const HUD_MODES: [(&str, Option<HudStyle>, Option<&str>); 3] = [
+    ("Off", None, None),
+    (
+        "Icons",
+        Some(HudStyle::Icons),
+        Some("Each workspace's apps"),
+    ),
     (
         "Layouts",
         Some(HudStyle::Layouts),
-        "Each workspace's layout",
+        Some("Each workspace's layout"),
     ),
 ];
 
@@ -44,17 +48,17 @@ fn hud_position_index(position: HudPosition) -> usize {
         .unwrap_or(0)
 }
 
-const MOUSE_FOLLOW_MODES: [(&str, MouseFollowsFocus, &str); 3] = [
-    ("Off", MouseFollowsFocus::Off, "The pointer stays put"),
+const MOUSE_FOLLOW_MODES: [(&str, MouseFollowsFocus, Option<&str>); 3] = [
+    ("Off", MouseFollowsFocus::Off, None),
     (
         "Display",
         MouseFollowsFocus::Display,
-        "Jumps to the focused display",
+        Some("Jumps to the focused display"),
     ),
     (
         "Window",
         MouseFollowsFocus::Window,
-        "Jumps to the focused window",
+        Some("Jumps to the focused window"),
     ),
 ];
 
@@ -176,15 +180,21 @@ pub fn pane(ui: &Ui, p: Paint) -> El {
             ),
             "pause-on-builtin-display",
         );
-        let rows = vec![
-            tiling,
-            pause_on_builtin,
-            highlight(hud_row(ui, p), "hud"),
-            highlight(mouse_follows_focus_row(ui, p), "mouse-follows-focus"),
-            highlight(menu_bar_icon_row(ui, p), "menu-bar-icon"),
-            login,
-        ];
-        sections.push(controls::card(p, "agent", rows));
+        sections.push(controls::card(
+            p,
+            "agent",
+            vec![tiling, pause_on_builtin, login],
+        ));
+        sections.push(controls::section(
+            p,
+            "interface",
+            "Interface",
+            vec![
+                highlight(hud_row(ui, p), "hud"),
+                highlight(menu_bar_icon_row(ui, p), "menu-bar-icon"),
+                highlight(mouse_follows_focus_row(ui, p), "mouse-follows-focus"),
+            ],
+        ));
     }
     sections.push(crate::updates::section(ui, p));
     let config_file = highlight(
@@ -290,7 +300,9 @@ fn hud_row(ui: &Ui, p: Paint) -> El {
         p,
         "hud",
         "Workspace HUD",
-        Some((HUD_MODES[selected].2.to_owned(), p.muted())),
+        HUD_MODES[selected]
+            .2
+            .map(|copy| (copy.to_owned(), p.muted())),
         row()
             .key("hud-controls")
             .gap(8.0)
@@ -306,7 +318,9 @@ fn mouse_follows_focus_row(ui: &Ui, p: Paint) -> El {
         p,
         "mouse-follows-focus",
         "Mouse follows focus",
-        Some((MOUSE_FOLLOW_MODES[selected].2.to_owned(), p.muted())),
+        MOUSE_FOLLOW_MODES[selected]
+            .2
+            .map(|copy| (copy.to_owned(), p.muted())),
         SegmentedControl::new(
             &MOUSE_FOLLOW_MODES.map(|(label, _, _)| label.to_owned()),
             Some(selected),

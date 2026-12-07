@@ -40,7 +40,7 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
         preview: bool,
         outputs: macos::DisplayOutputs,
         cancelled: &AtomicBool,
-    ) -> Result<CycleStatus, String> {
+    ) -> Result<CycleStatus, WorkerError> {
         self.drop_window_tracked(window, point, None, None, preview, outputs, cancelled)
     }
 
@@ -54,7 +54,7 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
         preview: bool,
         outputs: macos::DisplayOutputs,
         cancelled: &AtomicBool,
-    ) -> Result<CycleStatus, String> {
+    ) -> Result<CycleStatus, WorkerError> {
         let Some(source) = self.workspaces.workspace_of(&window) else {
             let _ = self.take_and_restore_superseded_gesture(None, preview, &outputs, cancelled);
             if !preview
@@ -421,7 +421,7 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
         preview: bool,
         outputs: &macos::DisplayOutputs,
         cancelled: &AtomicBool,
-    ) -> Result<CycleStatus, String> {
+    ) -> Result<CycleStatus, WorkerError> {
         if preview {
             let mut failed = 0;
             let stale_target = match &mut self.gesture {
@@ -652,7 +652,7 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
         source_settings: &Settings,
         outputs: &macos::DisplayOutputs,
         cancelled: &AtomicBool,
-    ) -> Result<CycleStatus, String> {
+    ) -> Result<CycleStatus, WorkerError> {
         if preview {
             let (failed, drop_outline) = match candidate {
                 Some(candidate) => {

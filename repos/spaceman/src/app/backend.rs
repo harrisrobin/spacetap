@@ -71,6 +71,34 @@ pub(super) trait WorkspaceBackend {
         &mut self,
         window: &crate::PhysicalWindowId,
     ) -> Result<crate::Rect, macos::WindowAccessError>;
+    /// Visible-alpha window-server entries on layers 0, 3, and 8 for off-screen modal rescue.
+    fn modal_window_candidates(&mut self) -> Option<Vec<macos::ModalWindowCandidate>> {
+        None
+    }
+    /// Frame and layer of `window` if it is visible-alpha on a modal-rescue layer (0, 3, 8).
+    fn modal_window_frame(
+        &mut self,
+        window: &crate::PhysicalWindowId,
+    ) -> Option<(crate::Rect, i64)> {
+        self.window_server_frame(window).map(|frame| (frame, 0))
+    }
+    /// Whether an off-screen unmanaged window is a genuine visible, movable, non-minimized,
+    /// non-ignored `AXWindow` (not a hidden popup or zero-alpha helper, #894).
+    fn is_rescuable_offscreen_window(
+        &mut self,
+        window: &crate::PhysicalWindowId,
+    ) -> Result<bool, macos::WindowAccessError> {
+        if self.confirms_set_aside(window) || self.confirms_native_fullscreen(window) {
+            return Ok(false);
+        }
+        match self.frame(window) {
+            Ok(_) => Ok(true),
+            Err(macos::WindowAccessError::Gone) => Ok(false),
+            Err(macos::WindowAccessError::Unavailable) => {
+                Err(macos::WindowAccessError::Unavailable)
+            }
+        }
+    }
     /// Authoritative window-server frame, immune to stale Accessibility reads.
     fn window_server_frame(&mut self, window: &crate::PhysicalWindowId) -> Option<crate::Rect>;
     /// Authoritative window-server frames for all windows in one snapshot.
@@ -311,6 +339,24 @@ impl WorkspaceBackend for MacWorkspaceBackend {
         window: &crate::PhysicalWindowId,
     ) -> Result<crate::Rect, macos::WindowAccessError> {
         macos::frame(window)
+    }
+
+    fn modal_window_candidates(&mut self) -> Option<Vec<macos::ModalWindowCandidate>> {
+        macos::modal_window_candidates()
+    }
+
+    fn modal_window_frame(
+        &mut self,
+        window: &crate::PhysicalWindowId,
+    ) -> Option<(crate::Rect, i64)> {
+        macos::modal_window_frame(window)
+    }
+
+    fn is_rescuable_offscreen_window(
+        &mut self,
+        window: &crate::PhysicalWindowId,
+    ) -> Result<bool, macos::WindowAccessError> {
+        macos::is_rescuable_offscreen_window(window)
     }
 
     fn window_server_frame(&mut self, window: &crate::PhysicalWindowId) -> Option<crate::Rect> {
@@ -609,13 +655,10 @@ pub(super) fn recover_startup_metadata(
     config: Result<Config, String>,
     workspace_state: Result<Option<crate::workspace::WorkspaceState>, String>,
 ) -> (Config, Option<crate::workspace::WorkspaceState>) {
-    let config = match config {
-        Ok(config) => config,
-        Err(error) => {
-            log_event!("ignoring invalid Spaceman config during recovery: {error}");
-            return (Config::default(), None);
-        }
-    };
+    let config = config.unwrap_or_else(|error| {
+        log_event!("ignoring invalid Spaceman config during recovery: {error}");
+        Config::default()
+    });
     let workspace_state = workspace_state.unwrap_or_else(|error| {
         log_event!("ignoring invalid Spaceman workspace state during recovery: {error}");
         None

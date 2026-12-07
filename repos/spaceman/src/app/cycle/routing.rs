@@ -1,8 +1,9 @@
 //! Routing before reconciliation: a newly seen window bound for another workspace (a `route`
 //! rule, the setup tour's arrangement, a detached tab, a remembered placement on a hidden
-//! workspace) joins that workspace directly, before any display's reconciliation runs. It is
-//! never inserted into the workspace on screen and then pulled back out, so a park that fails
-//! leaves it unowned (and routed again next cycle) instead of tiled on the wrong workspace.
+//! workspace, the hidden workspace a window left for native fullscreen) joins that workspace
+//! directly, before any display's reconciliation runs. It is never inserted into the workspace
+//! on screen and then pulled back out, so a park that fails leaves it unowned (and routed again
+//! next cycle) instead of tiled on the wrong workspace.
 //!
 //! Floats bound for another workspace move onto that workspace's display here too: on screen
 //! now when it shows, or parked with a recovery frame on its display when it is hidden.
@@ -69,11 +70,7 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
             }
             let anchor = self.insertion_anchor(target);
             let canvas = self.layout_settings(target_output).canvas();
-            let recalled_tile = self
-                .memory
-                .recalled(&window)
-                .filter(|recalled| recalled.workspace == target && !recalled.floating)
-                .and_then(|recalled| recalled.tile.clone());
+            let recalled_tile = self.recalled_tile(&window, target);
             if let Some(tile) = recalled_tile {
                 let slot_bundles: HashMap<crate::SlotId, String> = self
                     .workspaces
