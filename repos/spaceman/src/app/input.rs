@@ -130,6 +130,29 @@ pub(super) fn admits_action(
 /// window unmanaged and do nothing (#770). Such commands wait for the hold to
 /// end, and run after one retile. Switches, swipes and the other commands do
 /// not wait.
+pub(super) const fn is_focused_command(input: &QueuedInput) -> bool {
+    matches!(
+        input,
+        QueuedInput::Action(
+            WorkerAction::MoveFocused(_)
+                | WorkerAction::MoveFocusedFollow(_)
+                | WorkerAction::MoveFocusedStep { .. }
+                | WorkerAction::MoveTab { .. }
+                | WorkerAction::CycleFocus
+                | WorkerAction::CycleFocusPrevious
+                | WorkerAction::Focus(_)
+                | WorkerAction::Reorder(_)
+                | WorkerAction::ToggleLayout
+                | WorkerAction::Resize(_)
+                | WorkerAction::ResizeTo(..)
+                | WorkerAction::Balance
+                | WorkerAction::ToggleFullscreenLayout
+                | WorkerAction::ToggleFloat
+                | WorkerAction::TogglePin
+        )
+    )
+}
+
 pub(super) fn held_by_space_change(
     input: &QueuedInput,
     changed: Option<Instant>,
@@ -137,31 +160,13 @@ pub(super) fn held_by_space_change(
     activation_until: Option<Instant>,
     now: Instant,
 ) -> Option<Instant> {
-    let QueuedInput::Action(action) = input else {
+    if !is_focused_command(input) {
         return None;
-    };
-    let focused_command = matches!(
-        action,
-        WorkerAction::MoveFocused(_)
-            | WorkerAction::MoveFocusedFollow(_)
-            | WorkerAction::MoveFocusedStep { .. }
-            | WorkerAction::MoveTab { .. }
-            | WorkerAction::CycleFocus
-            | WorkerAction::CycleFocusPrevious
-            | WorkerAction::Focus(_)
-            | WorkerAction::Reorder(_)
-            | WorkerAction::ToggleLayout
-            | WorkerAction::Resize(_)
-            | WorkerAction::ResizeTo(..)
-            | WorkerAction::Balance
-            | WorkerAction::ToggleFullscreenLayout
-            | WorkerAction::ToggleFloat
-            | WorkerAction::TogglePin
-    );
+    }
     let changed = changed.map(|at| at + super::SPACE_TRANSITION_SETTLE);
     let gesture = gesture.map(|at| at + super::SPACE_GESTURE_SETTLE);
     let until = changed.max(gesture).max(activation_until)?;
-    (focused_command && now < until).then_some(until)
+    (now < until).then_some(until)
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -196,6 +201,15 @@ impl InputQueue {
 
     pub(super) fn clear(&mut self) {
         self.0.clear();
+    }
+
+    pub(super) fn has_select_workspace(&self, target: crate::WorkspaceId) -> bool {
+        self.0.iter().any(|item| {
+            matches!(
+                item,
+                QueuedInput::Action(WorkerAction::SelectWorkspace(ws)) if *ws == target
+            )
+        })
     }
 }
 
@@ -283,6 +297,13 @@ impl GestureTracker {
 
     pub(super) fn is_active(&self) -> bool {
         self.active.is_some()
+    }
+
+    pub(super) fn has_drop_preview(&self) -> bool {
+        matches!(
+            self.active.as_ref().and_then(|g| g.last_preview.as_ref()),
+            Some(FinalGesture::Drop { .. })
+        )
     }
 
     pub(super) fn clear(&mut self) {
@@ -827,7 +848,7 @@ mod tests {
             unreachable!("pointer read for a dropped swipe")
         }
 
-        // With [labs] four_finger_swipe off, macOS's four-finger swipe never reaches
+        // With 3-finger swipes configured, macOS's four-finger swipe never reaches
         // the queue (and never reads the pointer); three fingers do.
         assert!(!admits_action(&four, Fingers::Three, never));
         assert!(admits_action(&three, Fingers::Three, idle));
@@ -923,5 +944,49 @@ mod tests {
                 "no preview, {final_frame:?}: {final_gesture:?}"
             );
         }
+    }
+
+    #[test]
+    fn has_drop_preview_tracks_active_drop_and_clears_on_resize_finish_or_clear() {
+        let mut tracker = GestureTracker::default();
+        assert!(!tracker.has_drop_preview());
+
+        let start = start();
+        let moved = Rect {
+            x: start.x + 80,
+            y: start.y + 40,
+            ..start
+        };
+        tracker.begin_at(vec![(window(), start)], Some((10, 40)));
+        assert!(!tracker.has_drop_preview());
+
+        assert!(matches!(
+            tracker.preview(frame(moved), Some((90, 80))),
+            Some(FinalGesture::Drop { .. })
+        ));
+        assert!(tracker.has_drop_preview());
+
+        // Mouse-up (`finish`) immediately clears `has_drop_preview`.
+        let _ = tracker.finish(frame(moved), Some((90, 80)));
+        assert!(!tracker.has_drop_preview());
+
+        // Mission Control (`clear`) immediately clears `has_drop_preview`.
+        tracker.begin_at(vec![(window(), start)], Some((10, 40)));
+        let _ = tracker.preview(frame(moved), Some((90, 80)));
+        assert!(tracker.has_drop_preview());
+        tracker.clear();
+        assert!(!tracker.has_drop_preview());
+
+        // Border resize never sets `has_drop_preview`.
+        let resized = Rect {
+            width: start.width + 80,
+            ..start
+        };
+        tracker.begin_at(vec![(window(), start)], Some((start.width, 40)));
+        assert!(matches!(
+            tracker.preview(frame(resized), Some((start.width + 80, 40))),
+            Some(FinalGesture::Resize(..))
+        ));
+        assert!(!tracker.has_drop_preview());
     }
 }

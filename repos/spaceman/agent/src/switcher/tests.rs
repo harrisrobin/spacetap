@@ -69,6 +69,7 @@ fn display(id: &str, portrait: bool, workspaces: Vec<UiSwitcherWorkspace>) -> Ui
         id: id.into(),
         visible: workspaces.first().map(|ws| ws.workspace),
         portrait,
+        order: Vec::new(),
         workspaces,
     }
 }
@@ -590,12 +591,14 @@ fn target_display_centers_panel_on_the_active_windows_display() {
                 id: "d1".into(),
                 visible: Some(ws(1)),
                 portrait: false,
+                order: Vec::new(),
                 workspaces: Vec::new(),
             },
             UiSwitcherDisplay {
                 id: "d2".into(),
                 visible: Some(ws(4)),
                 portrait: false,
+                order: Vec::new(),
                 workspaces: Vec::new(),
             },
         ],
@@ -612,4 +615,125 @@ fn target_display_centers_panel_on_the_active_windows_display() {
         rune::DisplayTarget::Native(rune::NativeDisplayId::MacOS(20))
     );
     assert_eq!(placement.top_margin, (1440.0 - PANEL_SIZE.1) / 2.0);
+}
+
+#[test]
+fn per_display_workspaces_keep_unique_rune_keys_across_both_displays() {
+    let p0 = |n| WorkspaceId::for_pool(0, n).unwrap();
+    let p1 = |n| WorkspaceId::for_pool(1, n).unwrap();
+    let (w, h) = (HUD_PREVIEW_RECT.width, HUD_PREVIEW_RECT.height);
+    let mk_desk = |workspace: WorkspaceId, fullscreen: bool, tiles: Vec<UiSwitcherTile>| {
+        UiSwitcherWorkspace {
+            workspace,
+            fullscreen,
+            tiles,
+            floating: Vec::new(),
+            rank: None,
+        }
+    };
+    let unresolved_tile = UiSwitcherTile {
+        tile: UiHudTile {
+            key: 1,
+            rect: Rect {
+                x: 0,
+                y: 0,
+                width: w,
+                height: h,
+            },
+            bundle: Some("com.example.app".into()),
+        },
+        window: None,
+        rank: None,
+        active: false,
+    };
+    let stacked = vec![sample_tile(1, 0, 0, w, h), sample_tile(2, 0, 0, w, h)];
+    let d1 = display(
+        "d1",
+        false,
+        vec![
+            mk_desk(p0(1), false, vec![unresolved_tile.clone()]),
+            mk_desk(p0(2), false, Vec::new()),
+            mk_desk(p0(3), true, stacked.clone()),
+        ],
+    );
+    let mut stacked_d2 = stacked;
+    stacked_d2[0].window = Some(201);
+    stacked_d2[1].window = Some(202);
+    let d2 = display(
+        "d2",
+        false,
+        vec![
+            mk_desk(p1(1), false, vec![unresolved_tile]),
+            mk_desk(p1(2), false, Vec::new()),
+            mk_desk(p1(3), true, stacked_d2),
+        ],
+    );
+    let selected = UiSwitcherSelection {
+        workspace: p1(1),
+        target: Some(SwitchWindowTarget::Slot(SlotId(1))),
+    };
+    let st = UiSwitcherState {
+        open: true,
+        selected: Some(selected),
+        current_only: false,
+        in_desks: true,
+        apps: Vec::new(),
+        snapshot: snapshot(vec![d1, d2]),
+    };
+    let icons = crate::hud::Icons::default();
+    let names: HashMap<String, String> = HashMap::new();
+    // Stepping a Rune Runtime panics or collapses tracks if any sibling shares a key.
+    let rt = rune::Runtime::new(
+        (st, icons, names),
+        |(st, icons, names), _| {
+            let view = super::cards::StageView {
+                state: st,
+                selected: st.selected,
+                shown: true,
+                fresh: false,
+                still: true,
+                icons,
+                names,
+                hair: 0.5,
+                pal: look::Palette::new(true),
+                live: false,
+                dock_hovered: true,
+                drag: None,
+                room: PANEL_SIZE.1,
+            };
+            super::cards::render_stage(&view)
+        },
+        PANEL_SIZE,
+        rune::Env::new(true, 2.0),
+    );
+    let mut run = rune::motion_gate::Run::new(rt, 120.0);
+    run.step();
+    let paths: std::collections::HashSet<&str> = run
+        .rec
+        .tracks
+        .iter()
+        .map(|track| track.path.as_str())
+        .collect();
+    assert_eq!(
+        paths.len(),
+        run.rec.tracks.len(),
+        "every track path is unique"
+    );
+    for expected in [
+        "desk-1",
+        "desk-37",
+        "desk-empty-2",
+        "desk-empty-38",
+        "desk-badge-1",
+        "desk-badge-37",
+        "tile-1-1",
+        "tile-37-1",
+        "fs-hero-3",
+        "fs-hero-39",
+    ] {
+        assert!(
+            paths.iter().any(|path| path.ends_with(expected)),
+            "missing expected unique element key {expected} in {paths:?}"
+        );
+    }
 }

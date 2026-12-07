@@ -93,6 +93,11 @@ pub fn window_server_frame(id: &PhysicalWindowId) -> Option<Rect> {
         .map(|window| window.frame)
 }
 
+/// `Dock` draws its Exposé surface here through macOS 26; `WindowManager` draws
+/// its Show Desktop overlay here on macOS 27+.
+pub(super) const EXPOSE_DOCK_LAYER: i64 = 18;
+/// `WindowManager` draws its Mission Control and App Exposé shield here on macOS 27+.
+pub(super) const EXPOSE_SHIELD_LAYER: i64 = 19;
 /// `kCGDockWindowLevel`: the Dock window sits at layer 20.
 const DOCK_LAYER: i64 = 20;
 /// `kCGPopUpMenuWindowLevel`: open menus, from the menu bar or a context menu.
@@ -100,9 +105,11 @@ const POP_UP_MENU_LAYER: i64 = 101;
 /// A real Dock tile strip is always thinner than this along its short edge;
 /// macOS 26/27's full-display Dock backdrop spans the entire screen (#729).
 const DOCK_STRIP_MAX_THICKNESS: i32 = 200;
+const DOCK_BUNDLE_ID: &str = "com.apple.dock";
+const WINDOW_MANAGER_BUNDLE_ID: &str = "com.apple.WindowManager";
 
 /// One on-screen window for [`hover_target`]: owner, ID, layer, alpha, frame
-/// and WindowServer owner name.
+/// and WindowServer owner metadata.
 #[derive(Clone, Debug)]
 pub(super) struct StackedWindow<'a> {
     pub(super) pid: i32,
@@ -111,10 +118,131 @@ pub(super) struct StackedWindow<'a> {
     pub(super) alpha: f64,
     pub(super) frame: Rect,
     pub(super) owner_name: Option<&'a str>,
+    pub(super) owner_bundle: Option<&'a str>,
 }
 
 fn is_visible_alpha(alpha: f64) -> bool {
     !alpha.is_nan() && alpha > 0.0
+}
+
+fn is_dock_owner(owner_bundle: Option<&str>, owner_name: Option<&str>) -> bool {
+    match owner_bundle {
+        Some(bundle) => bundle == DOCK_BUNDLE_ID,
+        None => owner_name == Some("Dock"),
+    }
+}
+
+fn is_window_manager_owner(owner_bundle: Option<&str>, owner_name: Option<&str>) -> bool {
+    match owner_bundle {
+        Some(bundle) => bundle == WINDOW_MANAGER_BUNDLE_ID,
+        None => owner_name == Some("WindowManager"),
+    }
+}
+
+pub(super) fn covers_any_screen(frame: Rect, screens: &[Rect]) -> bool {
+    if frame.width <= 0 || frame.height <= 0 {
+        return false;
+    }
+    let fx0 = i64::from(frame.x);
+    let fy0 = i64::from(frame.y);
+    let fx1 = fx0 + i64::from(frame.width);
+    let fy1 = fy0 + i64::from(frame.height);
+    screens.iter().any(|screen| {
+        let sx0 = i64::from(screen.x);
+        let sy0 = i64::from(screen.y);
+        let sx1 = sx0 + i64::from(screen.width);
+        let sy1 = sy0 + i64::from(screen.height);
+        screen.width > 0
+            && screen.height > 0
+            && fx0 <= sx0 + 1
+            && fy0 <= sy0 + 1
+            && fx1 + 1 >= sx1
+            && fy1 + 1 >= sy1
+    })
+}
+
+/// Whether an on-screen window entry is a live Mission Control, App Exposé, or
+/// Show Desktop overlay surface:
+/// - macOS ≤26: `com.apple.dock` at layer 18 covering a display;
+/// - macOS 27+: `com.apple.WindowManager` at layer 19 (Mission Control / App
+///   Exposé shield) or layer 18 (Show Desktop) covering a display.
+///
+/// Requiring display-sized bounds rejects Stage Manager's small off-strip icon
+/// surfaces at layer 19, and matching by bundle ID handles localized Dock owner
+/// names while rejecting unrelated processes.
+pub(super) fn is_expose_overlay_surface(
+    layer: i64,
+    frame: Rect,
+    screens: &[Rect],
+    owner_bundle: Option<&str>,
+    owner_name: Option<&str>,
+) -> bool {
+    if !covers_any_screen(frame, screens) {
+        return false;
+    }
+    match layer {
+        EXPOSE_DOCK_LAYER => {
+            is_dock_owner(owner_bundle, owner_name)
+                || is_window_manager_owner(owner_bundle, owner_name)
+        }
+        EXPOSE_SHIELD_LAYER => is_window_manager_owner(owner_bundle, owner_name),
+        _ => false,
+    }
+}
+
+fn owner_bundle_for_pid(pid: i32) -> Option<String> {
+    if pid <= 0 {
+        return None;
+    }
+    NSRunningApplication::runningApplicationWithProcessIdentifier(pid)
+        .and_then(|app| app.bundleIdentifier())
+        .map(|id| id.to_string())
+}
+
+/// Whether Mission Control, App Exposé, or Show Desktop is currently on screen.
+#[must_use]
+pub fn mission_control_active(screens: &[Rect]) -> bool {
+    if screens.is_empty() {
+        return false;
+    }
+    let active = autoreleasepool(|_| {
+        let Some(list) = CGWindowListCopyWindowInfo(
+            CGWindowListOption::OptionOnScreenOnly | CGWindowListOption::ExcludeDesktopElements,
+            0,
+        ) else {
+            return false;
+        };
+        for entry in cf_array_items::<CFDictionary>(&list) {
+            let Some((pid, _, layer)) = window_server_entry(entry) else {
+                continue;
+            };
+            if !matches!(layer, EXPOSE_DOCK_LAYER | EXPOSE_SHIELD_LAYER) || pid <= 0 {
+                continue;
+            }
+            let Some(frame) = window_server_bounds(entry) else {
+                continue;
+            };
+            if !covers_any_screen(frame, screens) {
+                continue;
+            }
+            let bundle = owner_bundle_for_pid(pid);
+            let owner_name = window_server_owner_name(entry);
+            if is_expose_overlay_surface(
+                layer,
+                frame,
+                screens,
+                bundle.as_deref(),
+                owner_name.as_deref(),
+            ) {
+                return true;
+            }
+        }
+        false
+    });
+    if active {
+        super::spaces::note_mission_control();
+    }
+    active
 }
 
 /// Transparent overlays (`alpha <= 0`) and macOS 26/27's full-display Dock
@@ -125,18 +253,24 @@ fn skip_hover_overlay(window: &StackedWindow<'_>) -> bool {
         return true;
     }
     window.layer == DOCK_LAYER
-        && window.owner_name == Some("Dock")
+        && is_dock_owner(window.owner_bundle, window.owner_name)
         && window.frame.width > DOCK_STRIP_MAX_THICKNESS
         && window.frame.height > DOCK_STRIP_MAX_THICKNESS
 }
 
-/// The window focus follows mouse may focus at `point`: the front-most
-/// interactive window there, when it is an ordinary (layer 0) window of
-/// another process and no menu is open. The menu bar, a narrow Dock strip, a
-/// menu, a popover, Spotlight or Spaceman's own HUD and Settings in front of
-/// the point give nothing, while transparent overlays and the Dock's
-/// full-display layer-20 backdrop are skipped (#729). `stack` is front to back.
-pub(super) fn hover_target(
+fn has_expose_overlay(stack: &[StackedWindow<'_>], screens: &[Rect]) -> bool {
+    stack.iter().any(|window| {
+        is_expose_overlay_surface(
+            window.layer,
+            window.frame,
+            screens,
+            window.owner_bundle,
+            window.owner_name,
+        )
+    })
+}
+
+fn hover_target_unchecked(
     stack: &[StackedWindow<'_>],
     point: (i32, i32),
     own_pid: i32,
@@ -153,35 +287,69 @@ pub(super) fn hover_target(
     (front.layer == 0 && front.pid != own_pid).then_some(front.id)
 }
 
-/// [`hover_target`] over the windows on screen now. Core Graphics only: no
-/// Accessibility calls, so the main thread may ask on every pointer rest.
-pub fn hover_window_at(point: (i32, i32)) -> Option<CGWindowID> {
-    let list = CGWindowListCopyWindowInfo(
-        CGWindowListOption::OptionOnScreenOnly | CGWindowListOption::ExcludeDesktopElements,
-        0,
-    )?;
-    let owned: Vec<_> = cf_array_items::<CFDictionary>(&list)
-        .filter_map(|entry| {
-            let (pid, id, layer) = window_server_entry(entry)?;
-            let frame = window_server_bounds(entry)?;
-            let alpha = window_server_alpha(entry);
-            let owner_name = window_server_owner_name(entry);
-            Some((pid, id, layer, alpha, frame, owner_name))
-        })
-        .collect();
-    let stack: Vec<_> = owned
-        .iter()
-        .map(|(pid, id, layer, alpha, frame, owner_name)| StackedWindow {
-            pid: *pid,
-            id: *id,
-            layer: *layer,
-            alpha: *alpha,
-            frame: *frame,
-            owner_name: owner_name.as_deref(),
-        })
-        .collect();
-    let own_pid = i32::try_from(std::process::id()).ok()?;
-    hover_target(&stack, point, own_pid)
+/// The window focus follows mouse may focus at `point`: the front-most
+/// interactive window there, when it is an ordinary (layer 0) window of
+/// another process and no menu or Mission Control / Exposé overlay is open.
+/// The menu bar, a narrow Dock strip, a menu, a popover, Spotlight or
+/// Spaceman's own HUD and Settings in front of the point give nothing, while
+/// transparent overlays and the Dock's full-display layer-20 backdrop are
+/// skipped (#729). `stack` is front to back.
+#[cfg(test)]
+pub(super) fn hover_target(
+    stack: &[StackedWindow<'_>],
+    screens: &[Rect],
+    point: (i32, i32),
+    own_pid: i32,
+) -> Option<CGWindowID> {
+    if has_expose_overlay(stack, screens) {
+        return None;
+    }
+    hover_target_unchecked(stack, point, own_pid)
+}
+
+/// [`hover_target`] over the windows on screen now. Core Graphics and PID
+/// bundle lookup only: no Accessibility calls, so the main thread may ask on
+/// every pointer rest.
+pub fn hover_window_at(point: (i32, i32), screens: &[Rect]) -> Option<CGWindowID> {
+    autoreleasepool(|_| {
+        let list = CGWindowListCopyWindowInfo(
+            CGWindowListOption::OptionOnScreenOnly | CGWindowListOption::ExcludeDesktopElements,
+            0,
+        )?;
+        let owned: Vec<_> = cf_array_items::<CFDictionary>(&list)
+            .filter_map(|entry| {
+                let (pid, id, layer) = window_server_entry(entry)?;
+                let frame = window_server_bounds(entry)?;
+                let alpha = window_server_alpha(entry);
+                let owner_name = window_server_owner_name(entry);
+                let owner_bundle =
+                    matches!(layer, EXPOSE_DOCK_LAYER | EXPOSE_SHIELD_LAYER | DOCK_LAYER)
+                        .then(|| owner_bundle_for_pid(pid))
+                        .flatten();
+                Some((pid, id, layer, alpha, frame, owner_name, owner_bundle))
+            })
+            .collect();
+        let stack: Vec<_> = owned
+            .iter()
+            .map(
+                |(pid, id, layer, alpha, frame, owner_name, owner_bundle)| StackedWindow {
+                    pid: *pid,
+                    id: *id,
+                    layer: *layer,
+                    alpha: *alpha,
+                    frame: *frame,
+                    owner_name: owner_name.as_deref(),
+                    owner_bundle: owner_bundle.as_deref(),
+                },
+            )
+            .collect();
+        if has_expose_overlay(&stack, screens) {
+            super::spaces::note_mission_control();
+            return None;
+        }
+        let own_pid = i32::try_from(std::process::id()).ok()?;
+        hover_target_unchecked(&stack, point, own_pid)
+    })
 }
 
 /// How far outside its frame the pointer can still grab a window's edge to

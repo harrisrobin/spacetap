@@ -16,6 +16,8 @@ pub(super) enum FrozenWindowAffinity {
     /// The app's existing workspace, or a remembered placement a relaunched
     /// application's window claimed.
     Inferred(WorkspaceId),
+    /// Newly opened window adopted onto the currently focused empty monitor.
+    FocusedEmptyDisplay(WorkspaceId),
     CurrentDisplay,
     /// Never tiled, owned, or parked (ignore rule or parking exemption).
     Ignored,
@@ -26,7 +28,8 @@ pub(super) struct FloatHome {
     pub(super) window: crate::PhysicalWindowId,
     pub(super) workspace: WorkspaceId,
     pub(super) observed: crate::Rect,
-    /// Where a recalled placement had it.
+    pub(super) resizable: bool,
+    /// Where a recalled floating placement had it.
     pub(super) remembered: Option<crate::Rect>,
 }
 
@@ -42,7 +45,7 @@ pub(super) struct FrozenAffinityPolicy {
     /// Apps with an incoming native tab held mid-handoff: every display skips them this
     /// cycle, so neither the tile it is replacing nor its focus history changes (#706).
     pub(super) held_apps: HashSet<crate::AppInstanceId>,
-    /// When a held handoff gives up and routes the window as new.
+    /// When a held handoff gives up and routes the window as new, or an omitted float rechecks.
     pub(super) handoff_recheck: Option<Instant>,
 }
 
@@ -51,11 +54,20 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
         &mut self,
         observation: &crate::NativeObservation,
         visible: &[ResolvedWorkspace],
-        server_frames: &HashMap<u32, crate::Rect>,
+        outputs: &macos::DisplayOutputs,
+        server_snapshot: Option<&HashMap<u32, crate::Rect>>,
         parked_before: &HashSet<crate::PhysicalWindowId>,
     ) -> Result<FrozenAffinityPolicy, String> {
-        let has_floating = self.workspaces.floating_entries().next().is_some();
-        if has_floating {
+        let empty_server_frames = HashMap::new();
+        let server_frames = server_snapshot.unwrap_or(&empty_server_frames);
+        // Read once, and shared across absent-app floats, Complete snapshots, and hidden tiles.
+        let mut onscreen_frames = None;
+        if self.workspaces.floating_entries().next().is_some() {
+            let observed_apps: HashSet<_> = observation
+                .applications
+                .iter()
+                .map(crate::AppObservation::app_id)
+                .collect();
             let floating_apps = self
                 .workspaces
                 .floating_entries()
@@ -63,13 +75,66 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
                 .collect::<HashSet<_>>();
             for app in floating_apps {
                 if !self.backend.is_process_running(&app) {
-                    for window in self.workspaces.floating_windows_for_app(&app) {
+                    let windows = self.workspaces.floating_windows_for_app(&app);
+                    if self.window_server_lists_app_window(&windows) {
+                        log_event!(
+                            "keeping floating {app:?}: incarnation lookup failed but \
+                             the window server still lists its windows"
+                        );
+                        continue;
+                    }
+                    let mut parked = Vec::new();
+                    for window in windows {
                         log_event!("forget floating {:?}: app exited", window);
-                        self.workspaces.forget_floating(&window);
+                        if self.parked.contains_key(&window) {
+                            parked.push(window.clone());
+                        }
+                        self.retire_floating_window(&window);
+                    }
+                    if !parked.is_empty() {
+                        self.restore_windows(parked);
+                    }
+                } else if !observed_apps.contains(&app) {
+                    // Resident apps (1Password, menu-bar utilities) stay running with zero
+                    // on-screen windows after their last window closes, so `snapshot` stops
+                    // listing them. A live minimized, hidden, parked, or other-Space float is
+                    // still listed by `OptionAll`; one the window server dropped is closed.
+                    for window in self.workspaces.floating_windows_for_app(&app) {
+                        if self.parked.contains_key(&window) {
+                            if self.parked.summon_destination(&window).is_none() {
+                                self.omitted_windows.remove(&window);
+                            }
+                        } else if let Some(frames) = server_snapshot {
+                            if frames.contains_key(&window.window_id) {
+                                if self
+                                    .omitted_windows
+                                    .get(&window)
+                                    .is_some_and(Omission::is_off_desktop)
+                                    || (self.space_slide_just_settled()
+                                        && !self.backend.confirms_set_aside(&window)
+                                        && self.omitted_float_is_on_another_desktop(
+                                            &window,
+                                            frames,
+                                            &mut onscreen_frames,
+                                        ))
+                                {
+                                    // Left on another macOS desktop (#768).
+                                } else {
+                                    self.omitted_windows.remove(&window);
+                                }
+                            } else {
+                                log_event!(
+                                    "forget floating {:?}: not in window server and not parked",
+                                    window
+                                );
+                                self.retire_floating_window(&window);
+                            }
+                        }
                     }
                 }
             }
         }
+        let has_floating = self.workspaces.floating_entries().next().is_some();
         self.forget_exited_apps_on_hidden_workspaces(visible);
 
         self.close_recalls();
@@ -77,13 +142,12 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
         // process can appear in the same observation that reports the old
         // one terminated.
         self.note_absent_departures(observation);
+        let empty_adoption = self.focused_empty_adoption_target(observation, visible);
         let mut affinities = HashMap::new();
         let mut float_homes = Vec::new();
         let mut fullscreen_hud = None;
         let mut held_apps = HashSet::new();
         let mut handoff_recheck = None;
-        // Read once, and only if a Complete snapshot omits an owned float or a hidden tile.
-        let mut onscreen_frames = None;
         let hidden_tabs = super::hidden_tab::HiddenTabEvidence {
             visible,
             server_frames,
@@ -138,14 +202,19 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
                         &mut handoff_recheck,
                     ) {
                         // Ordered out while another tab of its group is still settling (#765).
-                    } else if !self.omitted_float_is_settling(&window, &mut onscreen_frames) {
+                    } else if server_snapshot.is_some()
+                        && !self.omitted_float_is_settling(
+                            &window,
+                            &mut onscreen_frames,
+                            &mut handoff_recheck,
+                        )
+                    {
                         log_event!("forget floating {:?}: not observed and not parked", window);
-                        self.workspaces.forget_floating(&window);
-                        self.omitted_windows.remove(&window);
+                        self.retire_floating_window(&window);
                     }
                 }
             }
-            self.prepare_recall(app, windows);
+            self.prepare_recall(app, windows, visible);
             let detached_tab = self
                 .claim_detached_tab(app, windows)
                 .or_else(|| self.claim_app_detached_tab(app, focused.as_ref(), windows, visible));
@@ -170,7 +239,23 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
                 // non-resizable (an attached window-modal sheet), and a tile rule tiles it
                 // whatever it looks like: user rule ⊕ built-in default ⊕ window traits.
                 let tiled = self.workspaces.workspace_of(&window.id).is_some();
-                let rules = self.config.patch(&app.bundle_id, window);
+                let launch_patch = self.pending_launch_workspace(&app.bundle_id).map_or(
+                    DispositionPatch::NONE,
+                    |target| DispositionPatch {
+                        management: None,
+                        home: Some(target),
+                    },
+                );
+                let config_patch = self.config.patch(&app.bundle_id, window);
+                let launch_overrides_home = (!app_owns_window
+                    || (!config_patch.floats() && !app_owns_tiled))
+                    && !config_patch.is_ignored()
+                    && !self.config.matches_title_route(&app.bundle_id, window);
+                let rules = if launch_overrides_home {
+                    launch_patch.over(config_patch)
+                } else {
+                    config_patch.over(launch_patch)
+                };
                 let patch = rules.over(DispositionPatch::traits(window.resizable, tiled));
                 if patch.is_ignored() {
                     if let Some(owner) = self.workspaces.workspace_of_any(&window.id) {
@@ -187,12 +272,14 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
                 // yet floats by hand when the setup tour or a recalled placement floated it.
                 self.workspaces
                     .settle_restored_float(&window.id, rules.floats());
-                let recalled = self.memory.recalled(&window.id);
+                let recalled = self.memory.recalled(&window.id).cloned();
                 let by_hand = self.workspaces.is_manual_float(&window.id)
                     || (self.workspaces.residency(&window.id).is_none()
                         && !rules.floats()
                         && (self.arranged_float(&window.id)
-                            || recalled.is_some_and(|placement| placement.floating)));
+                            || recalled
+                                .as_ref()
+                                .is_some_and(|placement| placement.floating)));
                 let floating = patch.floats() || by_hand;
                 let cause = if by_hand {
                     FloatCause::Manual
@@ -214,10 +301,17 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
                         window: window.id.clone(),
                         workspace: target,
                         observed: window.frame,
+                        resizable: window.resizable,
                         remembered: frame,
                     });
                     FrozenWindowAffinity::Floating
                 };
+                // Routed or empty-display adopted only from a managed display holding its center:
+                // a window on an unmanaged display or centered between displays stays out (#730).
+                let on_managed_display = visible.iter().any(|resolved| {
+                    self.scope.manages_selector(&resolved.selector)
+                        && resolved.screen.contains_center(window.frame)
+                });
                 let affinity = if let Some(owner) = self.workspaces.workspace_of(&window.id) {
                     FrozenWindowAffinity::Owned(owner)
                 } else if let Some((_, target)) = detached_tab
@@ -281,18 +375,24 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
                     affinity
                 } else if floating && self.workspaces.floating_workspace_of(&window.id).is_some() {
                     FrozenWindowAffinity::Floating
-                } else if floating && let Some(placement) = recalled {
+                } else if floating && let Some(placement) = recalled.as_ref() {
                     app_owns_window = true;
-                    self.note_placement(&window.id, PlacementSource::Recall, placement.workspace);
-                    float_home(self, placement.workspace, Some(placement.frame))
+                    let source = if patch.home.is_some() {
+                        PlacementSource::Rule
+                    } else {
+                        PlacementSource::Recall
+                    };
+                    self.note_placement(&window.id, source, placement.workspace);
+                    float_home(
+                        self,
+                        placement.workspace,
+                        placement.floating.then_some(placement.frame),
+                    )
                 } else if floating {
-                    // Routed only from a managed display holding its center, like a tiled
-                    // route: a window centered between displays stays unmanaged (#730).
-                    let on_managed_display = visible.iter().any(|resolved| {
-                        self.scope.manages_selector(&resolved.selector)
-                            && resolved.screen.contains_center(window.frame)
+                    let resolved_home = patch.home.map(|raw| {
+                        self.resolve_route_workspace(raw, window.frame, visible, outputs)
                     });
-                    let routed = patch.home.filter(|target| {
+                    let routed = resolved_home.filter(|target| {
                         on_managed_display
                             && (!app_owns_window
                                 || self.config.routes_every_window(&app.bundle_id, window))
@@ -305,6 +405,31 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
                         log_event!("route floating {:?} -> workspace {}", window.id, target);
                         self.note_placement(&window.id, PlacementSource::Rule, target);
                         float_home(self, target, None)
+                    } else if let Some(empty_ws) = self.adopt_on_focused_empty(
+                        empty_adoption.as_ref(),
+                        on_managed_display,
+                        true,
+                        &app.bundle_id,
+                        &app.id,
+                        window,
+                        focused.as_ref(),
+                        windows,
+                        visible,
+                    ) {
+                        app_owns_window = true;
+                        log_event!(
+                            "adopt floating {:?} -> focused empty workspace {}",
+                            window.id,
+                            empty_ws
+                        );
+                        self.note_placement(&window.id, PlacementSource::Active, empty_ws);
+                        self.focus.set_empty_choice(None);
+                        self.record_focused_workspace(empty_ws);
+                        if self.backend.focused_window().as_ref() != Some(&window.id) {
+                            let reported = self.backend.focused_window();
+                            let _: bool = self.request_focus(&window.id, [reported]);
+                        }
+                        float_home(self, empty_ws, None)
                     } else if let Some(resolved) = visible
                         .iter()
                         .find(|resolved| resolved.screen.contains_center(window.frame))
@@ -331,7 +456,21 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
                     app_owns_window = true;
                     app_owns_tiled = true;
                     FrozenWindowAffinity::ExplicitRoute(target)
-                } else if let Some(target) = patch.home {
+                } else if let Some(raw_target) = patch.home {
+                    let target = if self.config.per_display_workspaces()
+                        && raw_target.pool() == Some(0)
+                        && let Some(recalled_ws) = recalled
+                            .as_ref()
+                            .map(|placement| placement.workspace)
+                            .filter(|&ws| {
+                                ws.canonical() == raw_target
+                                    && self.workspaces.is_enabled(ws)
+                                    && self.scope.manages_selector(self.workspaces.assignment(ws))
+                            }) {
+                        recalled_ws
+                    } else {
+                        self.resolve_route_workspace(raw_target, window.frame, visible, outputs)
+                    };
                     if !self
                         .scope
                         .manages_selector(self.workspaces.assignment(target))
@@ -378,6 +517,20 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
                         handoff_recheck =
                             Some(handoff_recheck.map_or(deadline, |at: Instant| at.min(deadline)));
                         FrozenWindowAffinity::Ignored
+                    } else if let Some(empty_ws) = self.adopt_on_focused_empty(
+                        empty_adoption.as_ref(),
+                        on_managed_display,
+                        false,
+                        &app.bundle_id,
+                        &app.id,
+                        window,
+                        focused.as_ref(),
+                        windows,
+                        visible,
+                    ) {
+                        app_owns_window = true;
+                        app_owns_tiled = true;
+                        FrozenWindowAffinity::FocusedEmptyDisplay(empty_ws)
                     } else {
                         FrozenWindowAffinity::CurrentDisplay
                     }
@@ -398,11 +551,30 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
                 } else {
                     app_owns_window = true;
                     app_owns_tiled = true;
-                    recalled.map_or(FrozenWindowAffinity::CurrentDisplay, |placement| {
+                    if let Some(placement) = recalled.as_ref() {
                         FrozenWindowAffinity::Inferred(placement.workspace)
-                    })
+                    } else if let Some(empty_ws) = self.adopt_on_focused_empty(
+                        empty_adoption.as_ref(),
+                        on_managed_display,
+                        false,
+                        &app.bundle_id,
+                        &app.id,
+                        window,
+                        focused.as_ref(),
+                        windows,
+                        visible,
+                    ) {
+                        FrozenWindowAffinity::FocusedEmptyDisplay(empty_ws)
+                    } else {
+                        FrozenWindowAffinity::CurrentDisplay
+                    }
                 };
                 self.workspaces.set_rule_pinned(&window.id, patch.pins());
+                if (rules.floats() && self.workspaces.floating_workspace_of(&window.id).is_some())
+                    || self.workspaces.app_holds_route(&app.id)
+                {
+                    self.satisfy_pending_launch(&app.bundle_id);
+                }
                 affinities.insert(window.id.clone(), affinity);
             }
         }
@@ -424,6 +596,36 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
     /// workspace it opened over, so reconciling that workspace binds it to the tile's slot.
     /// A rule that routes every new window leaves it there instead of sending it to the
     /// rule's workspace (#509).
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "checks managed-display, app-focus, and native-tab invariants together"
+    )]
+    fn adopt_on_focused_empty(
+        &mut self,
+        empty_adoption: Option<&(WorkspaceId, Option<AppInstanceId>)>,
+        on_managed_display: bool,
+        floating: bool,
+        bundle_id: &str,
+        app_id: &AppInstanceId,
+        window: &crate::ObservedWindow,
+        focused: Option<&crate::PhysicalWindowId>,
+        windows: &[crate::ObservedWindow],
+        visible: &[ResolvedWorkspace],
+    ) -> Option<WorkspaceId> {
+        let (empty_ws, only_app) = empty_adoption?;
+        if !on_managed_display
+            || only_app
+                .as_ref()
+                .is_some_and(|target_app| target_app != app_id)
+        {
+            return None;
+        }
+        if !floating && self.replaces_native_tab(bundle_id, window, focused, windows, visible) {
+            return None;
+        }
+        Some(*empty_ws)
+    }
+
     fn replaces_native_tab(
         &mut self,
         bundle_id: &str,
@@ -471,7 +673,7 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
     /// workspace was shown again.
     fn forget_exited_apps_on_hidden_workspaces(&mut self, visible: &[ResolvedWorkspace]) {
         let mut running = HashMap::new();
-        for workspace in WorkspaceId::all() {
+        for workspace in WorkspaceId::all_slots() {
             if visible
                 .iter()
                 .any(|resolved| resolved.workspace == workspace)
@@ -532,6 +734,14 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
                 self.restore_windows(parked);
             }
         }
+    }
+
+    fn retire_floating_window(&mut self, window: &crate::PhysicalWindowId) {
+        self.workspaces.forget_floating(window);
+        self.omitted_windows.remove(window);
+        self.parked.forget_heals(window);
+        self.inaccessible_since.remove(window);
+        self.float_frames.remove(window);
     }
 
     /// Whether the window server lists any of `windows` under its app's pid.

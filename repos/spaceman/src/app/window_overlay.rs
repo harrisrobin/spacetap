@@ -183,7 +183,7 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
                 self.reorder_window(window, workspace, side, outputs.clone(), cancelled, origin)
             }
         }?;
-        status.window_overlay = Some(self.window_overlay(&outputs));
+        status.window_overlay = Some(Box::new(self.window_overlay(&outputs)));
         Ok(status)
     }
 
@@ -315,8 +315,8 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
         windows.drain(..windows.len().saturating_sub(MAX_WINDOWS));
         let numbers = display_numbers(outputs);
         let workspaces = self
-            .config
-            .ordered_workspaces()
+            .all_ordered_workspaces(outputs)
+            .into_iter()
             .filter(|listed| {
                 self.workspaces.is_enabled(*listed)
                     && self

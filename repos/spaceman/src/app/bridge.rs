@@ -62,7 +62,10 @@ pub enum UiAction {
     /// Open the release's download, for a copy that can't update itself.
     DownloadUpdate,
     ToggleLaunchAtLogin,
+    SetLaunchAtLogin(bool),
     SetHud(bool),
+    SetSwipeMode(Option<crate::swipe::Fingers>),
+    SetSwipeThreshold(crate::swipe::SwipeThreshold),
     SetPauseOnBuiltinDisplay(bool),
     SwitchWorkspace(WorkspaceId),
     Retile,
@@ -94,7 +97,10 @@ impl From<UiAction> for Action {
             UiAction::ConfirmUpdateSwitch => Self::ConfirmUpdateSwitch,
             UiAction::DownloadUpdate => Self::DownloadUpdate,
             UiAction::ToggleLaunchAtLogin => Self::ToggleLaunchAtLogin,
+            UiAction::SetLaunchAtLogin(enabled) => Self::SetLaunchAtLogin(enabled),
             UiAction::SetHud(enabled) => Self::SetHud(enabled),
+            UiAction::SetSwipeMode(mode) => Self::SetSwipeMode(mode),
+            UiAction::SetSwipeThreshold(threshold) => Self::SetSwipeThreshold(threshold),
             UiAction::SetPauseOnBuiltinDisplay(enabled) => Self::SetPauseOnBuiltinDisplay(enabled),
             UiAction::SwitchWorkspace(workspace) => {
                 Self::Worker(WorkerAction::SelectWorkspace(workspace))
@@ -179,8 +185,8 @@ pub struct UiHudDisplay {
     /// Every workspace in listing order (`settings.workspace_order`, then 1-10 and A-Z), so the
     /// HUD can place a workspace this row leaves out; empty means that default order.
     pub order: Vec<WorkspaceId>,
-    /// A portrait display, with `[labs] physical_displays` on: its previews are in
-    /// [`HUD_PORTRAIT_PREVIEW_RECT`] space and the Layouts style draws them tall.
+    /// A portrait display: its previews are in [`HUD_PORTRAIT_PREVIEW_RECT`] space and
+    /// the Layouts style draws them tall.
     pub portrait: bool,
 }
 
@@ -319,6 +325,18 @@ impl UiUpdateStatus {
     }
 }
 
+/// Active Secure Event Input hold, published once it outlasts a routine blip (or swallows an
+/// Option press) and cleared as soon as Secure Input ends.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum UiSecureInput {
+    /// macOS attributed Secure Input to a specific app (such as `"1Password"`).
+    App(String),
+    /// macOS named an unreliable session fallback (`"loginwindow"` or `"Finder"`).
+    Reported(String),
+    /// Secure Input is active without a reported process name.
+    Unknown,
+}
+
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct UiAgentSnapshot {
     pub accessibility: bool,
@@ -328,6 +346,8 @@ pub struct UiAgentSnapshot {
     pub update: UiUpdateStatus,
     pub active_workspaces: Vec<WorkspaceId>,
     pub last_error: Option<String>,
+    /// Live Secure Input hold while another process holds it; `None` when off.
+    pub secure_input: Option<UiSecureInput>,
     /// The previous `[shortcuts]` table while it is still registered because the saved one was
     /// rejected; `None` otherwise, including once tiling stops and no shortcut is registered.
     pub running_shortcuts: Option<crate::shortcuts::Shortcuts>,
@@ -352,6 +372,28 @@ impl UiAgentSnapshot {
     }
 }
 
+/// Interactive finger-tracked HUD scrub update (`[labs] swipe_scrub`, #831).
+#[derive(Clone, Debug, PartialEq)]
+pub enum UiHudScrub {
+    /// Fingers are gliding horizontally across `row`'s workspaces at continuous `position`
+    /// (in workspace index units, softly rubber-banded past ends); `selected` is the
+    /// workspace that will commit on release.
+    Active {
+        row: UiHudDisplay,
+        position: f32,
+        selected: WorkspaceId,
+    },
+    /// Fingers lifted and committed `target`: snap the marker onto `target` while the
+    /// worker performs the single switch.
+    Commit {
+        display_id: String,
+        target: WorkspaceId,
+    },
+    /// Fingers returned to the starting workspace or the gesture cancelled: snap back to
+    /// the active workspace and resume auto-dismiss.
+    Cancel { display_id: String },
+}
+
 /// The Window overlay Lab's chord was held long enough (with what it shows), or let go.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum UiWindowOverlayNews {
@@ -359,12 +401,25 @@ pub enum UiWindowOverlayNews {
     Hide,
 }
 
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+/// Title-free drop-slot outline shown in the non-activating drag overlay while
+/// previewing a tile drag, in global screen coordinates paired with its display.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct UiDragOutline {
+    pub display_id: String,
+    pub screen: Rect,
+    pub frame: Rect,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct UiNews {
     pub snapshot: Option<UiAgentSnapshot>,
     pub hud: Option<UiHudEvent>,
+    pub hud_scrub: Option<UiHudScrub>,
     pub toast: Option<UiHudToast>,
     pub window_overlay: Option<UiWindowOverlayNews>,
+    /// Drag drop-zone outline update: `Some(Some(outline))` shows or moves it,
+    /// `Some(None)` hides it, and `None` means unchanged since the last poll.
+    pub drag_outline: Option<Option<UiDragOutline>>,
     /// The `⌘Tab` switcher opened, moved or closed.
     pub switcher: Option<UiSwitcherState>,
     /// The open windows the setup tour asked for, title-free.
@@ -379,8 +434,10 @@ struct SharedState {
     last: Option<UiAgentSnapshot>,
     pending_snapshot: Option<UiAgentSnapshot>,
     pending_hud: Option<UiHudEvent>,
+    pending_hud_scrub: Option<UiHudScrub>,
     pending_toast: Option<UiHudToast>,
     pending_window_overlay: Option<UiWindowOverlayNews>,
+    pending_drag_outline: Option<Option<UiDragOutline>>,
     pending_switcher: Option<UiSwitcherState>,
     pending_inventory: Option<Inventory>,
     pending_undo_kept: Option<usize>,
@@ -415,8 +472,10 @@ impl UiBridge {
         }
         let has_news = shared.pending_snapshot.is_some()
             || shared.pending_hud.is_some()
+            || shared.pending_hud_scrub.is_some()
             || shared.pending_toast.is_some()
             || shared.pending_window_overlay.is_some()
+            || shared.pending_drag_outline.is_some()
             || shared.pending_switcher.is_some()
             || shared.pending_inventory.is_some()
             || shared.pending_undo_kept.is_some()
@@ -437,8 +496,10 @@ impl UiBridge {
         UiNews {
             snapshot: shared.pending_snapshot.take(),
             hud: shared.pending_hud.take(),
+            hud_scrub: shared.pending_hud_scrub.take(),
             toast: shared.pending_toast.take(),
             window_overlay: shared.pending_window_overlay.take(),
+            drag_outline: shared.pending_drag_outline.take(),
             switcher: shared.pending_switcher.take(),
             inventory: shared.pending_inventory.take(),
             undo_kept: shared.pending_undo_kept.take(),
@@ -496,6 +557,20 @@ impl UiBridge {
         }
     }
 
+    pub(super) fn publish_hud_scrub(&self, scrub: UiHudScrub) {
+        let waker = {
+            let mut shared = self
+                .shared
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            shared.pending_hud_scrub = Some(scrub);
+            shared.waker.clone()
+        };
+        if let Some(waker) = waker {
+            waker();
+        }
+    }
+
     pub(super) fn publish_toast(&self, toast: UiHudToast) {
         let waker = {
             let mut shared = self
@@ -517,6 +592,20 @@ impl UiBridge {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             shared.pending_window_overlay = Some(news);
+            shared.waker.clone()
+        };
+        if let Some(waker) = waker {
+            waker();
+        }
+    }
+
+    pub(super) fn publish_drag_outline(&self, outline: Option<UiDragOutline>) {
+        let waker = {
+            let mut shared = self
+                .shared
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            shared.pending_drag_outline = Some(outline);
             shared.waker.clone()
         };
         if let Some(waker) = waker {
@@ -598,6 +687,7 @@ mod tests {
             update: UiUpdateStatus::Idle,
             active_workspaces: vec![WorkspaceId::ONE],
             last_error: None,
+            secure_input: None,
             running_shortcuts: None,
             shortcut_workspaces: None,
         };
@@ -613,8 +703,10 @@ mod tests {
             UiNews {
                 snapshot: Some(initial.clone()),
                 hud: None,
+                hud_scrub: None,
                 toast: None,
                 window_overlay: None,
+                drag_outline: None,
                 switcher: None,
                 inventory: None,
                 undo_kept: None,
@@ -634,8 +726,10 @@ mod tests {
             UiNews {
                 snapshot: None,
                 hud: None,
+                hud_scrub: None,
                 toast: None,
                 window_overlay: None,
+                drag_outline: None,
                 switcher: None,
                 inventory: None,
                 undo_kept: None,
@@ -655,8 +749,10 @@ mod tests {
             UiNews {
                 snapshot: None,
                 hud: Some(hud_event),
+                hud_scrub: None,
                 toast: None,
                 window_overlay: None,
+                drag_outline: None,
                 switcher: None,
                 inventory: None,
                 undo_kept: None,
@@ -671,8 +767,10 @@ mod tests {
             UiNews {
                 snapshot: None,
                 hud: None,
+                hud_scrub: None,
                 toast: Some(toast),
                 window_overlay: None,
+                drag_outline: None,
                 switcher: None,
                 inventory: None,
                 undo_kept: None,
@@ -682,6 +780,11 @@ mod tests {
 
         bridge.send(UiAction::ToggleAutomatic);
         assert_eq!(receiver.try_recv().ok(), Some(Action::ToggleAutomatic));
+        bridge.send(UiAction::SetLaunchAtLogin(true));
+        assert_eq!(
+            receiver.try_recv().ok(),
+            Some(Action::SetLaunchAtLogin(true))
+        );
         bridge.send(UiAction::OpenSettings);
         assert_eq!(receiver.try_recv().ok(), Some(Action::OpenSettings));
         bridge.send(UiAction::SwitchWorkspace(WorkspaceId::THREE));
@@ -730,6 +833,30 @@ mod tests {
             Some(UiWindowOverlayNews::Hide)
         );
         assert_eq!(bridge.take_news().window_overlay, None);
+
+        let outline = UiDragOutline {
+            display_id: "main".into(),
+            screen: Rect {
+                x: 0,
+                y: 0,
+                width: 2560,
+                height: 1440,
+            },
+            frame: Rect {
+                x: 1280,
+                y: 30,
+                width: 1280,
+                height: 1410,
+            },
+        };
+        bridge.publish_drag_outline(Some(outline.clone()));
+        assert_eq!(wakes.load(Ordering::SeqCst), 7);
+        assert_eq!(bridge.take_news().drag_outline, Some(Some(outline)));
+        assert_eq!(bridge.take_news().drag_outline, None);
+        bridge.publish_drag_outline(None);
+        assert_eq!(wakes.load(Ordering::SeqCst), 8);
+        assert_eq!(bridge.take_news().drag_outline, Some(None));
+        assert_eq!(bridge.take_news().drag_outline, None);
     }
 
     #[test]
@@ -742,6 +869,7 @@ mod tests {
             update: UiUpdateStatus::Checking,
             active_workspaces: vec![WorkspaceId::THREE, WorkspaceId::named('M').unwrap()],
             last_error: Some("Hotkeys unavailable".into()),
+            secure_input: None,
             running_shortcuts: None,
             shortcut_workspaces: None,
         };

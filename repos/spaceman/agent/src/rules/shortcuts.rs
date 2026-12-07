@@ -21,10 +21,15 @@ impl Doc {
             .unwrap_or_default()
     }
 
-    /// Whether `[shortcuts]` changes anything from the built-in shortcuts.
+    /// Whether `[shortcuts]` customizes any shortcut shown in Settings › Shortcuts.
+    /// `option_click_keep_visible` is a `config.toml`-only preference and does not count as
+    /// custom shortcuts.
     pub fn has_custom_shortcuts(&self) -> bool {
-        self.shortcuts_table()
-            .is_some_and(|table| !table.is_empty())
+        self.shortcuts_table().is_some_and(|table| {
+            table
+                .iter()
+                .any(|(key, _)| key != "option_click_keep_visible")
+        })
     }
 
     /// Gives `command` (in `spaceman ctl` syntax) the one chord `chord`, or none at all.
@@ -166,21 +171,20 @@ impl Doc {
         self.tidy_shortcuts();
     }
 
-    /// Sets `[shortcuts] option_click_keep_visible`. `true` is the default and
-    /// leaves the file (along with an emptied `[shortcuts]` table).
-    pub fn set_option_click_keep_visible(&mut self, enabled: bool) {
-        if enabled {
-            self.remove_key_in_table(&["shortcuts"], "option_click_keep_visible");
+    /// Back to the built-in shortcuts: `[shortcuts]` leaves the file, keeping
+    /// `option_click_keep_visible` if configured in `config.toml`.
+    pub fn reset_shortcuts(&mut self) {
+        if self
+            .shortcuts_table()
+            .is_some_and(|table| table.contains_key("option_click_keep_visible"))
+        {
+            self.remove_key_in_table(&["shortcuts"], "defaults");
+            self.remove_key_in_table(&["shortcuts"], "modifier");
+            self.remove_subtable("shortcuts", "bindings");
             self.tidy_shortcuts();
         } else {
-            let table = self.shortcuts_table_mut();
-            super::set_table_item(table, "option_click_keep_visible", value(false));
+            self.remove_table("shortcuts");
         }
-    }
-
-    /// Back to the built-in shortcuts: `[shortcuts]` leaves the file.
-    pub fn reset_shortcuts(&mut self) {
-        self.remove_table("shortcuts");
     }
 
     fn shortcuts_table(&self) -> Option<&dyn TableLike> {

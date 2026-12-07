@@ -33,6 +33,18 @@ pub(super) fn is_cancelled_error(error: &str) -> bool {
     error.ends_with("cancelled")
 }
 
+/// Drops a retained missing-Accessibility error once Accessibility trust is granted,
+/// leaving unrelated diagnostics (`Update failed:`, `Shortcuts not applied:`, worker errors)
+/// intact.
+pub(super) fn clear_accessibility_required_error(last_error: &mut Option<String>) {
+    if last_error
+        .as_deref()
+        .is_some_and(|error| error == permission_guide::required_error())
+    {
+        *last_error = None;
+    }
+}
+
 /// Drops a retained window-operation failure when tiling stops: it described the
 /// last tiling cycle, so neither the paused menu nor `ctl status` should keep it.
 pub(super) fn clear_window_operations_failed_error(last_error: &mut Option<String>) {
@@ -274,5 +286,24 @@ mod tests {
             "Restore error".into()
         ));
         assert_eq!(empty.as_deref(), Some("Restore error"));
+    }
+
+    #[test]
+    fn clear_accessibility_required_error_clears_only_permission_required_error() {
+        let mut required = Some(permission_guide::required_error());
+        clear_accessibility_required_error(&mut required);
+        assert_eq!(required, None);
+
+        let update = format!("{UPDATE_FAILED_PREFIX}could not write update receipt");
+        let mut retained = Some(update.clone());
+        clear_accessibility_required_error(&mut retained);
+        assert_eq!(retained.as_deref(), Some(update.as_str()));
+
+        let mut shortcuts = Some("Shortcuts not applied: conflict".to_owned());
+        clear_accessibility_required_error(&mut shortcuts);
+        assert_eq!(
+            shortcuts.as_deref(),
+            Some("Shortcuts not applied: conflict")
+        );
     }
 }

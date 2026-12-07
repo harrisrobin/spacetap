@@ -22,6 +22,7 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
         origin: CommandOrigin,
     ) -> Result<CycleStatus, String> {
         let Some(target) = target else {
+            let prior = self.active_always_on_choice();
             let status = self.switch_with(
                 workspace,
                 outputs.clone(),
@@ -29,7 +30,7 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
                 RepeatSwitch::KeepFocus,
                 origin,
             )?;
-            self.note_workspace_choice(workspace, &outputs);
+            self.note_workspace_choice(workspace, &outputs, prior);
             return Ok(status);
         };
         self.ensure_managed_workspace(workspace)?;

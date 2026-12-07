@@ -34,6 +34,7 @@ impl MainThreadAgent {
             // lay out both Spaces' windows together, so stop it, and retile
             // once the slide settles (#334).
             self.last_activity = Instant::now();
+            self.set_drag_outline(None);
             if self.worker.is_interruptible_busy() {
                 self.cancelled.store(true, Ordering::Release);
             }
@@ -56,7 +57,21 @@ impl MainThreadAgent {
         let pointer = (mouse_down || self.mouse_was_down)
             .then(macos::mouse_position)
             .flatten();
-        if !self.mouse_was_down && mouse_down {
+        let expose_active = (mouse_down || self.mouse_was_down)
+            && macos::outputs()
+                .is_ok_and(|outputs| macos::mission_control_active(&outputs.screens()));
+        if expose_active {
+            self.gesture_tracker.clear();
+            self.set_drag_outline(None);
+            if self.worker.is_interruptible_busy() {
+                self.cancelled.store(true, Ordering::Release);
+            }
+            let recheck = Instant::now() + MISSION_CONTROL_RECHECK;
+            self.observation_recheck = Some(
+                self.observation_recheck
+                    .map_or(recheck, |existing| existing.min(recheck)),
+            );
+        } else if !self.mouse_was_down && mouse_down {
             // Core Graphics hit-testing and readback do not send synchronous
             // AX messages to another app from the main-thread input loop.
             self.gesture_tracker.begin_pressed(
@@ -70,7 +85,7 @@ impl MainThreadAgent {
         {
             self.gesture_tracker.observe_point(point);
         }
-        if self.mouse_was_down && !mouse_down {
+        if !expose_active && self.mouse_was_down && !mouse_down {
             let frames = self
                 .gesture_tracker
                 .is_active()
@@ -83,7 +98,8 @@ impl MainThreadAgent {
                 self.queue_worker_input(QueuedInput::Gesture(gesture));
             }
             self.events.invalidate();
-        } else if mouse_down
+        } else if !expose_active
+            && mouse_down
             && !self.worker.is_busy()
             && self.pending_inputs.is_empty()
             && self.gesture_tracker.is_active()
@@ -100,6 +116,9 @@ impl MainThreadAgent {
         self.tick_hover(mouse_down || self.mouse_was_down);
         self.mouse_was_down = mouse_down;
         self.dispatch_pending_input();
+        if !mouse_down || !self.gesture_tracker.has_drop_preview() {
+            self.set_drag_outline(None);
+        }
         if !mouse_down
             && !self.worker.is_busy()
             && self.pending_inputs.is_empty()
@@ -140,13 +159,26 @@ impl MainThreadAgent {
     /// Dispatches the front pending user input to the worker if it is idle and not held by a
     /// Space slide. Called by both the 25 ms timer tick and the fast-path hotkey wake.
     pub(super) fn dispatch_pending_input(&mut self) {
+        let now = Instant::now();
+        let mut hold_until = macos::last_mission_control()
+            .map(|at| at + MISSION_CONTROL_SETTLE)
+            .max(self.space_hold_until);
+        if self.pending_inputs.front().is_some_and(is_focused_command)
+            && hold_until.is_none_or(|until| now >= until)
+            && macos::outputs()
+                .is_ok_and(|outputs| macos::mission_control_active(&outputs.screens()))
+        {
+            hold_until = macos::last_mission_control()
+                .map(|at| at + MISSION_CONTROL_SETTLE)
+                .max(self.space_hold_until);
+        }
         let held = self.pending_inputs.front().and_then(|input| {
             held_by_space_change(
                 input,
                 macos::last_active_space_change(),
                 macos::last_space_gesture(),
-                self.space_hold_until,
-                Instant::now(),
+                hold_until,
+                now,
             )
         });
         if held.is_some() {

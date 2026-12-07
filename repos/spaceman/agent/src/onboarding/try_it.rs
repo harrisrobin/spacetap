@@ -5,18 +5,15 @@
 //! nothing moves a real window.
 
 use rune::{El, Mods, PhysicalInput, PhysicalKeyCode, Tx, col, row, text};
-use rune_kit::{Checkbox, SegmentedControl};
-use spaceman::{
-    app::UiLaunchAtLogin,
-    shortcuts::{Chord, Modifiers},
-};
+use rune_kit::SegmentedControl;
+use spaceman::shortcuts::{Chord, Modifiers};
 
 use super::{
     Input,
     demo::{self, Demo, Move, Pressed},
     flow::View,
     input, prompt, stage,
-    view::title_block,
+    view::{launch_at_login_checkbox, title_block},
 };
 use crate::{
     Ui,
@@ -269,15 +266,10 @@ fn options(ui: &Ui, p: Paint, view: &View) -> El {
                     .key("picker"),
             )
     });
-    let mut login = Checkbox::new(view.launch_at_login).label("Launch at login");
-    match ui.agent.as_ref().map(|agent| &agent.launch_at_login) {
-        Some(UiLaunchAtLogin::NeedsApproval) => {
-            login =
-                login.description("Approve Spaceman in System Settings › General › Login Items.");
-        }
-        Some(UiLaunchAtLogin::Failed(error)) => login = login.description(error.clone()),
-        _ => {}
-    }
+    let login = launch_at_login_checkbox(ui, p, view.launch_at_login, "try-login", |ui, tx| {
+        input(ui, Input::ToggleLaunchAtLogin);
+        tx.focus(stage::KEY, false);
+    });
     row()
         .key("options")
         .w(stage::DISPLAY_W)
@@ -286,13 +278,5 @@ fn options(ui: &Ui, p: Paint, view: &View) -> El {
         .center_y()
         .children(modifier)
         .child(row().key("space").grow(1.0))
-        .child(
-            login
-                .on_toggle_tx(|ui: &mut Ui, tx: &mut Tx| {
-                    input(ui, Input::ToggleLaunchAtLogin);
-                    tx.focus(stage::KEY, false);
-                })
-                .build(p.k)
-                .key("try-login"),
-        )
+        .child(login)
 }

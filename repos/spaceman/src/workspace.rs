@@ -8,6 +8,7 @@ mod deck;
 mod display_map;
 mod id;
 mod lanes;
+mod pools;
 mod residency;
 mod state;
 pub(crate) use deck::DeckMode;
@@ -100,16 +101,17 @@ pub(crate) struct FocusIntent {
 
 #[derive(Clone, Debug)]
 pub struct Workspaces {
-    engines: [Engine; WorkspaceId::COUNT],
-    assignments: [DisplaySelector; WorkspaceId::COUNT],
+    engines: [Engine; WorkspaceId::TOTAL_SLOTS],
+    assignments: [DisplaySelector; WorkspaceId::TOTAL_SLOTS],
     /// What each display lane and each physical display shows.
     displays: DisplayMap,
     /// Every managed window that holds no tile: floats (pinned or not) and the Scratchpad.
     residency: residency::WindowTable,
     enabled: HashSet<WorkspaceId>,
-    last_focused: [Option<crate::SlotId>; WorkspaceId::COUNT],
-    last_focused_float: [Option<PhysicalWindowId>; WorkspaceId::COUNT],
-    decks: [DeckMode; WorkspaceId::COUNT],
+    last_focused: [Option<crate::SlotId>; WorkspaceId::TOTAL_SLOTS],
+    last_focused_float: [Option<PhysicalWindowId>; WorkspaceId::TOTAL_SLOTS],
+    decks: [DeckMode; WorkspaceId::TOTAL_SLOTS],
+    per_display: bool,
 }
 
 impl Default for Workspaces {
@@ -117,7 +119,11 @@ impl Default for Workspaces {
         Self {
             engines: std::array::from_fn(|_| Engine::default()),
             assignments: std::array::from_fn(|index| {
-                Self::default_assignment(WorkspaceId::from_index(index))
+                if index < WorkspaceId::COUNT {
+                    Self::default_assignment(WorkspaceId::from_index(index))
+                } else {
+                    DisplaySelector::Secondary
+                }
             }),
             displays: DisplayMap::new([
                 (DisplaySelector::Main, WorkspaceId::ONE),
@@ -127,7 +133,8 @@ impl Default for Workspaces {
             enabled: WorkspaceId::numbered().collect(),
             last_focused: std::array::from_fn(|_| None),
             last_focused_float: std::array::from_fn(|_| None),
-            decks: [DeckMode::Split; WorkspaceId::COUNT],
+            decks: [DeckMode::Split; WorkspaceId::TOTAL_SLOTS],
+            per_display: false,
         }
     }
 }
@@ -137,31 +144,39 @@ impl Workspaces {
     pub(crate) fn state(&self) -> WorkspaceState {
         // An emptied workspace still keeps a split direction chosen for it (#402).
         let default_layout = crate::layout_tree::LayoutTree::default();
-        let workspace_count = self
-            .engines
+        let base_engines = &self.engines[..WorkspaceId::COUNT];
+        let workspace_count = base_engines
             .iter()
             .rposition(|engine| {
                 !engine.model().workspace.slots.is_empty() || *engine.layout() != default_layout
             })
             .map_or(WorkspaceId::NUMBERED_COUNT, |index| index + 1)
             .max(WorkspaceId::NUMBERED_COUNT);
+        let fullscreen_flags: Vec<bool> = self.decks[..WorkspaceId::COUNT]
+            .iter()
+            .map(|deck| deck.is_monocle())
+            .collect();
         WorkspaceState {
-            active: sorted(self.displays.lanes().map(|(lane, ws)| (lane.clone(), ws))),
+            active: sorted(
+                self.displays
+                    .lanes()
+                    .filter(|(_, ws)| ws.index() < WorkspaceId::COUNT)
+                    .map(|(lane, ws)| (lane.clone(), ws)),
+            ),
             previous: sorted(
                 self.displays
                     .previous_lanes()
+                    .filter(|(_, ws)| ws.index() < WorkspaceId::COUNT)
                     .map(|(lane, ws)| (lane.clone(), ws)),
             ),
             fronts: self.displays.fronts_in_order(),
             axes: Vec::new(),
-            layouts: self
-                .engines
+            layouts: base_engines
                 .iter()
                 .take(workspace_count)
                 .map(|engine| engine.layout().clone())
                 .collect(),
-            slots: self
-                .engines
+            slots: base_engines
                 .iter()
                 .take(workspace_count)
                 .map(|engine| {
@@ -173,12 +188,14 @@ impl Workspaces {
                 .collect(),
             floating: sorted(
                 self.floating_entries()
+                    .filter(|(_, ws)| ws.index() < WorkspaceId::COUNT)
                     .map(|(window, workspace)| (window.clone(), workspace)),
             ),
             pinned: sorted(self.residency.hand_pinned().cloned()),
-            last_focused: trimmed(&self.last_focused, Option::is_some),
-            fullscreen_layout: trimmed(&self.decks.map(DeckMode::is_monocle), |enabled| *enabled),
+            last_focused: trimmed(&self.last_focused[..WorkspaceId::COUNT], Option::is_some),
+            fullscreen_layout: trimmed(&fullscreen_flags, |enabled| *enabled),
             maximized: Vec::new(),
+            display_pools: self.saved_display_pools(),
         }
     }
 
@@ -196,6 +213,7 @@ impl Workspaces {
             last_focused,
             fullscreen_layout,
             maximized,
+            display_pools,
         } = state;
         for (index, saved) in slots.into_iter().take(WorkspaceId::COUNT).enumerate() {
             let workspace = WorkspaceId::from_index(index);
@@ -228,16 +246,12 @@ impl Workspaces {
                 self.displays.set_previous(selector, workspace);
             }
         }
-        self.displays.restore_fronts(fronts);
         // The saved state does not say why a window floated, so every restored float floats
         // by hand until its first observation settles whether a float rule holds it.
         for (window, workspace) in floating {
             if self.workspace_of(&window).is_none() {
                 self.float(window, workspace, FloatCause::Restored);
             }
-        }
-        for window in pinned {
-            let _: bool = self.pin(window);
         }
         for index in 0..WorkspaceId::COUNT {
             let workspace = WorkspaceId::from_index(index);
@@ -253,6 +267,11 @@ impl Workspaces {
             let monocle = fullscreen_layout.get(index).copied().unwrap_or(false)
                 || legacy_maximized.is_some();
             self.set_deck(workspace, DeckMode::from_fullscreen(monocle));
+        }
+        self.restore_display_pools(display_pools);
+        self.displays.restore_fronts(fronts);
+        for window in pinned {
+            let _: bool = self.pin(window);
         }
     }
 
@@ -389,7 +408,8 @@ impl Workspaces {
     }
 
     pub(crate) fn app_owns_tiled_windows(&self, app: &crate::AppInstanceId) -> bool {
-        WorkspaceId::all().any(|workspace| self.app_instances(workspace).any(|owner| owner == app))
+        WorkspaceId::all_slots()
+            .any(|workspace| self.app_instances(workspace).any(|owner| owner == app))
     }
 
     pub(crate) fn app_owns_windows(&self, app: &crate::AppInstanceId) -> bool {
@@ -433,7 +453,7 @@ impl Workspaces {
         app: &crate::AppInstanceId,
         alive: impl Fn(&PhysicalWindowId) -> bool,
     ) -> Option<WorkspaceId> {
-        let mut matches = WorkspaceId::all().filter(|workspace| {
+        let mut matches = WorkspaceId::all_slots().filter(|workspace| {
             self.is_enabled(*workspace)
                 && (self
                     .engine(*workspace)
@@ -467,7 +487,7 @@ impl Workspaces {
         &'a self,
         window: &'a PhysicalWindowId,
     ) -> impl Iterator<Item = WorkspaceId> + 'a {
-        WorkspaceId::all().filter(|workspace| {
+        WorkspaceId::all_slots().filter(|workspace| {
             self.engine(*workspace)
                 .model()
                 .workspace
@@ -526,6 +546,18 @@ impl Workspaces {
         self.last_focused_float[workspace.index()] = intent.float;
     }
 
+    pub(crate) const fn last_focused_tile(&self, workspace: WorkspaceId) -> Option<crate::SlotId> {
+        self.last_focused[workspace.index()]
+    }
+
+    pub(crate) fn restore_last_focused_tile(
+        &mut self,
+        workspace: WorkspaceId,
+        slot: Option<crate::SlotId>,
+    ) {
+        self.last_focused[workspace.index()] = slot.filter(|&slot| self.has_slot(workspace, slot));
+    }
+
     /// Remember `window`, focused while `workspace` shows where it sits. A pin
     /// from another workspace (its home hidden or elsewhere) counts as that
     /// workspace's focused float, so coming back refocuses it (#676). The
@@ -582,7 +614,7 @@ impl Workspaces {
         self.set_deck(workspace, self.decks[index]);
     }
 
-    fn has_slot(&self, workspace: WorkspaceId, slot: crate::SlotId) -> bool {
+    pub(super) fn has_slot(&self, workspace: WorkspaceId, slot: crate::SlotId) -> bool {
         self.engine(workspace).model().slot(slot).is_some()
     }
 
@@ -590,7 +622,7 @@ impl Workspaces {
         &self,
         visible: &HashSet<WorkspaceId>,
     ) -> Vec<(WorkspaceId, PhysicalWindowId)> {
-        WorkspaceId::all()
+        WorkspaceId::all_slots()
             .filter(|workspace| self.is_enabled(*workspace) && !visible.contains(workspace))
             .flat_map(|workspace| {
                 self.windows(workspace)
@@ -607,7 +639,7 @@ fn sorted<T: Ord>(items: impl IntoIterator<Item = T>) -> Vec<T> {
     items
 }
 
-fn trimmed<T: Clone>(items: &[T; WorkspaceId::COUNT], keep: impl Fn(&T) -> bool) -> Vec<T> {
+fn trimmed<T: Clone>(items: &[T], keep: impl Fn(&T) -> bool) -> Vec<T> {
     let length = items.iter().rposition(keep).map_or(0, |index| index + 1);
     items[..length].to_vec()
 }

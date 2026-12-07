@@ -1,10 +1,10 @@
-//! #509: with `[labs] route_all_windows` on, a `windows = "all"` route rule sent an app's incoming
+//! #509: a `windows = "all"` route rule sent an app's incoming
 //! native tab to the rule's workspace, so the tile it replaced vanished from the workspace the
 //! user had moved it to. Reported by @coygeek.
 
 use super::super::*;
 
-const RULE: &str = "version = 1\n[labs]\nroute_all_windows = true\n[[rules]]\nbundle_id = 'com.example.Test'\naction = 'route'\nworkspace = 6\nwindows = 'all'";
+const RULE: &str = "version = 1\n[[rules]]\nbundle_id = 'com.example.Test'\naction = 'route'\nworkspace = 6\nwindows = 'all'";
 
 /// A runtime whose workspace 1 tiles `tab` after one settled cycle, as if moved there by hand.
 fn tiled_on_one(tab: &crate::PhysicalWindowId) -> (WorkspaceRuntime<FakeBackend>, crate::Rect) {
@@ -83,7 +83,7 @@ fn a_new_window_beside_the_tile_still_follows_the_route_all_rule() {
 /// @coygeek.
 #[test]
 fn an_incoming_native_tab_keeps_its_slot_beside_an_ignored_window_of_its_app() {
-    const RULES: &str = "version = 1\n[labs]\nroute_all_windows = true\n[[rules]]\nbundle_id = 'com.example.Test'\ntitle = 'Ignored'\naction = 'ignore'\n[[rules]]\nbundle_id = 'com.example.Test'\naction = 'route'\nworkspace = 6\nwindows = 'all'";
+    const RULES: &str = "version = 1\n[[rules]]\nbundle_id = 'com.example.Test'\ntitle = 'Ignored'\naction = 'ignore'\n[[rules]]\nbundle_id = 'com.example.Test'\naction = 'route'\nworkspace = 6\nwindows = 'all'";
     let (previous, replacement, ignored) = (window(10), window(11), window(12));
     let mut backend = FakeBackend {
         observation: Some(observation(&previous, frame(50))),

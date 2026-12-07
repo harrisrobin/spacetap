@@ -279,8 +279,6 @@ fn empty_workspace_focus_engages_behind_a_focused_pin() {
         "version = 1
 [settings]
 layout = 'columns'
-[labs]
-empty_workspace_focus = true
 [[workspaces]]
 workspace = 4
 monitor = 'secondary-id'

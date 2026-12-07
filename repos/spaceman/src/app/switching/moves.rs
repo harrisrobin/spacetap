@@ -89,6 +89,7 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
                 window,
                 target,
                 false,
+                None,
                 outputs.clone(),
                 cancelled,
                 CommandOrigin::Passive,
@@ -147,7 +148,7 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
             .map(|(window, _)| window.clone())
             .collect();
         floating.sort();
-        WorkspaceId::all()
+        WorkspaceId::all_slots()
             .flat_map(|workspace| self.workspaces.engine(workspace).bound_windows())
             .chain(floating)
             .filter(|window| self.bundle_id(&window.app) == Some(bundle_id))
@@ -161,14 +162,28 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
         outputs: macos::DisplayOutputs,
         cancelled: &AtomicBool,
     ) -> Result<CycleStatus, String> {
-        self.move_window_with_focus(
+        self.move_window_with_drop(window, target, None, outputs, cancelled)
+    }
+
+    pub(in crate::app) fn move_window_with_drop(
+        &mut self,
+        window: crate::PhysicalWindowId,
+        target: WorkspaceId,
+        drop: Option<super::super::commands::CrossDisplayDrop>,
+        outputs: macos::DisplayOutputs,
+        cancelled: &AtomicBool,
+    ) -> Result<CycleStatus, String> {
+        match self.move_window_outcome(
             window,
             target,
             true,
+            drop,
             outputs,
             cancelled,
             CommandOrigin::Passive,
-        )
+        )? {
+            MoveWindowOutcome::Moved(status) | MoveWindowOutcome::Retired(status) => Ok(status),
+        }
     }
 
     /// A keyboard or `ctl` move of `window` (a directional move off the
@@ -200,16 +215,26 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
         cancelled: &AtomicBool,
         origin: CommandOrigin,
     ) -> Result<CycleStatus, String> {
-        match self.move_window_outcome(window, target, handoff_focus, outputs, cancelled, origin)? {
+        match self.move_window_outcome(
+            window,
+            target,
+            handoff_focus,
+            None,
+            outputs,
+            cancelled,
+            origin,
+        )? {
             MoveWindowOutcome::Moved(status) | MoveWindowOutcome::Retired(status) => Ok(status),
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn move_window_outcome(
         &mut self,
         window: crate::PhysicalWindowId,
         target: WorkspaceId,
         handoff_focus: bool,
+        drop: Option<super::super::commands::CrossDisplayDrop>,
         outputs: macos::DisplayOutputs,
         cancelled: &AtomicBool,
         origin: CommandOrigin,
@@ -280,6 +305,18 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
                     target_canvas,
                 )
                 .ok_or("Window could not be moved")?;
+            if let Some(ref drop) = drop
+                && !self.workspaces.deck(target).is_monocle()
+            {
+                super::super::commands::apply_cross_display_drop(
+                    self.workspaces.engine_mut(target),
+                    &window,
+                    drop,
+                );
+            }
+            if drop.is_some() && target_is_active {
+                self.exact_spacing_workspaces.insert(target);
+            }
         }
         self.clear_fullscreen_restore_if_inactive(source);
         self.clear_relocation_evidence(source, target, &window);

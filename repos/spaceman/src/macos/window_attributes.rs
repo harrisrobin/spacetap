@@ -32,10 +32,11 @@ pub(super) enum WindowAttribute {
     Identifier,
     CancelButton,
     DefaultButton,
+    TitleUiElement,
 }
 
 /// Indexed by `WindowAttribute as usize`.
-const NAMES: [&str; 15] = [
+const NAMES: [&str; 16] = [
     "AXRole",
     "AXSubrole",
     "AXMinimized",
@@ -51,6 +52,7 @@ const NAMES: [&str; 15] = [
     "AXIdentifier",
     "AXCancelButton",
     "AXDefaultButton",
+    "AXTitleUIElement",
 ];
 
 impl WindowAttribute {

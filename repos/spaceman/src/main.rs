@@ -461,9 +461,10 @@ fn run_persistent(should_apply: bool) -> Result<String, String> {
         let (mut observation, mut settings) = match spaceman::macos::snapshot(ticket.cycle) {
             Ok(snapshot) => snapshot,
             Err(spaceman::macos::SnapshotError::AccessibilityPermissionRequired) => {
-                return Err(
-                    "Accessibility permission is required for the persistent runtime".into(),
-                );
+                return Err(format!(
+                    "{} permission is required for the persistent runtime",
+                    spaceman::permission_guide::list_name()
+                ));
             }
             Err(error) => {
                 eprintln!(

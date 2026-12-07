@@ -93,8 +93,7 @@ pub(super) struct WorkspaceHistory {
 pub(super) struct FocusTracker {
     phase: FocusPhase,
     history: WorkspaceHistory,
-    /// An empty workspace chosen on another display while a window there kept
-    /// focus (`[labs] empty_workspace_focus`).
+    /// An empty workspace chosen on another display while a window there kept focus.
     empty_choice: Option<EmptyChoice>,
     /// The last focus Spaceman requested, for a late sibling handoff.
     handoff: Option<Handoff>,
@@ -490,8 +489,47 @@ impl FocusTracker {
         self.fullscreen_restore.contains(&workspace)
     }
 
+    pub(in crate::app) fn in_flight_stale(&self) -> Vec<Option<PhysicalWindowId>> {
+        match &self.phase {
+            FocusPhase::InFlight { request, .. } => {
+                let mut stale = request.stale.clone();
+                let target = Some(request.target.clone());
+                if !stale.contains(&target) {
+                    stale.push(target);
+                }
+                stale
+            }
+            _ => Vec::new(),
+        }
+    }
+
     pub(super) fn settle_fullscreen(&mut self, workspace: WorkspaceId) {
         self.fullscreen_restore.remove(&workspace);
+    }
+
+    pub(in crate::app) fn rehome_workspace(&mut self, source: WorkspaceId, target: WorkspaceId) {
+        if source == target {
+            return;
+        }
+        if self.history.current == Some(source) {
+            self.history.current = Some(target);
+        }
+        if self.history.previous == Some(source) {
+            self.history.previous = Some(target);
+        }
+        if self.history.current.is_some() && self.history.current == self.history.previous {
+            self.history.previous = None;
+        }
+        if self
+            .empty_choice
+            .as_ref()
+            .is_some_and(|choice| choice.workspace == source)
+        {
+            self.empty_choice = None;
+        }
+        if self.fullscreen_restore.remove(&source) {
+            self.fullscreen_restore.insert(target);
+        }
     }
 }
 

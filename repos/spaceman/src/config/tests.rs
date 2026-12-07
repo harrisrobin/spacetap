@@ -1,3 +1,5 @@
+mod launch;
+
 use crate::{AppInstanceId, PhysicalWindowId, Rect};
 
 use super::*;
@@ -111,7 +113,7 @@ fn pin_rule_parses_and_rejects_a_workspace() {
 }
 
 #[test]
-fn route_windows_key_is_route_only_and_waits_for_its_lab() {
+fn route_windows_key_is_route_only_and_routes_every_window_when_all() {
     let rule = "[[rules]]\nbundle_id = 'com.google.Chrome'\naction = 'route'\nworkspace = 4";
     let routes_all = |source: &str| {
         Config::parse(source)
@@ -120,12 +122,11 @@ fn route_windows_key_is_route_only_and_waits_for_its_lab() {
     };
     assert!(!routes_all(&format!("version = 1\n{rule}\n")));
     assert!(!routes_all(&format!(
+        "version = 1\n{rule}\nwindows = 'first'\n"
+    )));
+    assert!(routes_all(&format!(
         "version = 1\n{rule}\nwindows = 'all'\n"
     )));
-    let lab = "version = 1\n[labs]\nroute_all_windows = true\n";
-    assert!(routes_all(&format!("{lab}{rule}\nwindows = 'all'\n")));
-    assert!(!routes_all(&format!("{lab}{rule}\nwindows = 'first'\n")));
-    assert!(!routes_all(&format!("{lab}{rule}\n")));
     let float = "version = 1\n[[rules]]\nbundle_id = 'a'\naction = 'float'\nwindows = 'all'";
     let error = Config::parse(float).unwrap_err();
     assert_eq!(error, "float rule cannot specify windows");
@@ -275,47 +276,8 @@ fn rejects_obsolete_keyboard_mapping_override() {
     assert!(Config::parse("version = 1\nkey_mapping = 'dvorak'").is_err());
 }
 
-#[test]
-fn trackpad_swipe_turns_off_only_with_its_lab_on() {
-    let lab = "[labs]\nswipe_switch = true\n";
-    let off = "[settings]\ntrackpad_swipe = false\n";
-    assert!(Config::default().trackpad_swipe());
-    assert!(Config::parse("version = 1").unwrap().trackpad_swipe());
-    // Without the Lab, the setting is ignored and swipes behave as before.
-    assert!(
-        Config::parse(&format!("version = 1\n{off}"))
-            .unwrap()
-            .trackpad_swipe()
-    );
-    assert!(
-        Config::parse(&format!("version = 1\n{lab}"))
-            .unwrap()
-            .trackpad_swipe()
-    );
-    assert!(
-        !Config::parse(&format!("version = 1\n{off}{lab}"))
-            .unwrap()
-            .trackpad_swipe()
-    );
-    assert!(Config::parse("version = 1\n[settings]\ntrackpad_swipe = \"off\"\n").is_err());
-}
-
-#[test]
-fn swipe_switch_lab_parses_and_round_trips_its_key() {
-    assert_eq!(
-        LabFeature::parse("swipe_switch"),
-        Some(LabFeature::SwipeSwitch)
-    );
-    assert_eq!(LabFeature::SwipeSwitch.key(), "swipe_switch");
-    for feature in LabFeature::ALL {
-        assert_eq!(LabFeature::parse(feature.key()), Some(feature));
-    }
-    assert!(!Config::default().labs().enabled(LabFeature::SwipeSwitch));
-    let on = Config::parse("version = 1\n[labs]\nswipe_switch = true\n").unwrap();
-    assert!(on.labs().enabled(LabFeature::SwipeSwitch));
-    assert!(!on.labs().enabled(LabFeature::Scratchpad));
-    assert!(Config::parse("version = 1\n[labs]\nswipe_switch = 1\n").is_err());
-}
+mod first_run;
+mod swipe;
 
 #[test]
 fn parses_hud_setting_with_enabled_default() {
@@ -448,16 +410,6 @@ fn saving_a_workspace_monitor_keeps_layout() {
 }
 
 #[test]
-fn parses_labs_with_workspace_steps_off_by_default() {
-    let config = Config::parse("version = 1").unwrap();
-    assert!(!config.labs().workspace_steps);
-    assert!(!config.shortcuts().workspace_steps);
-    let config = Config::parse("version = 1\n[labs]\nworkspace_steps = true\n").unwrap();
-    assert!(config.labs().enabled(LabFeature::WorkspaceSteps));
-    assert!(config.shortcuts().workspace_steps);
-}
-
-#[test]
 fn parses_labs_with_the_scratchpad_off_by_default() {
     for source in ["version = 1", "version = 1\n[labs]\n"] {
         let config = Config::parse(source).unwrap();
@@ -476,21 +428,12 @@ fn parses_labs_with_the_scratchpad_off_by_default() {
 }
 
 #[test]
-fn parses_labs_with_recent_focus_off_by_default() {
-    assert!(!Config::default().labs().recent_focus);
-    assert!(
-        !Config::parse("version = 1\n[labs]\n")
-            .unwrap()
-            .labs()
-            .recent_focus
-    );
-    let config = Config::parse("version = 1\n[labs]\nrecent_focus = true\n").unwrap();
-    assert!(config.labs().enabled(LabFeature::RecentFocus));
-    assert_eq!(
-        LabFeature::parse("recent_focus"),
-        Some(LabFeature::RecentFocus)
-    );
-    assert!(!config.labs().enabled(LabFeature::Scratchpad));
+fn parses_config_with_all_eleven_retired_labs_without_error() {
+    let source = "version = 1\n[labs]\n        portrait_edge_rows = true\n        physical_displays = true\n        recent_focus = true\n        swipe_switch = true\n        empty_workspace_focus = true\n        float_follows_display = true\n        workspace_steps = true\n        four_finger_swipe = true\n        single_window_height = true\n        route_all_windows = true\n        menu_bar_icon_style = true\n";
+    let config = Config::parse(source).unwrap();
+    assert_eq!(config.swipe_fingers(), crate::swipe::Fingers::Four);
+    assert!(!config.labs().activity);
+    assert!(!config.labs().scratchpad);
 }
 
 #[test]
@@ -512,9 +455,7 @@ fn parses_labs_with_activity_off_by_default() {
     let both = Config::parse("version = 1\n[labs]\nscratchpad = true\nactivity = true\n").unwrap();
     assert!(both.labs().enabled(LabFeature::Scratchpad));
     assert!(both.labs().enabled(LabFeature::Activity));
-    assert!(!both.labs().enabled(LabFeature::PortraitEdgeRows));
-    let rows = Config::parse("version = 1\n[labs]\nportrait_edge_rows = true\n").unwrap();
-    assert!(rows.labs().portrait_edge_rows);
+    assert!(!both.labs().enabled(LabFeature::FocusFollowsMouse));
 }
 
 #[test]
@@ -592,20 +533,14 @@ fn parses_mouse_follows_focus_with_off_default() {
 }
 
 #[test]
-fn menu_bar_icon_waits_for_its_lab() {
+fn menu_bar_icon_applies_directly() {
     assert_eq!(Config::default().menu_bar_icon(), MenuBarIcon::Full);
     for icon in [MenuBarIcon::Full, MenuBarIcon::Compact, MenuBarIcon::Off] {
         let source = format!(
             "version = 1\n[settings]\nmenu_bar_icon = {:?}\n",
             icon.as_str()
         );
-        assert_eq!(
-            Config::parse(&source).unwrap().menu_bar_icon(),
-            MenuBarIcon::Full,
-            "the setting is ignored while the Lab is off"
-        );
-        let lab = format!("{source}[labs]\nmenu_bar_icon_style = true\n");
-        assert_eq!(Config::parse(&lab).unwrap().menu_bar_icon(), icon);
+        assert_eq!(Config::parse(&source).unwrap().menu_bar_icon(), icon);
         assert_eq!(MenuBarIcon::parse(icon.as_str()), Some(icon));
     }
     assert!(Config::parse("version = 1\n[settings]\nmenu_bar_icon = \"tiny\"\n").is_err());
@@ -763,15 +698,6 @@ right = 128
     let height = "version = 1\n[settings]\nsingle_window_max_height = 1050\n";
     assert_eq!(
         Config::parse(height)
-            .unwrap()
-            .spacing()
-            .single_window_max_height,
-        0,
-        "the height cap waits for its Lab"
-    );
-    let lab = format!("{height}[labs]\nsingle_window_height = true\n");
-    assert_eq!(
-        Config::parse(&lab)
             .unwrap()
             .spacing()
             .single_window_max_height,

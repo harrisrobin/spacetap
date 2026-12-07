@@ -5,7 +5,7 @@ use rune::{El, Tx, row};
 use rune_kit::SegmentedControl;
 use spaceman::{
     app::UiLaunchAtLogin,
-    config::{HudPosition, HudStyle, LabFeature, MenuBarIcon, MouseFollowsFocus},
+    config::{HudPosition, HudStyle, MenuBarIcon, MouseFollowsFocus},
 };
 
 use crate::{
@@ -65,7 +65,7 @@ fn mouse_follow_index(mode: MouseFollowsFocus) -> usize {
         .unwrap_or(0)
 }
 
-/// The menu bar icon's choices (`[labs] menu_bar_icon_style`), each with what it shows.
+/// The menu bar icon's choices, each with what it shows.
 const MENU_BAR_ICONS: [(&str, MenuBarIcon, &str); 3] = [
     (
         "Full",
@@ -162,10 +162,6 @@ pub fn pane(ui: &Ui, p: Paint) -> El {
             }),
             "login",
         );
-        let menu_bar_icon = ui
-            .doc
-            .lab(LabFeature::MenuBarIconStyle)
-            .then(|| highlight(menu_bar_icon_row(ui, p), "menu-bar-icon"));
         let pause_on_builtin = highlight(
             controls::toggle_row(
                 p,
@@ -180,14 +176,14 @@ pub fn pane(ui: &Ui, p: Paint) -> El {
             ),
             "pause-on-builtin-display",
         );
-        let mut rows = vec![
+        let rows = vec![
             tiling,
             pause_on_builtin,
             highlight(hud_row(ui, p), "hud"),
             highlight(mouse_follows_focus_row(ui, p), "mouse-follows-focus"),
+            highlight(menu_bar_icon_row(ui, p), "menu-bar-icon"),
+            login,
         ];
-        rows.extend(menu_bar_icon);
-        rows.push(login);
         sections.push(controls::card(p, "agent", rows));
     }
     sections.push(crate::updates::section(ui, p));
@@ -327,8 +323,7 @@ fn mouse_follows_focus_row(ui: &Ui, p: Paint) -> El {
     )
 }
 
-/// The menu bar icon, shown with `[labs] menu_bar_icon_style` on: a glyph per display, one
-/// glyph, or none.
+/// The menu bar icon: a glyph per display, one glyph, or none.
 fn menu_bar_icon_row(ui: &Ui, p: Paint) -> El {
     let selected = menu_bar_icon_index(ui.doc.menu_bar_icon());
     controls::setting_row(

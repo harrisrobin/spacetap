@@ -69,8 +69,6 @@ const CONFIG: &str = "version = 1
 [settings]
 layout = 'columns'
 workspace_order = [6, 4, 5, 8, 7, 9]
-[labs]
-workspace_steps = true
 [[workspaces]]
 workspace = 4
 monitor = 'secondary-id'

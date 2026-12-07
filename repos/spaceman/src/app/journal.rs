@@ -56,7 +56,7 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
     }
 
     pub(super) fn journal_start(&mut self, restored_state: bool) {
-        let slots = WorkspaceId::all()
+        let slots = WorkspaceId::all_slots()
             .map(|workspace| {
                 self.workspaces
                     .engine(workspace)
@@ -198,7 +198,7 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
                 )
             });
         };
-        for workspace in WorkspaceId::all() {
+        for workspace in WorkspaceId::all_slots() {
             for window in self.workspaces.engine(workspace).bound_windows() {
                 push(&window, Some(workspace), WindowRole::Tiled);
             }

@@ -67,22 +67,27 @@ impl Omission {
 impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
     /// An owned float that a Complete Accessibility snapshot omitted while the
     /// window server still shows it on screen keeps its workspace until the
-    /// omission outlasts [`OMISSION_SETTLE`], like a bound tile does (#179).
-    /// `onscreen` caches the window-server read for the rest of the cycle.
+    /// omission outlasts [`OMISSION_SETTLE`], like a bound tile does (#179),
+    /// and schedules a prompt recheck so a closing float retires once its
+    /// animation leaves the screen instead of waiting for an unrelated event.
+    /// A failed window-server read proves nothing closed, so it keeps the float
+    /// too. `onscreen` caches the window-server read for the rest of the cycle.
     pub(super) fn omitted_float_is_settling(
         &mut self,
         window: &crate::PhysicalWindowId,
         onscreen: &mut Option<Option<HashMap<u32, crate::Rect>>>,
+        close_recheck: &mut Option<Instant>,
     ) -> bool {
         let frames = onscreen.get_or_insert_with(|| self.backend.onscreen_window_frames());
-        if !frames
-            .as_ref()
-            .is_some_and(|frames| frames.contains_key(&window.window_id))
-        {
+        let Some(frames) = frames.as_ref() else {
+            return true;
+        };
+        if !frames.contains_key(&window.window_id) {
             return false;
         }
         let now = self.backend.now();
-        self.omitted_windows
+        let omission = self
+            .omitted_windows
             .entry(window.clone())
             .or_insert_with(|| {
                 log_event!(
@@ -90,8 +95,13 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
                     window
                 );
                 Omission::new(now)
-            })
-            .is_settling(now)
+            });
+        if !omission.is_settling(now) {
+            return false;
+        }
+        let deadline = omission.next_recheck(now);
+        *close_recheck = Some(close_recheck.map_or(deadline, |other| other.min(deadline)));
+        true
     }
 
     /// An owned float (or shown Scratchpad window) omitted from its app's
@@ -376,7 +386,10 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
         now: Instant,
         close_recheck: &mut Option<Instant>,
     ) -> bool {
-        if !server_frames.contains_key(&window.window_id) || self.parked.contains_key(window) {
+        if !server_frames.contains_key(&window.window_id)
+            || self.parked.contains_key(window)
+            || self.space_slide_just_settled()
+        {
             return false;
         }
         if self.workspaces.workspace_of(window) != Some(workspace) {

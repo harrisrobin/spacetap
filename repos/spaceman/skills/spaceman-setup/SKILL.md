@@ -5,7 +5,7 @@ description: Install, configure, verify, troubleshoot, or uninstall the Spaceman
 
 # Spaceman Setup
 
-Spaceman is an experimental native macOS tiling window manager for Apple silicon. Version 0.3.8 is
+Spaceman is an experimental native macOS tiling window manager for Apple silicon. Version 0.3.9 is
 signed by Anomaly (`anomaly.spaceman`), notarized, and distributed outside the Mac App Store. The
 preview declares macOS 14.0 as its minimum; compatibility is not yet broadly qualified.
 
@@ -18,10 +18,12 @@ aerospace enable off   # AeroSpace
 yabai --stop-service   # yabai
 ```
 
-Spaceman is not on Homebrew. `brew install spaceman` installs a different app, Jaysce's Spaceman
-(`dev.jaysce.Spaceman`, a Spaces menu bar indicator), to the same `/Applications/Spaceman.app`. Never
-install it with Homebrew; if `/Applications/Spaceman.app` exists, check
-`defaults read /Applications/Spaceman.app/Contents/Info CFBundleIdentifier` is `anomaly.spaceman`.
+Install via Homebrew with `brew install --cask anomalyco/tap/spaceman` (or `brew install --cask
+anomaly-spaceman`), or download the notarized zip below. Never run bare `brew install spaceman`:
+that installs a different app, Jaysce's Spaceman (`dev.jaysce.Spaceman`, a Spaces menu bar
+indicator), to the same `/Applications/Spaceman.app`. If `/Applications/Spaceman.app` exists,
+check `defaults read /Applications/Spaceman.app/Contents/Info CFBundleIdentifier` is
+`anomaly.spaceman`.
 
 Download, verify, and open:
 

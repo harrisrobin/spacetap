@@ -616,7 +616,7 @@ fn status_menu_lists_each_displays_visible_and_occupied_workspaces() {
         apps: apps.to_vec(),
     };
     assert_eq!(
-        menu,
+        menu.into_vec(),
         vec![
             status_item::DisplayWorkspaces {
                 display: "Main".into(),

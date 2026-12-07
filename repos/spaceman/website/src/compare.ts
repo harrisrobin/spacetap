@@ -37,7 +37,7 @@ export type Comparison = {
 };
 
 const HOMEBREW_ANSWER =
-  "No. Download it from anoma.ly/spaceman or run the curl command on this page. <code>brew install spaceman</code> installs a different app with the same name, Jaysce's Spaceman, which shows your Spaces in the menu bar and installs to the same <code>/Applications/Spaceman.app</code>.";
+  "Yes, via Anomaly's tap: run <code>brew install --cask anomalyco/tap/spaceman</code> (or <code>brew install --cask anomaly-spaceman</code>). Do not run bare <code>brew install spaceman</code>, which installs a different app with the same name, Jaysce's Spaceman (<code>dev.jaysce.Spaceman</code>), to the same <code>/Applications/Spaceman.app</code>.";
 
 const SPACEMAN_TILING = "Opening a window tiles it into the focused workspace's split tree, and closing one reflows the rest";
 const SPACEMAN_TREE = "One nested split tree per workspace that you move, nest, drag or resize, and it stays that way";
@@ -440,7 +440,7 @@ ${fits}
         <p class="text">Turn ${name} off first, so two managers don't move the same windows, then install from Terminal or <a href="${DOWNLOAD_URL}">download the zip</a>.</p>
         <div class="install"><pre><code>${off}
 ${install}</code></pre></div>
-        <p class="warning"><span><strong>Spaceman isn't on Homebrew.</strong> <code>brew install spaceman</code> installs a different app, Jaysce's Spaceman, which shows your Spaces in the menu bar. Anomaly's Spaceman comes only from anoma.ly/spaceman and its bundle ID is <code>anomaly.spaceman</code>.</span></p>
+        <p class="warning"><span><strong>Watch the Homebrew cask name.</strong> Use <code>brew install --cask anomalyco/tap/spaceman</code> (or <code>anomaly-spaceman</code>) or download from anoma.ly/spaceman. Bare <code>brew install spaceman</code> installs a different app, Jaysce's Spaceman (<code>dev.jaysce.Spaceman</code>); Anomaly's bundle ID is <code>anomaly.spaceman</code>.</span></p>
 
         <h2 id="faq">Questions</h2>
         <div class="faq">

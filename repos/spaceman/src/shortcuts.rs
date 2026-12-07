@@ -24,9 +24,6 @@ pub struct Shortcuts {
     pub bindings: Vec<Binding>,
     /// Register the Scratchpad Lab's shortcuts. Set from `[labs] scratchpad`, not this table.
     pub scratchpad: bool,
-    /// Register `switch next|prev` and `move next|prev` bindings. Set from
-    /// `[labs] workspace_steps`, not this table.
-    pub workspace_steps: bool,
 }
 
 impl Default for Shortcuts {
@@ -37,7 +34,6 @@ impl Default for Shortcuts {
             option_click_keep_visible: true,
             bindings: Vec::new(),
             scratchpad: false,
-            workspace_steps: false,
         }
     }
 }
@@ -77,7 +73,6 @@ impl Shortcuts {
         self.defaults != other.defaults
             || self.modifier != other.modifier
             || self.scratchpad != other.scratchpad
-            || self.workspace_steps != other.workspace_steps
             || meaning(self) != meaning(other)
     }
 
@@ -396,7 +391,6 @@ impl RawShortcuts {
             option_click_keep_visible: self.option_click_keep_visible,
             bindings,
             scratchpad: false,
-            workspace_steps: false,
         })
     }
 }
@@ -584,15 +578,6 @@ impl Command {
             | Self::MoveTabFollow(workspace) => Some(*workspace),
             _ => None,
         }
-    }
-
-    /// Whether this command belongs to the Workspace Steps Lab.
-    #[must_use]
-    pub const fn is_workspace_step(&self) -> bool {
-        matches!(
-            self,
-            Self::SwitchStep(_) | Self::MoveStep(_) | Self::MoveStepFollow(_)
-        )
     }
 
     /// A short description for logs, matching the built-in shortcuts' wording.

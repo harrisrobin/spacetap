@@ -1,10 +1,11 @@
 mod apply;
 mod ax;
-mod classify;
+pub(crate) mod classify;
 mod display_link;
 mod displays;
 mod events;
 mod keys;
+mod observe;
 mod option_click;
 mod presenter;
 pub mod secure_input;
@@ -20,19 +21,16 @@ mod window_attributes;
 use std::collections::{HashMap, HashSet};
 
 use objc2::rc::autoreleasepool;
-use objc2_app_kit::{NSApplicationActivationPolicy, NSRunningApplication, NSWorkspace};
+use objc2_app_kit::{NSRunningApplication, NSWorkspace};
 use objc2_application_services::{AXError, AXIsProcessTrusted, AXUIElement};
-use objc2_core_foundation::{CFArray, CFString};
+use objc2_core_foundation::CFArray;
 use objc2_core_graphics::{
     CGEvent, CGEventFlags, CGEventSource, CGEventSourceStateID, CGEventType, CGMouseButton,
-    CGWindowID, CGWindowListOption,
+    CGWindowListOption,
 };
 use objc2_foundation::ns_string;
 
-use crate::{
-    AppInstanceId, AppObservation, NativeObservation, ObservedApplication, ObservedWindow,
-    PhysicalWindowId, Rect, Settings,
-};
+use crate::{AppInstanceId, AppObservation, NativeObservation, PhysicalWindowId, Rect, Settings};
 
 pub use apply::{
     ApplyOutcome, ApplyResult, WindowAccessError, WindowLookup, WindowRuleProbe, apply,
@@ -40,8 +38,8 @@ pub use apply::{
     set_parked_position, set_position_only, set_restore_frame, warp_pointer, window_rule_probe,
 };
 pub use ax::{
-    hover_window_at, onscreen_window_frames, onscreen_window_order, window_server_frame,
-    window_server_frames, windows_at_point,
+    hover_window_at, mission_control_active, onscreen_window_frames, onscreen_window_order,
+    window_server_frame, window_server_frames, windows_at_point,
 };
 pub use display_link::{DisplayFrame, DisplayLink, DisplayLinkError};
 pub use displays::{
@@ -55,21 +53,18 @@ pub use presenter::{
     AppSink, AxBackend, EnhancedUi, InteractivePresenter, PresenterBackend, PresenterStats,
     WriteOutcome,
 };
-pub use spaces::{last_active_space_change, last_space_gesture, take_active_space_changed};
-pub use swipes::SwipeMonitor;
+pub use spaces::{
+    last_active_space_change, last_mission_control, last_space_gesture, take_active_space_changed,
+};
+pub use swipes::{SwipeEvent, SwipeMonitor};
 pub use tabs::{TabDetachResult, detach_tab, window_has_multiple_tabs};
 
-use apply::{cache_managed_window, evict_managed_app, prune_managed_app};
+use apply::evict_managed_app;
 use ax::{
-    application_element, attribute, cf_array_items, is_non_standard_window_element, is_settable,
-    onscreen_windows, optional_bool_attribute, physical_window_id, set_ax_timeout,
-    window_server_windows,
-};
-use classify::{
-    DialogHint, TitleBar, TitleButton, is_dialog, is_file_panel_identifier, is_ignored,
+    application_element, attribute, onscreen_windows, physical_window_id, window_server_windows,
 };
 use displays::main_output;
-use window_attributes::{WindowAttribute, WindowAttributes};
+use observe::{WindowObservation, application_bundle_id, observe_application, observe_window};
 
 #[derive(Debug)]
 pub enum SnapshotError {
@@ -85,9 +80,11 @@ pub enum SnapshotError {
 impl std::fmt::Display for SnapshotError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::AccessibilityPermissionRequired => {
-                formatter.write_str("Accessibility permission is required for live snapshots")
-            }
+            Self::AccessibilityPermissionRequired => write!(
+                formatter,
+                "{} permission is required for live snapshots",
+                crate::permission_guide::list_name()
+            ),
             Self::MainThreadRequired => formatter.write_str("snapshot must run on the main thread"),
             Self::MainScreenUnavailable => formatter.write_str("the main display is unavailable"),
             Self::WindowListUnavailable => {
@@ -240,53 +237,44 @@ fn snapshot_in_output_while(
     })
 }
 
+/// Launches or reopens the application identified by `bundle_id` via Launch Services
+/// (`/usr/bin/open -b <bundle_id>`) without blocking the caller or invoking a shell.
+#[must_use]
+pub fn launch_application(bundle_id: &str) -> bool {
+    if crate::config::validate_bundle_id(bundle_id).is_err() {
+        return false;
+    }
+    let spawned = std::process::Command::new("/usr/bin/open")
+        .arg("-b")
+        .arg(bundle_id)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn();
+    match spawned {
+        Ok(mut child) => {
+            drop(
+                std::thread::Builder::new()
+                    .name("spaceman-launch".into())
+                    .spawn(move || drop(child.wait())),
+            );
+            true
+        }
+        Err(_) => false,
+    }
+}
+
 /// When launched as an app bundle, stderr goes nowhere. Redirect it to a
 /// size-capped, owner-only log file so runtime diagnostics survive. Terminal
 /// launches keep stderr on the terminal.
 pub(crate) fn redirect_stderr_to_log() {
-    use std::{
-        io::IsTerminal,
-        os::unix::fs::{OpenOptionsExt, PermissionsExt},
-    };
+    use std::io::IsTerminal;
     if std::io::stderr().is_terminal() {
         return;
     }
-    let Some(path) = crate::config::application_support_path("agent.log") else {
-        return;
-    };
-    if let Some(parent) = path.parent() {
-        drop(std::fs::create_dir_all(parent));
+    if let Some(path) = crate::config::application_support_path("agent.log") {
+        crate::agent_log::redirect_stderr(&path);
     }
-    if std::fs::metadata(&path).is_ok_and(|metadata| metadata.len() > 5 * 1024 * 1024) {
-        // Keep one previous generation: the history before a restart is
-        // usually what a bug report needs.
-        let previous = path.with_extension("log.prev");
-        drop(std::fs::rename(&path, &previous));
-        drop(std::fs::set_permissions(
-            &previous,
-            std::fs::Permissions::from_mode(0o600),
-        ));
-    }
-    let Ok(file) = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .mode(0o600)
-        .open(&path)
-    else {
-        return;
-    };
-    drop(std::fs::set_permissions(
-        &path,
-        std::fs::Permissions::from_mode(0o600),
-    ));
-    redirect_stderr_to(&file);
-}
-
-fn redirect_stderr_to(file: &std::fs::File) {
-    let fd = std::os::unix::io::AsRawFd::as_raw_fd(file);
-    // SAFETY: dup2 atomically replaces descriptor 2 with a duplicate of a
-    // descriptor we own; the original File may close independently afterwards.
-    let _: i32 = unsafe { libc::dup2(fd, libc::STDERR_FILENO) };
 }
 
 #[must_use]
@@ -559,244 +547,4 @@ pub(crate) fn confirms_set_aside(window: &PhysicalWindowId) -> bool {
 /// skips such a window, so its tile leaves the layout until it exits (#740).
 pub(crate) fn confirms_native_fullscreen(window: &PhysicalWindowId) -> bool {
     running_application(&window.app).is_some() && apply::cached_window_is_fullscreen(window)
-}
-
-fn observe_application(
-    application: &NSRunningApplication,
-    pid: i32,
-    onscreen: &HashMap<CGWindowID, i64>,
-    output: Rect,
-    screen_locked: bool,
-) -> Option<AppObservation> {
-    if pid <= 0
-        || pid == std::process::id() as i32
-        || is_own_application(application)
-        || application.isHidden()
-    {
-        return None;
-    }
-
-    let id = app_instance_with_pid(application, pid);
-    let accessory = application.activationPolicy() == NSApplicationActivationPolicy::Accessory;
-    let bundle_id = application
-        .bundleIdentifier()
-        .map_or_else(|| "unknown".into(), |value| value.to_string());
-    if bundle_id == LOCK_SCREEN_BUNDLE_ID {
-        return None;
-    }
-    if screen_locked {
-        return Some(AppObservation::Unavailable {
-            app: id,
-            error: "screen is locked".into(),
-        });
-    }
-    let app_element = application_element(pid);
-
-    let windows = match attribute::<CFArray>(&app_element, "AXWindows") {
-        Ok(windows) => windows,
-        Err(error) => {
-            return Some(AppObservation::Unavailable {
-                app: id,
-                error: format!("AXWindows: {error:?}"),
-            });
-        }
-    };
-
-    let focused_element = match attribute::<AXUIElement>(&app_element, "AXFocusedWindow") {
-        Ok(window) => Some(window),
-        Err(AXError::NoValue | AXError::AttributeUnsupported) => None,
-        Err(error) => {
-            return Some(AppObservation::Unavailable {
-                app: id,
-                error: format!("AXFocusedWindow: {error:?}"),
-            });
-        }
-    };
-    let focused_id = focused_element
-        .as_ref()
-        .and_then(|window| physical_window_id(&id, window));
-    let focused = focused_id
-        .clone()
-        .filter(|window| onscreen.contains_key(&window.window_id));
-    let mut observed = Vec::new();
-    let mut current_windows = HashSet::new();
-    let elements = focused_element
-        .as_deref()
-        .into_iter()
-        .map(|window| (window, focused_id.clone()))
-        .chain(cf_array_items::<AXUIElement>(&windows).map(|window| (window, None)));
-    for (window, known_id) in elements {
-        set_ax_timeout(window);
-        let Some(window_id) = known_id.or_else(|| physical_window_id(&id, window)) else {
-            if is_non_standard_window_element(window) {
-                continue;
-            }
-            return Some(AppObservation::Unavailable {
-                app: id,
-                error: "physical window ID unavailable".into(),
-            });
-        };
-        if !current_windows.insert(window_id.clone()) {
-            continue;
-        }
-        match observe_window(window_id, accessory, window, onscreen, output) {
-            Ok(WindowObservation::Observed(observation)) => {
-                cache_managed_window(&observation.id, window);
-                observed.push(observation);
-            }
-            Ok(WindowObservation::Ignored) => {}
-            Err(error) => return Some(AppObservation::Unavailable { app: id, error }),
-        }
-    }
-    prune_managed_app(&id, &current_windows);
-
-    if id.launched_at == 0 && !observed.is_empty() {
-        return Some(AppObservation::Unavailable {
-            app: id,
-            error: "application launch date is unavailable".into(),
-        });
-    }
-
-    Some(AppObservation::Complete {
-        app: ObservedApplication { id, bundle_id },
-        focused,
-        windows: observed,
-    })
-}
-
-enum WindowObservation {
-    Observed(ObservedWindow),
-    Ignored,
-}
-
-// Matches the smallest tile the layout makes (and `resize` accepts), so a tile
-// sized down to it stays managed instead of dropping out of its workspace (#702).
-const MIN_MANAGEABLE_WINDOW_DIMENSION: i32 = crate::layout_tree::MIN_TILE_EXTENT;
-
-fn observe_window(
-    id: PhysicalWindowId,
-    accessory: bool,
-    window: &AXUIElement,
-    onscreen: &HashMap<CGWindowID, i64>,
-    output: Rect,
-) -> Result<WindowObservation, String> {
-    let Some(&layer) = onscreen.get(&id.window_id) else {
-        return Ok(WindowObservation::Ignored);
-    };
-    // Every normal macOS window lives on layer 0 (`kCGNormalWindowLevel`).
-    // Always-on-top overlays (e.g. Slack Huddle, PiP, floating panels on
-    // layer != 0) must be ignored even when they expose a close or fullscreen
-    // button, otherwise tiling fights their floating bounds.
-    if layer != 0 {
-        return Ok(WindowObservation::Ignored);
-    }
-    // One round trip for every attribute below; each keeps the result (and
-    // error) its own `AXUIElementCopyAttributeValue` would have given.
-    let attributes = WindowAttributes::read(window);
-    let role = attributes
-        .get::<CFString>(WindowAttribute::Role)
-        .map_err(|error| format!("AXRole: {error:?}"))?;
-    if *role != *CFString::from_static_str("AXWindow") {
-        return Ok(WindowObservation::Ignored);
-    }
-    let subrole = match attributes.get::<CFString>(WindowAttribute::Subrole) {
-        Ok(subrole) => subrole,
-        Err(AXError::NoValue | AXError::AttributeUnsupported) => {
-            return Ok(WindowObservation::Ignored);
-        }
-        Err(error) => return Err(format!("AXSubrole: {error:?}")),
-    };
-    if *subrole != *CFString::from_static_str("AXStandardWindow") {
-        return Ok(WindowObservation::Ignored);
-    }
-
-    if attributes
-        .optional_bool(WindowAttribute::Minimized)
-        .map_err(|error| format!("AXMinimized: {error:?}"))?
-        || attributes
-            .optional_bool(WindowAttribute::FullScreen)
-            .map_err(|error| format!("AXFullScreen: {error:?}"))?
-        || !is_settable(window, "AXPosition")
-            .map_err(|error| format!("AXPosition settable: {error:?}"))?
-    {
-        return Ok(WindowObservation::Ignored);
-    }
-
-    let frame = attributes.frame().ok_or("AX frame was unavailable")?;
-    if frame.width < MIN_MANAGEABLE_WINDOW_DIMENSION
-        || frame.height < MIN_MANAGEABLE_WINDOW_DIMENSION
-        || !output.contains_center(frame)
-    {
-        return Ok(WindowObservation::Ignored);
-    }
-    let close = attributes
-        .get::<AXUIElement>(WindowAttribute::CloseButton)
-        .is_ok();
-    let mut bar = TitleBar {
-        fullscreen: title_button(&attributes, WindowAttribute::FullScreenButton),
-        zoom: TitleButton::Absent,
-        close,
-    };
-    if is_ignored(accessory, bar) {
-        return Ok(WindowObservation::Ignored);
-    }
-    let modal = attributes
-        .optional_bool(WindowAttribute::Modal)
-        .unwrap_or(false);
-    let hint = DialogHint {
-        file_panel: attributes
-            .get::<CFString>(WindowAttribute::Identifier)
-            .is_ok_and(|id| is_file_panel_identifier(&id.to_string())),
-        cancel_button: attributes
-            .get::<AXUIElement>(WindowAttribute::CancelButton)
-            .is_ok(),
-        default_button: attributes
-            .get::<AXUIElement>(WindowAttribute::DefaultButton)
-            .is_ok(),
-    };
-    // The zoom button's state costs its own round trip, and only decides a
-    // regular application's closable (or default-button) window without a
-    // fullscreen button.
-    if !accessory
-        && !modal
-        && !hint.file_panel
-        && !hint.cancel_button
-        && bar.fullscreen == TitleButton::Absent
-        && (close || hint.default_button)
-    {
-        bar.zoom = title_button(&attributes, WindowAttribute::ZoomButton);
-    }
-    let dialog = is_dialog(accessory, modal, bar, hint);
-    let resizable = !dialog
-        && is_settable(window, "AXSize").map_err(|error| format!("AXSize settable: {error:?}"))?;
-    let title = attributes
-        .get::<CFString>(WindowAttribute::Title)
-        .ok()
-        .map(|title| std::sync::Arc::from(title.to_string()));
-    let document = attributes
-        .get::<CFString>(WindowAttribute::Document)
-        .ok()
-        .and_then(|document| crate::window_memory::normalize_document(&document.to_string()))
-        .map(std::sync::Arc::from);
-    Ok(WindowObservation::Observed(ObservedWindow {
-        id,
-        frame,
-        resizable,
-        title,
-        document,
-    }))
-}
-
-fn title_button(attributes: &WindowAttributes<'_>, button: WindowAttribute) -> TitleButton {
-    match attributes.get::<AXUIElement>(button) {
-        Ok(button) => {
-            set_ax_timeout(&button);
-            if optional_bool_attribute(&button, "AXEnabled").unwrap_or(false) {
-                TitleButton::Enabled
-            } else {
-                TitleButton::Disabled
-            }
-        }
-        Err(_) => TitleButton::Absent,
-    }
 }
