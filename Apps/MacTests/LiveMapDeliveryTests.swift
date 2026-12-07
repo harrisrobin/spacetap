@@ -9,7 +9,7 @@ func newWatchReadsMapAndSendsItOnce() async throws {
     let source = TestHealthSource()
     let clock = TestHealthClock()
     let reader = TestMapReader()
-    let health = SpacemanHealthPresentation(source: source, clock: clock, mapReader: reader)
+    let health = SpacemanHealthPresentation(source: source, clock: clock, mapReader: reader, session: TestSessionSource())
     defer { health.remoteAccessRevoked(observerID: "ipad") }
 
     let first = await health.remoteHealthRequested(requestID: 1, observerID: "ipad", heldMap: nil)
@@ -34,7 +34,7 @@ func mapRevisionFollowsContent() async throws {
     let source = TestHealthSource()
     let clock = TestHealthClock()
     let reader = TestMapReader()
-    let health = SpacemanHealthPresentation(source: source, clock: clock, mapReader: reader)
+    let health = SpacemanHealthPresentation(source: source, clock: clock, mapReader: reader, session: TestSessionSource())
     defer { health.remoteAccessRevoked(observerID: "ipad") }
 
     _ = await health.remoteHealthRequested(requestID: 1, observerID: "ipad", heldMap: nil)
@@ -74,7 +74,7 @@ func mapReadsFollowRemoteDemandOnly() async {
     let source = TestHealthSource()
     let clock = TestHealthClock()
     let reader = TestMapReader()
-    let health = SpacemanHealthPresentation(source: source, clock: clock, mapReader: reader)
+    let health = SpacemanHealthPresentation(source: source, clock: clock, mapReader: reader, session: TestSessionSource())
     defer { health.surfaceClosed(.menu) }
 
     health.surfaceOpened(.menu)
@@ -86,6 +86,7 @@ func mapReadsFollowRemoteDemandOnly() async {
     _ = await health.remoteHealthRequested(requestID: 1, observerID: "ipad", heldMap: nil)
     await reader.waitForRead(count: 1)
     await reader.finishRead(with: testMap(onScreen: "1"))
+    await waitForFinishedMapReads(1, in: health)
     await clock.waitForTicker(count: 2)
 
     await clock.advance(to: .milliseconds(1_500))
@@ -93,6 +94,7 @@ func mapReadsFollowRemoteDemandOnly() async {
     await source.completeHealthProbe()
     await reader.waitForRead(count: 2)
     await reader.finishRead(with: testMap(onScreen: "1"))
+    await waitForFinishedMapReads(2, in: health)
 
     await clock.advance(to: .milliseconds(4_500))
     await source.waitForWorkspaceProbe(count: 3)
@@ -115,7 +117,7 @@ func stalledMapReadDoesNotDelayReply() async throws {
     let source = TestHealthSource()
     let clock = TestHealthClock()
     let reader = TestMapReader()
-    let health = SpacemanHealthPresentation(source: source, clock: clock, mapReader: reader)
+    let health = SpacemanHealthPresentation(source: source, clock: clock, mapReader: reader, session: TestSessionSource())
     defer { health.remoteAccessRevoked(observerID: "ipad") }
 
     _ = await health.remoteHealthRequested(requestID: 1, observerID: "ipad", heldMap: nil)
@@ -156,7 +158,7 @@ func twoIPadsWatchIndependently() async throws {
     let source = TestHealthSource()
     let clock = TestHealthClock()
     let reader = TestMapReader()
-    let health = SpacemanHealthPresentation(source: source, clock: clock, mapReader: reader)
+    let health = SpacemanHealthPresentation(source: source, clock: clock, mapReader: reader, session: TestSessionSource())
     defer { health.remoteAccessRevoked(observerID: "ipad-2") }
 
     _ = await health.remoteHealthRequested(requestID: 1, observerID: "ipad-1", heldMap: nil)
@@ -170,6 +172,7 @@ func twoIPadsWatchIndependently() async throws {
     await reader.waitForRead(count: 2)
     #expect(await reader.sharedLiveStates == [false, false])
     await reader.finishRead(with: testMap(onScreen: "1"))
+    await waitForFinishedMapReads(2, in: health)
     await source.waitForWorkspaceProbe(count: 1)
     await source.completeHealthProbe()
     await reader.waitForRead(count: 3)
@@ -203,7 +206,7 @@ func firstMapReadExpiresAtWatchDeadline() async {
     let source = TestHealthSource()
     let clock = TestHealthClock()
     let reader = TestMapReader()
-    let health = SpacemanHealthPresentation(source: source, clock: clock, mapReader: reader)
+    let health = SpacemanHealthPresentation(source: source, clock: clock, mapReader: reader, session: TestSessionSource())
     defer { health.remoteAccessRevoked(observerID: "ipad") }
 
     #expect(await health.remoteHealthRequested(requestID: 1, observerID: "ipad").map == .reading)
@@ -222,7 +225,7 @@ func mapEvidenceAfterFailureAndSuccess() async throws {
     let source = TestHealthSource()
     let clock = TestHealthClock()
     let reader = TestMapReader()
-    let health = SpacemanHealthPresentation(source: source, clock: clock, mapReader: reader)
+    let health = SpacemanHealthPresentation(source: source, clock: clock, mapReader: reader, session: TestSessionSource())
     defer { health.remoteAccessRevoked(observerID: "ipad") }
 
     _ = await health.remoteHealthRequested(requestID: 1, observerID: "ipad")

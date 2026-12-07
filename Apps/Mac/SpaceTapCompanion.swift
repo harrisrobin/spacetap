@@ -26,7 +26,8 @@ private final class CompanionDelegate: NSObject, NSApplicationDelegate, NSMenuDe
     private var invitationWindow: (alert: NSAlert, encoded: String)?
     private let health = SpacemanHealthPresentation(
         source: InstalledSpacemanHealthSource(),
-        mapReader: InstalledSpacemanMapReader()
+        mapReader: InstalledSpacemanMapReader(),
+        session: CurrentMacSessionSource()
     )
     private lazy var workspaceMap = WorkspaceMapWindowController(
         source: InstalledSpacemanSnapshotSource(),

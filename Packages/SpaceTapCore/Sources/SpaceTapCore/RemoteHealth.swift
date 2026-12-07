@@ -31,6 +31,9 @@ public struct RemoteHealthReply: Codable, Equatable, Sendable {
     /// The whole live map, present only when the Mac's current version differs
     /// from the one the request said the iPad holds.
     public let mapUpdate: LiveMapUpdate?
+    /// The Mac's screen is locked or another user's session is active. A
+    /// locked reply never carries a map.
+    public let macLocked: Bool
 
     public init(
         requestID: UInt64,
@@ -38,18 +41,20 @@ public struct RemoteHealthReply: Codable, Equatable, Sendable {
         workspace: WorkspaceEvidence,
         mode: ModeEvidence,
         map: MapEvidence = .reading,
-        mapUpdate: LiveMapUpdate? = nil
+        mapUpdate: LiveMapUpdate? = nil,
+        macLocked: Bool = false
     ) {
         self.requestID = requestID
         self.sessionID = sessionID
         self.workspace = workspace
         self.mode = mode
         self.map = map
-        self.mapUpdate = mapUpdate
+        self.mapUpdate = macLocked ? nil : mapUpdate
+        self.macLocked = macLocked
     }
 
     public func withoutMapUpdate() -> Self {
-        .init(requestID: requestID, sessionID: sessionID, workspace: workspace, mode: mode, map: map)
+        .init(requestID: requestID, sessionID: sessionID, workspace: workspace, mode: mode, map: map, macLocked: macLocked)
     }
 }
 
@@ -75,6 +80,7 @@ public struct RemoteHealthState: Sendable {
     private var workspace: TimedWorkspace = .checking
     private var mode: TimedMode = .unknown
     private var mapEvidence: TimedMap = .reading
+    private var macLocked = false
     private let linkFreshness: Duration
     public private(set) var heldMap: LiveMapUpdate?
 
@@ -127,7 +133,12 @@ public struct RemoteHealthState: Sendable {
         case .unavailable: .unavailable
         case let .verified(version, milliseconds): .verified(version: version, expiresAt: expiry(milliseconds))
         }
-        if let update = reply.mapUpdate, update.version.sessionID == reply.sessionID {
+        macLocked = reply.macLocked
+        if macLocked {
+            // Forget the map so that only an unlocked reply delivering a map
+            // can show one again; a cached map never reappears first.
+            heldMap = nil
+        } else if let update = reply.mapUpdate, update.version.sessionID == reply.sessionID {
             heldMap = update
         }
     }
@@ -143,6 +154,7 @@ public struct RemoteHealthState: Sendable {
 
     public func label(at now: Duration) -> String {
         if let link = linkLabel(at: now) { return link }
+        if macLocked { return "\(macName) · Mac locked" }
         if case let .report(name, expiresAt) = mode, now < expiresAt {
             return "\(macName) · Spaceman \(name)"
         }
@@ -165,7 +177,7 @@ public struct RemoteHealthState: Sendable {
     }
 
     public func map(at now: Duration) -> LiveMapPresentation {
-        guard let heldMap else { return .hidden }
+        guard let heldMap, !macLocked else { return .hidden }
         // A pause, a named transition or an unknown tiling mode leaves a
         // verified map undimmed; only doubt about its accuracy dims it.
         let trusted = linkLabel(at: now) == nil && workspaceIsCurrent(at: now) && holdsVerifiedMap(at: now)

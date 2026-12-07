@@ -405,3 +405,12 @@ func waitForFinishedMapReads(_ count: Int, in health: SpacemanHealthPresentation
         try? await Task.sleep(for: .milliseconds(5))
     }
 }
+
+/// The Mac's lock and console-session state, set by the test.
+actor TestSessionSource: WorkspaceMapSessionSource {
+    private var available = true
+
+    func isAvailable() -> Bool { available }
+
+    func setLocked(_ locked: Bool) { available = !locked }
+}

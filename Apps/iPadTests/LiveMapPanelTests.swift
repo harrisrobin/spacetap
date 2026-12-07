@@ -308,3 +308,50 @@ func identityChangeClearsMap() async {
     await sender.failRequest(2, with: PairingTransportError.invalidPeerIdentity)
     await maps.waitFor(.hidden)
 }
+
+@MainActor
+@Test("Mac locked hides the map through silence, and only an unlocked reply with the map brings it back", .timeLimit(.minutes(1)))
+func lockHidesMapUntilUnlockedDelivery() async {
+    let clock = TestRemoteHealthClock()
+    let sender = ControlledHealthSender(cancelsRequests: false)
+    let recorder = StatusRecorder()
+    let maps = MapRecorder()
+    let controller = makeController(clock: clock, sender: sender, recorder: recorder, maps: maps)
+    let current = update(1, onScreen: "3")
+
+    controller.start()
+    defer { controller.stop() }
+    await sender.waitForRequests(1)
+    await clock.waitForSleep(at: .seconds(3))
+    await sender.succeedRequest(1, response: verifiedResponse(requestID: 1, current))
+    await recorder.waitFor("MacBook · Ready")
+
+    await clock.advance(to: .seconds(3))
+    await sender.waitForRequests(2)
+    await sender.succeedRequest(2, response: .health(macID: "mac-1", macName: "MacBook", reply: .init(
+        requestID: 2, sessionID: session,
+        workspace: .observed(remainingMilliseconds: 6_000),
+        mode: .report(name: "paused", remainingMilliseconds: 6_000),
+        map: .unavailable, macLocked: true
+    )))
+    await recorder.waitFor("MacBook · Mac locked")
+    #expect(maps.last == .hidden)
+
+    // The Mac sleeps after locking: requests go unanswered.
+    await clock.advance(to: .seconds(6))
+    await sender.waitForRequests(3)
+    #expect(await sender.heldMap(inRequest: 3) == nil)
+    await clock.advance(to: .seconds(9))
+    await recorder.waitFor("MacBook · Mac not responding")
+    #expect(maps.last == .hidden)
+
+    await sender.succeedRequest(3, response: healthResponse(requestID: 3, sessionID: session, map: .reading))
+    await recorder.waitFor("MacBook · Workspace state current")
+    #expect(maps.last == .hidden)
+
+    await clock.advance(to: .seconds(12))
+    await sender.waitForRequests(4)
+    await sender.succeedRequest(4, response: verifiedResponse(requestID: 4, update(2, onScreen: "1")))
+    await recorder.waitFor("MacBook · Ready", count: 2)
+    #expect(maps.last == .shown(deskMap(onScreen: "1")))
+}

@@ -141,3 +141,33 @@ func olderHeldVersionIsNotReady() {
     #expect(health.label(at: .zero) == "MacBook · Workspace state current")
     #expect(health.map(at: .zero) == .dimmed(deskMap))
 }
+
+@Test("a locked Mac hides the map ahead of any Spaceman label, through silence, until an unlocked reply delivers it")
+func lockedMacHidesMap() {
+    var health = ready()
+    #expect(health.map(at: .zero) == .shown(deskMap))
+
+    health.received(.init(
+        requestID: 2, sessionID: session,
+        workspace: .observed(remainingMilliseconds: 6_000),
+        mode: .report(name: "paused", remainingMilliseconds: 6_000),
+        map: .unavailable, macLocked: true
+    ), at: .seconds(3))
+    #expect(health.label(at: .seconds(3)) == "MacBook · Mac locked")
+    #expect(health.map(at: .seconds(3)) == .hidden)
+    #expect(health.heldMapVersion == nil)
+
+    // Silence after the lock: the label follows the link and the map stays hidden.
+    #expect(health.label(at: .milliseconds(8_999)) == "MacBook · Mac locked")
+    #expect(health.label(at: .seconds(9)) == "MacBook · Mac not responding")
+    #expect(health.map(at: .seconds(9)) == .hidden)
+
+    // Unlocked, but the map is still being read: nothing cached comes back.
+    health.received(reply(3, map: .reading, update: nil), at: .seconds(10))
+    #expect(health.label(at: .seconds(10)) == "MacBook · Workspace state current")
+    #expect(health.map(at: .seconds(10)) == .hidden)
+
+    health.received(reply(4), at: .seconds(13))
+    #expect(health.label(at: .seconds(13)) == "MacBook · Ready")
+    #expect(health.map(at: .seconds(13)) == .shown(deskMap))
+}
