@@ -257,9 +257,24 @@ Drawn by the hosted tests from a fixture desk like the one in the reference pict
 
 <img src="design/built/panel-state-slow-tap.png" alt="A slow tap: the pending tile lit, the rest dimmed" width="200"> <img src="design/built/panel-state-switch-failed.png" alt="Switch failed" width="200"> <img src="design/built/panel-state-paused.png" alt="Spaceman paused" width="200"> <img src="design/built/panel-state-locked.png" alt="Mac locked" width="200">
 
+The agent console, names and titles, drawn from the same fixture desk with five invented agents:
+
+![The built console at 1194 points: two columns under the map, the terminal tile marked 1 waiting](design/built/console-1194.png)
+
+<img src="design/built/console-375.png" alt="The console as one bar at 375 points" width="240"> <img src="design/built/console-375-sheet.png" alt="The sheet the bar opens" width="240"> <img src="design/built/names-375.png" alt="Named workspaces at 375 points" width="240">
+
+![The console dimmed, its summary reading Not updating](design/built/console-1194-stale.png)
+
+![Named workspaces at 1194 points](design/built/names-1194.png)
+
+![Window titles at 1194 points](design/built/titles-1194.png)
+
 Where the built panel differs from the reference pictures:
 
 - **Empty line:** capsule buttons where the pictures show bare numbers, as the page says.
 - **Top margin:** the top bar sits below the iPad's status bar, so it starts lower than in the pictures.
 - **Icons:** the fixtures use stand-in icons and app names; the real panel shows each app's own icon.
+- **The terminal in the fixtures** has three windows on the map, so with titles on each of them shows its title; in the reference picture the one Rex window keeps its name. Its mark sits under the title either way.
+- **The sheet** has no header of its own, as in the picture; VoiceOver hears it as the group “Agents” with its summary.
+- **The empty line** keeps its capsules, as above, where the console pictures show bare numbers.
 

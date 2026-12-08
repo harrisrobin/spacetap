@@ -27,6 +27,8 @@ final class AgentRowControl: LiveMapTargetControl {
             label.adjustsFontForContentSizeCategory = true
             label.lineBreakMode = .byTruncatingTail
         }
+        // The message's half-point size is set again on every text-size change.
+        messageLabel.adjustsFontForContentSizeCategory = false
         groupLabel.textColor = PanelTheme.text
         separator.textColor = PanelTheme.tertiaryText
         nameLabel.textColor = PanelTheme.tertiaryText
@@ -54,7 +56,7 @@ final class AgentRowControl: LiveMapTargetControl {
 
     static func groupFont(_ traits: UITraitCollection) -> UIFont { PanelTheme.font(14, .semibold, style: .subheadline, traits: traits) }
     static func nameFont(_ traits: UITraitCollection) -> UIFont { PanelTheme.font(14, .medium, style: .subheadline, traits: traits) }
-    static func messageFont(_ traits: UITraitCollection) -> UIFont { PanelTheme.font(12.5, .regular, style: .footnote, traits: traits) }
+    static func messageFont(_ traits: UITraitCollection) -> UIFont { PanelTheme.exactFont(12.5, .regular, style: .footnote, traits: traits) }
     static func ageFont(_ traits: UITraitCollection) -> UIFont {
         let font = PanelTheme.font(12, .regular, style: .caption1, traits: traits)
         let tabular = font.fontDescriptor.addingAttributes([.featureSettings: [[

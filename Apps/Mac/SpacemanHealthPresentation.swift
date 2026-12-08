@@ -165,6 +165,11 @@ final class SpacemanHealthPresentation {
     let wallClock: @Sendable () -> Date
     private let sessionChanges: (any SessionChangeWatching)?
     let workspaceNames: WorkspaceNames
+    let titleReader: (any WindowTitleReading)?
+    /// Each window's title as last read, raw. Memory only, never logged.
+    var windowTitles: [PhysicalWindowIdentity: String] = [:]
+    var titleReadTask: Task<Void, Never>?
+    var titleReadQueued = false
     private var sessionWatchTask: Task<Void, Never>?
 
     private(set) var status: SpacemanHealthStatus = .checking {
@@ -189,9 +194,11 @@ final class SpacemanHealthPresentation {
         agentSource: (any AgentSource)? = nil,
         sessionChanges: (any SessionChangeWatching)? = nil,
         wallClock: @escaping @Sendable () -> Date = { Date() },
-        workspaceNames: WorkspaceNames = WorkspaceNames(file: nil)
+        workspaceNames: WorkspaceNames = WorkspaceNames(file: nil),
+        titleReader: (any WindowTitleReading)? = nil
     ) {
         self.workspaceNames = workspaceNames
+        self.titleReader = titleReader
         self.agentSource = agentSource
         self.sessionChanges = sessionChanges
         self.wallClock = wallClock
@@ -522,6 +529,7 @@ final class SpacemanHealthPresentation {
         mapLockGeneration += 1
         currentMap = nil
         baseMap = nil
+        windowTitles = [:]
         currentEvidence = LiveMapEvidence()
         rememberedWindows = [:]
         currentIconSources = [:]
@@ -627,6 +635,7 @@ final class SpacemanHealthPresentation {
         baseMap = result.map
         currentEvidence = result.evidence
         publishMap(at: finishedAt, windowsChanged: windowsChanged)
+        readWindowTitles()
         rememberedWindows = rememberedWindows.filter { _, remembered in
             remembered.replacedAt.map { finishedAt < $0 + .seconds(10) } ?? true
         }

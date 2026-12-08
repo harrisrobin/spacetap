@@ -22,6 +22,9 @@ private final class CompanionDelegate: NSObject, NSApplicationDelegate, NSMenuDe
     private var statusItem: NSStatusItem?
     private var pairedDeviceItems: [NSMenuItem] = []
     private var healthItem: NSMenuItem?
+    private var titlesItem: NSMenuItem?
+    private var titlesNoteItem: NSMenuItem?
+    private let titleReader = AccessibilityWindowTitles()
     private var pairing: MacPairingService?
     private var invitationWindow: (alert: NSAlert, encoded: String)?
     private let health = SpacemanHealthPresentation(
@@ -33,7 +36,8 @@ private final class CompanionDelegate: NSObject, NSApplicationDelegate, NSMenuDe
         stateWatch: SpacemanFolderWatch.installed,
         agentSource: RexAgentSource(),
         sessionChanges: MacSessionNotifications(),
-        workspaceNames: WorkspaceNames(file: WorkspaceNames.installedFile)
+        workspaceNames: WorkspaceNames(file: WorkspaceNames.installedFile),
+        titleReader: AccessibilityWindowTitles()
     )
     private lazy var workspaceMap = WorkspaceMapWindowController(
         source: InstalledSpacemanSnapshotSource(),
@@ -76,6 +80,14 @@ private final class CompanionDelegate: NSObject, NSApplicationDelegate, NSMenuDe
         let showMap = menu.addItem(withTitle: "Show Workspace Map", action: #selector(showWorkspaceMap), keyEquivalent: "")
         showMap.target = self
         menu.addItem(.separator())
+        let titles = menu.addItem(withTitle: "Show window titles on the iPad", action: #selector(toggleWindowTitles), keyEquivalent: "")
+        titles.target = self
+        titlesItem = titles
+        let note = menu.addItem(withTitle: "", action: nil, keyEquivalent: "")
+        note.isEnabled = false
+        titlesNoteItem = note
+        updateTitlesItems()
+        menu.addItem(.separator())
         let quit = menu.addItem(withTitle: "Quit Space Tap", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         quit.target = NSApp
         menu.delegate = self
@@ -88,6 +100,45 @@ private final class CompanionDelegate: NSObject, NSApplicationDelegate, NSMenuDe
             self?.healthItem?.title = status.label
             self?.workspaceMap.healthDidChange(status)
         }
+    }
+
+    /// The setting's check mark, and a line saying why titles are not
+    /// reaching the iPad. With titles off it asks macOS nothing.
+    private func updateTitlesItems() {
+        let availability = titleReader.availability
+        titlesItem?.state = availability == .off ? .off : .on
+        let note: String? = switch availability {
+        case .off, .on: nil
+        case .needsPermission: "Window titles need permission again"
+        case .unavailable: "Window titles are unavailable on this Mac"
+        }
+        titlesNoteItem?.title = note ?? ""
+        titlesNoteItem?.isHidden = note == nil
+    }
+
+    @objc private func toggleWindowTitles() {
+        if WindowTitleSetting.isOn {
+            WindowTitleSetting.set(false)
+            health.windowTitleSettingChanged()
+            updateTitlesItems()
+            return
+        }
+        let alert = NSAlert()
+        alert.messageText = "Show window titles on the iPad?"
+        alert.informativeText = """
+        For apps with two or more windows on the map, each window's title goes to your paired iPads while they \
+        watch and this Mac is unlocked. Titles are never stored or logged. Space Tap needs the Accessibility \
+        permission to read them; macOS asks for it next.
+        """
+        alert.addButton(withTitle: "Show Titles")
+        alert.addButton(withTitle: "Cancel")
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        WindowTitleSetting.set(true)
+        // Asks macOS to show its own permission prompt when the grant is missing
+        // (the value of kAXTrustedCheckOptionPrompt, named by string for Swift 6).
+        _ = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
+        health.windowTitleSettingChanged()
+        updateTitlesItems()
     }
 
     @objc private func showWorkspaceMap() {
@@ -175,6 +226,7 @@ private final class CompanionDelegate: NSObject, NSApplicationDelegate, NSMenuDe
     }
 
     func menuWillOpen(_ menu: NSMenu) {
+        updateTitlesItems()
         health.surfaceOpened(.menu)
         Task { await refreshPairedDevices(in: menu) }
     }

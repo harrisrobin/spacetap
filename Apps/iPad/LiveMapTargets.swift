@@ -296,6 +296,9 @@ final class LiveMapTileView: LiveMapTargetControl {
     /// Whether the tile shows the app's icon rather than its initial.
     var showsIcon: Bool { !iconView.isHidden && iconView.image != nil }
     var showsNameLabel: Bool { !name.isHidden }
+    var nameText: String? { name.isHidden ? nil : name.text }
+    var nameLines: Int { name.numberOfLines }
+    var nameFont: UIFont { name.font }
     var iconFrame: CGRect { iconView.isHidden ? initial.frame : iconView.frame }
     /// The mark's words under the name, when they show.
     var markText: String? { markWords.isHidden ? nil : markWords.text }
@@ -312,8 +315,10 @@ final class LiveMapTileView: LiveMapTargetControl {
         iconView.contentMode = .scaleAspectFit
         name.textAlignment = .center
         name.lineBreakMode = .byTruncatingTail
-        name.adjustsFontForContentSizeCategory = true
-        markWords.adjustsFontForContentSizeCategory = true
+        // Set again on every text-size change, a title's exact size included.
+        name.adjustsFontForContentSizeCategory = false
+        // Set again on every text-size change; see PanelTheme.exactFont.
+        markWords.adjustsFontForContentSizeCategory = false
         markWords.lineBreakMode = .byTruncatingTail
         markDot.layer.cornerRadius = 3
         cornerDot.layer.cornerRadius = 4
@@ -335,7 +340,7 @@ final class LiveMapTileView: LiveMapTargetControl {
 
     private func updateFonts() {
         initial.font = PanelTheme.initialFont(traitCollection)
-        name.font = PanelTheme.tileNameFont(traitCollection)
+        name.font = tile.title == nil ? PanelTheme.tileNameFont(traitCollection) : PanelTheme.windowTitleFont(traitCollection)
         markWords.font = PanelTheme.markWordsFont(traitCollection)
         setNeedsLayout()
     }
@@ -352,7 +357,9 @@ final class LiveMapTileView: LiveMapTargetControl {
         iconView.image = showIcon ? icon : nil
         iconView.isHidden = !showIcon
         initial.isHidden = showIcon || tile.initial == nil
-        name.text = tile.appName
+        // A window's title takes the place of its app's name.
+        name.font = tile.title == nil ? PanelTheme.tileNameFont(traitCollection) : PanelTheme.windowTitleFont(traitCollection)
+        name.text = tile.title ?? tile.appName
         // A window Spaceman cannot identify keeps its place as a dashed outline.
         placeholderBorder.isHidden = !tile.isWindowUnavailable
         markWords.text = tile.mark?.words
@@ -406,7 +413,15 @@ final class LiveMapTileView: LiveMapTargetControl {
         placeholderBorder.frame = bounds
         placeholderBorder.path = UIBezierPath(roundedRect: bounds.insetBy(dx: 0.75, dy: 0.75), cornerRadius: layer.cornerRadius).cgPath
         name.isHidden = !showsName || tile.isWindowUnavailable
-        let nameHeight = name.isHidden ? 0 : ceil(name.font.lineHeight)
+        // A title wraps to two lines on a tile at least 96 points tall, with 7 points clear each side.
+        let titled = tile.title != nil
+        name.numberOfLines = titled && bounds.height >= 96 ? 2 : 1
+        let sideInset: CGFloat = titled ? 7 : 5
+        let nameWidth = max(0, bounds.width - 2 * sideInset)
+        let nameHeight = name.isHidden ? 0 : min(
+            ceil(name.sizeThatFits(CGSize(width: nameWidth, height: .greatestFiniteMagnitude)).height),
+            ceil(name.font.lineHeight * CGFloat(name.numberOfLines))
+        )
         let gap: CGFloat = name.isHidden ? 0 : 5
         // The mark's words sit under the name; a tile with no name gets the corner dot.
         let marked = tile.mark != nil && !tile.isWindowUnavailable
@@ -419,7 +434,7 @@ final class LiveMapTileView: LiveMapTargetControl {
         let iconRect = CGRect(x: (bounds.width - iconSide) / 2, y: top, width: iconSide, height: iconSide)
         iconView.frame = iconRect
         initial.frame = iconRect
-        name.frame = CGRect(x: 5, y: iconRect.maxY + gap, width: max(0, bounds.width - 10), height: nameHeight)
+        name.frame = CGRect(x: sideInset, y: iconRect.maxY + gap, width: nameWidth, height: nameHeight)
         if !markWords.isHidden {
             let words = min(ceil(markWords.intrinsicContentSize.width), max(0, bounds.width - 10 - 10))
             let width = 6 + 4 + words

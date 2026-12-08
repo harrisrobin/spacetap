@@ -78,6 +78,8 @@ public struct LiveMapCards: Equatable, Sendable {
         public let target: TapTarget?
         /// The most urgent state among the agents this window shows.
         public let mark: AgentMark?
+        /// The window's title, shown in place of the app's name when there is one.
+        public let title: String?
 
         public var isWindowUnavailable: Bool { initial == nil }
     }
@@ -179,7 +181,8 @@ public struct LiveMapCards: Equatable, Sendable {
         displayID: String
     ) -> Tile {
         let position = region(of: tile.frame)
-        var spoken = ["Workspace \(workspace.label)", tile.appName, "\(index + 1) of \(count)", position]
+        var spoken = ["Workspace \(workspace.label)", tile.appName] + [tile.title].compactMap { $0 }
+            + ["\(index + 1) of \(count)", position]
         if tile.isFocused { spoken.append("focused") }
         if let mark = tile.agentMark { spoken.append(mark.spoken) }
         return Tile(
@@ -194,7 +197,8 @@ public struct LiveMapCards: Equatable, Sendable {
             target: workspace.acceptsTaps && tile.app != nil
                 ? tile.slotID.map { .tile(display: displayID, label: workspace.label, slotID: $0) }
                 : nil,
-            mark: tile.agentMark
+            mark: tile.agentMark,
+            title: tile.app == nil ? nil : tile.title
         )
     }
 

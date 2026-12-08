@@ -154,23 +154,36 @@ extension SpacemanHealthPresentation {
                 )
                 return workspace.named(name).withTiles(workspace.tiles.map { tile in
                     guard let slot = tile.slotID,
-                          let window = currentEvidence.windows[LiveMapTileKey(row: .init(display: display.id, label: workspace.label), slotID: slot)],
-                          let keys = shown[window] else { return tile.marked(nil) }
+                          let window = currentEvidence.windows[LiveMapTileKey(row: .init(display: display.id, label: workspace.label), slotID: slot)]
+                    else { return tile.marked(nil).titled(nil) }
+                    let titled = tile.titled(mapTitle(for: window, appName: tile.app?.name))
+                    guard let keys = shown[window] else { return titled.marked(nil) }
                     let states = agentRoster.agents.filter { keys.contains($0.key) }.map(\.state)
-                    return tile.marked(AgentMark.mostUrgent(among: states))
+                    return titled.marked(AgentMark.mostUrgent(among: states))
                 })
             })
         })
     }
 
-    /// The agents each window of the source's processes shows. Every window
-    /// of those processes shows every agent.
+    /// The agents each window of the source's processes shows. Without
+    /// titles every window of those processes shows every agent. With titles
+    /// and several windows of a process, a window shows only the agents the
+    /// source says its title shows, and a window it cannot place shows none;
+    /// if it can place no window of that process, every window shows them all.
     func agentsShownByWindow() -> [PhysicalWindowIdentity: Set<String>] {
         guard let report = agentRoster.report else { return [:] }
         let everyone = Set(report.agents.map(\.key))
         var shown: [PhysicalWindowIdentity: Set<String>] = [:]
-        for window in Set(currentEvidence.windows.values) where report.processIDs.contains(window.app.pid) {
-            shown[window] = everyone
+        let windows = Set(currentEvidence.windows.values).filter { report.processIDs.contains($0.app.pid) }
+        for (_, appWindows) in Dictionary(grouping: windows, by: \.app) {
+            let placed = appWindows.count >= 2
+                ? appWindows.map { ($0, windowTitles[$0].flatMap(report.agentKeys(shownByWindowTitled:))) }
+                : []
+            if placed.contains(where: { $0.1 != nil }) {
+                for (window, keys) in placed { shown[window] = keys ?? [] }
+            } else {
+                for window in appWindows { shown[window] = everyone }
+            }
         }
         return shown
     }
