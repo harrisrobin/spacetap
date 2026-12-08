@@ -234,6 +234,46 @@ struct AskPanelTests {
         #expect(card.offersAllow == (card.height(width: card.bounds.width) <= sheet.scrollView.bounds.height))
     }
 
+    @Test("with stage 3: a held tile leaves the two-pane console, its lines and its ask as they were, and the Undo capsule sits clear of it", arguments: [1194.0, 375])
+    func withMoves(width: Double) async throws {
+        let hosted = try HostedPanel(width: width)
+        defer { hosted.close() }
+        hosted.show(RemoteStatus(macName: "MacBook", words: "Ready", tone: .ready), map: .shown(namedDesk().movingWindows(true)), taps: .init(enabled: true))
+        hosted.panel.showAgents(AgentFixture.listed(AskFixture.agents()))
+        hosted.panel.agentConsole.showFeatures(.init(lastLines: true, answers: true))
+        hosted.panel.agentConsole.showLines(.lines(agentID: "agent-auth", LinesFixture.auth))
+        hosted.window.layoutIfNeeded()
+        let console = hosted.panel.agentConsole
+        let map = hosted.panel.liveMap
+        func frame(_ view: UIView) -> CGRect { view.convert(view.bounds, to: hosted.window) }
+        let consoleBefore = frame(console)
+        let mapBefore = frame(map)
+        let shown = console.isTwoPane ? console.detail.askCard : nil
+        let offered = shown?.offersAllow
+
+        // A tile held for a move changes nothing in the console.
+        let safari = try #require(map.card(forWorkspace: "5", onDisplay: "display-main")?.tileViews.last)
+        #expect(map.beginMove(from: safari))
+        hosted.window.layoutIfNeeded()
+        #expect(frame(console) == consoleBefore && frame(map) == mapBefore)
+        #expect(console.alpha == 1)
+        if let shown {
+            #expect(!shown.isHidden && shown.offersAllow == offered)
+            #expect(console.detail.linesView.shownText == LinesFixture.auth.joined(separator: "\n"))
+        }
+        map.endMove(droppedAt: nil)
+
+        // The Undo capsule after a move overlaps neither the console nor the top bar's controls.
+        hosted.panel.showMoved(MovedNotice(appName: "Safari", label: "4", undo: UUID(), until: .seconds(8)))
+        hosted.window.layoutIfNeeded()
+        let capsule = frame(hosted.panel.movedCapsule)
+        #expect(!hosted.panel.movedCapsule.isHidden)
+        #expect(!capsule.intersects(frame(console)))
+        #expect(!capsule.intersects(frame(hosted.panel.statusControl)))
+        #expect(!capsule.intersects(frame(hosted.panel.previousWorkspace)))
+        #expect(frame(console) == consoleBefore)
+    }
+
     @Test("an ask that leaves fades out in 200 ms and the lines take its place")
     func askLeaves() async throws {
         let hosted = try hostedDetail(width: 1194, features: .init(lastLines: true, answers: true), agents: AskFixture.agents())
