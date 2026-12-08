@@ -297,9 +297,20 @@ struct AnswerControllerTests {
         panel.controller.answer("ask-1", .deny)
         await panel.sender.waitForRequests(2)
         await panel.clock.advance(to: .seconds(4))
-        await panel.sender.waitForRequests(3)
+        // At the deadline the panel gives up on the answer's exchange: it is
+        // cancelled, so a reply arriving after it has nowhere to land.
+        await panel.sender.waitForCancellations(1)
         #expect(answering == ["ask-1", nil])
         await panel.sender.succeedRequest(2, response: answered(panel, requestID: 2, .alreadyAnswered))
+        // The next health reply is taken in and shown; the late one never was.
+        await panel.sender.waitForRequests(3)
+        guard case .health? = await panel.sender.requests.last else {
+            Issue.record("the panel sent something other than a health request after giving up")
+            return
+        }
+        let shown = panel.status.values.count { $0 == "MacBook · Ready" }
+        await panel.sender.succeedRequest(3, response: panel.health(requestID: 3, .init(answers: true), sendingMap: false))
+        await panel.status.waitFor("MacBook · Ready", count: shown + 1)
         #expect(!panel.status.values.contains("MacBook · Already answered"))
         #expect(await panel.sender.requests.count { if case .answerAsk = $0 { true } else { false } } == 1)
     }
