@@ -156,7 +156,11 @@ func viewOnlyCanBeNamed() async throws {
 func namingTLSRoundTrip() async throws {
     let service = "org.spacetap.tests.name-identity.\(UUID().uuidString)"
     defer { try? KeychainDataStore(service: service, useDataProtectionKeychain: false).removeAll() }
-    let identity = try MacTLSIdentityStore(service: service, useDataProtectionKeychain: false).loadOrCreate()
+    // Made off the main actor: generating a key there would hold up every
+    // other test that needs it, the faster link's timing test among them.
+    let identity = try await Task.detached {
+        try MacTLSIdentityStore(service: service, useDataProtectionKeychain: false).loadOrCreate()
+    }.value
     let authority = PairingAuthority()
     let invitation = await authority.createInvitation(host: "127.0.0.1", port: 1, fingerprint: identity.fingerprint)
     let credential = try await authority.redeem(

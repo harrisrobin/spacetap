@@ -92,6 +92,22 @@ What an **agent** last reported about itself: working, waiting, failed or done. 
 
 Whatever tells the Mac companion about **agents**: a terminal that reports the programs in its panes, or an agent reporting itself. The companion never guesses an **agent state** from what is on a screen.
 
+**Agent console**
+
+The list of **agents** under the **live map** on the paired iPad: a card at 900 points and wider, one bar that opens a sheet otherwise. It is absent when the Mac reports no agents.
+
+**Group**
+
+The first half of an **agent**’s name as the console shows it, “group · name”. For an agent in Rex it is the session’s label.
+
+**Mark**
+
+What a tile on the **live map** carries for the **agents** its window shows: the most urgent **agent state** among them, waiting, then failed, then done, and how many are in it. Working and no state mark nothing.
+
+**Not updating**
+
+The **agent console**’s summary when the Mac has not heard from its **source** for 6 seconds, or the iPad from the Mac. The console dims, its rows stop being buttons and the **marks** leave the tiles.
+
 **Jump**
 
 A **tap** on an **agent**. The Mac shows the window the agent lives in, and its **source** brings the agent to the front inside it.

@@ -120,3 +120,25 @@ func jumpOnTheWire() throws {
     #expect(!TapRequest(requestID: 4, heldMap: nil, target: .agent(id: "")).isWellFormed)
     #expect(!TapRequest(requestID: 4, heldMap: nil, target: .agent(id: String(repeating: "a", count: 65))).isWellFormed)
 }
+
+@MainActor
+@Test("a jump to an agent whose data is stale is Target changed, and nothing is sent", .timeLimit(.minutes(1)))
+func jumpStale() async throws {
+    var (desk, id) = await jumpDesk()
+    defer { desk.finish() }
+    desk.agents.send(.lost)
+    await desk.waitForAgents { !$0.agentRoster.isLive }
+    // Keep the rest of the desk fresh, so only the agents are old.
+    await desk.clock.advance(to: .seconds(2))
+    await desk.source.waitForWorkspaceProbe(count: 2)
+    await desk.source.completeHealthProbe()
+    await desk.reader.waitForRead(count: 2)
+    await desk.reader.finishRead(with: AgentDeskFixture.map(), evidence: AgentDeskFixture.evidence())
+    await waitForFinishedMapReads(2, in: desk.health)
+    _ = await desk.ask()
+    await desk.clock.advance(to: .milliseconds(6_500))
+    #expect(desk.health.agentRoster.isStale(at: .milliseconds(6_500)))
+    #expect(await jump(desk, id).value.0 == .targetChanged)
+    #expect(await desk.commands.sent.isEmpty)
+    #expect(desk.agents.shown.isEmpty)
+}
