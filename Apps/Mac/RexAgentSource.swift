@@ -97,7 +97,8 @@ nonisolated struct RexCLI: RexCommandRunning {
             }
             lines.forEach { continuation.yield($0) }
         }
-        process.terminationHandler = { _ in continuation.finish() }
+        // The stream ends at the end of the output, not when the process exits:
+        // an exit can be seen before the last lines have been read from the pipe.
         continuation.onTermination = { _ in
             output.fileHandleForReading.readabilityHandler = nil
             // `rex events` ignores an alarm, so it is killed outright.
