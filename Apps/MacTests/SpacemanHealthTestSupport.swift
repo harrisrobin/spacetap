@@ -18,6 +18,11 @@ actor TestHealthSource: SpacemanHealthSource {
     private var workspaceStarts = 0
     private var modeStarts = 0
 
+    /// What every `ctl status` lists under `capabilities`.
+    private var capabilities: Set<String> = []
+
+    func report(capabilities: Set<String>) { self.capabilities = capabilities }
+
     var workspaceProbeCount: Int { workspaceStarts }
     var modeProbeCount: Int { modeStarts }
 
@@ -118,7 +123,7 @@ actor TestHealthSource: SpacemanHealthSource {
         with reply: ModeReply
     ) {
         switch reply {
-        case let .success(name): continuation.resume(returning: .init(name: name))
+        case let .success(name): continuation.resume(returning: .init(name: name, capabilities: capabilities))
         case .failure: continuation.resume(throwing: TestHealthError.failed)
         }
     }

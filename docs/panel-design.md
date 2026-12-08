@@ -209,7 +209,7 @@ The console lists the Mac's **agents**. It is absent when there are none, and th
 
 ![After the drop: the window in its new card, and “Moved Safari to 4” with Undo in the top bar](design/console/move-done.png)
 
-These two pictures show the console with a detail pane, which comes later than moving.
+These two pictures show the console with a detail pane, which comes later than moving. [Pictures of the built move](#the-built-panel) are with the rest of the built panel.
 
 - **Lift:** the system drag. A tile lifts after the system's hold, or at once with a pointer, and a quick touch is still a **tap**. A **window unavailable** tile does not lift. Nothing lifts while the status is not **Ready**, or when the Mac's Spaceman cannot move a window by name.
 - **In flight:** the lifted tile is at 106% on the pressed tile colour, with a shadow of black at 60%, 22 points down and 44 points soft, and a 1 point edge of white at 14%. Its old place keeps a 1.5 point dashed outline of white at 20%. Every other tile is at 55% and every card header at 75%.
@@ -269,6 +269,14 @@ The agent console, names and titles, drawn from the same fixture desk with five 
 
 ![Window titles at 1194 points](design/built/titles-1194.png)
 
+Moving a tile, drawn from the same fixture desk: Safari from Workspace 5 held over Workspace 4, and the panel after the drop.
+
+![A tile held over another card at 1194 points](design/built/move-drag-1194.png)
+
+![After the drop at 1194 points: Moved Safari to 4 with Undo in the top bar](design/built/move-done-1194.png)
+
+<img src="design/built/move-drag-375.png" alt="A tile held at 375 points" width="240"> <img src="design/built/move-done-375.png" alt="After the drop at 375 points, the capsule under the top bar" width="240">
+
 Where the built panel differs from the reference pictures:
 
 - **Empty line:** capsule buttons where the pictures show bare numbers, as the page says.
@@ -277,4 +285,9 @@ Where the built panel differs from the reference pictures:
 - **The terminal in the fixtures** has three windows on the map, so with titles on each of them shows its title; in the reference picture the one Rex window keeps its name. Its mark sits under the title either way.
 - **The sheet** has no header of its own, as in the picture; VoiceOver hears it as the group “Agents” with its summary.
 - **The empty line** keeps its capsules, as above, where the console pictures show bare numbers.
+- **The lifted tile** is drawn by the system while a finger holds it, with the system's own lift and shadow; the panel hands it the tile at 106% on the pressed colour with its edge. The built pictures place that same view where the finger is, since no finger holds it in a test.
+- **While a tile is held** every label on the empty line becomes a chip, view only ones included, because a window can be dropped on any workspace. The chip under the finger also wears a 2 point mint ring, as the card under the finger does, so colour is not its only signal.
+- **Under 500 points** the capsule sits 8 points below the top bar and covers the first display's heading while it shows.
+- **The move pictures** show the one-pane console; the detail pane in the reference comes with last lines and asks.
+- **Two displays with one name** both head their group of the “Move to” menu with that name, in the Mac's order, as their headings on the map do.
 

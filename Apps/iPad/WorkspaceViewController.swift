@@ -36,6 +36,10 @@ final class WorkspaceViewController: UIViewController {
     private var agentState: AgentConsoleState = .absent
     let statusControl = StatusControl()
     let previousWorkspace = PreviousWorkspaceButton()
+    /// “Moved Safari to 4” with Undo, in the top bar, or under it at compact widths.
+    let movedCapsule = MovedCapsule()
+    private var capsuleInBar: [NSLayoutConstraint] = []
+    private var capsuleUnderBar: [NSLayoutConstraint] = []
     private let topBar = UIView()
     private let centre = UIStackView()
     let lockedView = UIStackView()
@@ -119,7 +123,32 @@ final class WorkspaceViewController: UIViewController {
         agentConsole.now = { [weak self] in self?.remoteHealth?.clockNow ?? .zero }
         agentConsole.sleepFor = { [weak self] duration in try await self?.liveMap.sleepFor(duration) }
         view.addSubview(agentConsole)
+        liveMap.moves.onMove = { [weak self] tile, destination, app in self?.remoteHealth?.move(tile, to: destination, appName: app) }
+        liveMap.moves.presentSheet = { [weak self] sheet in
+            guard let self, self.presentedViewController == nil else { return }
+            self.present(sheet, animated: true)
+        }
+        // Like any press that cannot work now, a refused Undo pulses the status.
+        movedCapsule.onUndo = { [weak self] in
+            guard let self, let remoteHealth = self.remoteHealth, !remoteHealth.undoMove() else { return }
+            self.statusControl.pulse()
+        }
+        view.addSubview(movedCapsule)
         let safeArea = view.safeAreaLayoutGuide
+        let capsuleCentre = movedCapsule.centerXAnchor.constraint(equalTo: safeArea.centerXAnchor)
+        capsuleCentre.priority = .defaultHigh
+        NSLayoutConstraint.activate([
+            capsuleCentre,
+            movedCapsule.leadingAnchor.constraint(greaterThanOrEqualTo: safeArea.leadingAnchor, constant: 16),
+            safeArea.trailingAnchor.constraint(greaterThanOrEqualTo: movedCapsule.trailingAnchor, constant: 16),
+        ])
+        capsuleInBar = [
+            movedCapsule.centerYAnchor.constraint(equalTo: topBar.centerYAnchor),
+            movedCapsule.leadingAnchor.constraint(greaterThanOrEqualTo: statusControl.trailingAnchor, constant: 12),
+            previousWorkspace.leadingAnchor.constraint(greaterThanOrEqualTo: movedCapsule.trailingAnchor, constant: 12),
+        ]
+        capsuleUnderBar = [movedCapsule.topAnchor.constraint(equalTo: topBar.bottomAnchor, constant: 8)]
+        NSLayoutConstraint.activate(capsuleInBar)
         mapToBottom = liveMap.bottomAnchor.constraint(equalTo: view.bottomAnchor)
         mapToConsole = liveMap.bottomAnchor.constraint(equalTo: agentConsole.topAnchor, constant: -AgentConsoleMetrics.mapGap)
         consoleMargins = [
@@ -180,6 +209,11 @@ final class WorkspaceViewController: UIViewController {
         if topBarMargins.first?.constant != margin { topBarMargins.forEach { $0.constant = margin } }
         statusControl.isCompact = compact
         previousWorkspace.isCompact = compact
+        // Under 500 points the capsule sits 8 points below the top bar.
+        if capsuleUnderBar.first?.isActive != compact {
+            NSLayoutConstraint.deactivate(compact ? capsuleInBar : capsuleUnderBar)
+            NSLayoutConstraint.activate(compact ? capsuleUnderBar : capsuleInBar)
+        }
         layOutConsole()
     }
 
@@ -391,6 +425,7 @@ final class WorkspaceViewController: UIViewController {
         remoteHealth?.mapDidChange = { [weak self] map in self?.showMap(map) }
         remoteHealth?.iconsDidArrive = { [weak self] keys in self?.liveMap.iconsArrived(keys) }
         remoteHealth?.tapsDidChange = { [weak self] taps in self?.showTaps(taps) }
+        remoteHealth?.movedDidChange = { [weak self] notice in self?.showMoved(notice) }
         remoteHealth?.agentsDidChange = { [weak self] agents in self?.showAgents(agents) }
         if panelIsActive { remoteHealth?.start() }
     }
@@ -430,6 +465,7 @@ final class WorkspaceViewController: UIViewController {
         centre.isHidden = mapShows || locked
         // The console belongs to a map: no map, no console.
         agentConsole.show(mapShows ? agentState : .absent)
+        movedCapsule.isHidden = movedCapsule.notice == nil || !mapShows
         view.setNeedsLayout()
     }
 
@@ -439,6 +475,12 @@ final class WorkspaceViewController: UIViewController {
         let disabled = sceneIsForegroundActive && { if case .shown = mapPresentation { true } else { false } }()
         idleTimerDisabled = disabled
         stayAwake.set(disabled, for: self)
+    }
+
+    /// “Moved Safari to 4” with Undo, or nothing.
+    func showMoved(_ notice: MovedNotice?) {
+        movedCapsule.show(notice)
+        updateScreens()
     }
 
     func showTaps(_ taps: TapAvailability) {

@@ -70,7 +70,7 @@ The workspace that had focus before the current one, by Spaceman’s own history
 
 **View only**
 
-A workspace on the **live map** that accepts no **tap**, because the Mac cannot name it exactly. With **per-display workspaces** on, a numbered workspace with no identified window is view only: its number alone would mean whichever display has focus.
+A workspace on the **live map** that accepts no **tap**, because the Mac cannot name it exactly. With **per-display workspaces** on, a numbered workspace with no identified window is view only: its number alone would mean whichever display has focus. A Spaceman that can name a display (`switch-target N --display`) ends that: the Mac then names such a workspace by its display, and it takes taps and drops like any other.
 
 **Workspace card**
 

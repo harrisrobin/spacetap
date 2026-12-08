@@ -19,12 +19,15 @@ nonisolated struct InstalledSpacemanHealthSource: SpacemanHealthSource {
     @concurrent
     func queryTilingMode() async throws -> SpacemanTilingModeReport {
         let data = try await control.query(.status)
-        return .init(name: try JSONDecoder().decode(StatusReply.self, from: data).mode)
+        let status = try JSONDecoder().decode(StatusReply.self, from: data)
+        return .init(name: status.mode, capabilities: Set(status.capabilities ?? []))
     }
 }
 
 private nonisolated struct StatusReply: Decodable {
     let mode: String
+    /// Absent before Spaceman listed what it can do.
+    let capabilities: [String]?
 }
 
 private enum SpacemanHealthSourceError: LocalizedError {

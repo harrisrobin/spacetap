@@ -28,6 +28,10 @@ public enum PairingWireRequest: Codable, Sendable {
     case tap(deviceID: String, credential: PairingCredential, tap: TapRequest)
     /// Names a workspace. Its reply carries the evidence of a health reply and the new map.
     case nameWorkspace(deviceID: String, credential: PairingCredential, request: WorkspaceNameRequest)
+    /// A **move**. Its reply carries the outcome, an Undo token after “Moved”,
+    /// and the evidence of a health reply. Sent only to a Mac whose map says
+    /// it can move windows.
+    case move(deviceID: String, credential: PairingCredential, move: MoveRequest)
 }
 
 /// Bounds on one framed message. iPad requests stay small. Mac replies may
@@ -61,6 +65,8 @@ public enum PairingWireResponse: Codable, Sendable {
     /// `named` is false when the Mac could not name it: locked, or the workspace is gone.
     case workspaceNamed(macID: String, macName: String, named: Bool, reply: RemoteHealthReply)
     case rejected(PairingWireRejection)
+    /// `undo` is set only for “Moved”: the token an Undo sends within `MoveUndo.duration`.
+    case moved(macID: String, macName: String, outcome: MoveOutcome, undo: UUID?, reply: RemoteHealthReply)
 }
 
 public enum PairingWireRejection: String, Codable, Sendable {
@@ -222,7 +228,8 @@ private extension PairingWireRequest {
         switch self {
         case .redeem: nil
         case let .authenticate(deviceID, _), let .health(deviceID, _, _, _, _, _), let .appIcon(deviceID, _, _),
-             let .tap(deviceID, _, _), let .nameWorkspace(deviceID, _, _): deviceID
+             let .tap(deviceID, _, _), let .nameWorkspace(deviceID, _, _),
+             let .move(deviceID, _, _): deviceID
         }
     }
 }
