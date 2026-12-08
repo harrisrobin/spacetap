@@ -22,6 +22,20 @@ struct LastLinesTests {
         #expect(LastLines.from(screen: screen) == ["✓ built ok", "next lineevil    end"])
     }
 
+    @Test("character-set choices, a lone ESC, eight-bit strings and invisible marks leave nothing behind")
+    func moreControls() {
+        let screen = "\u{1B}(Bplain\u{1B}\nnext\u{9D}0;secret title\u{07}shown\u{90}q\u{9C}\u{FEFF}x\u{2060}y"
+        #expect(LastLines.from(screen: screen) == ["plain", "nextshownxy"])
+    }
+
+    @Test("a long line is cut at 200 characters as people count them, never inside one")
+    func cutKeepsCharacters() {
+        let line = String(repeating: "é", count: 150) + String(repeating: "👩‍👩‍👧", count: 100)
+        let cut = LastLines.from(screen: line).first ?? ""
+        #expect(cut.count == 200)
+        #expect(cut.hasSuffix("👩‍👩‍👧"))
+    }
+
     @Test("a reply carries lines only when it says it has them, at most 12")
     func replyShape() throws {
         let off = LastLinesReply(state: .off, agentID: "a", lines: ["leak"])

@@ -402,6 +402,7 @@ final class SpacemanHealthPresentation {
             // Agents are followed only while an iPad watches, and nobody is left to answer.
             stopFollowingAgents()
             withdrawAllAsks()
+            screenReads = [:]
         }
     }
 

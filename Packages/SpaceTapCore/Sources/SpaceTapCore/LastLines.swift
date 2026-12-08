@@ -58,35 +58,49 @@ public enum LastLines {
         while let scalar = scalars.next() {
             switch scalar.value {
             case 0x1B:
-                // ESC: CSI runs to a final byte, OSC, DCS, SOS, PM and APC to BEL or ST, others take one more.
+                // ESC: CSI runs to a final byte, OSC, DCS, SOS, PM and APC to BEL or ST,
+                // a character-set choice such as `ESC ( B` takes its intermediates and a final.
                 guard let next = scalars.next() else { break }
-                switch next {
-                case "[":
+                switch next.value {
+                case 0x5B: // [
                     while let byte = scalars.next(), !(0x40...0x7E).contains(byte.value) {}
-                case "]", "P", "X", "^", "_":
-                    var previous: Unicode.Scalar?
-                    while let byte = scalars.next() {
-                        if byte.value == 0x07 || (previous?.value == 0x1B && byte == "\\") { break }
-                        previous = byte
-                    }
+                case 0x5D, 0x50, 0x58, 0x5E, 0x5F: // ] P X ^ _
+                    skipString(&scalars)
+                case 0x20...0x2F:
+                    while let byte = scalars.next(), (0x20...0x2F).contains(byte.value) {}
+                case 0x0A, 0x0D:
+                    // A lone ESC keeps the line break after it.
+                    result.append("\n")
                 default:
                     break
                 }
             case 0x9B:
                 // An eight-bit CSI.
                 while let byte = scalars.next(), !(0x40...0x7E).contains(byte.value) {}
+            case 0x90, 0x98, 0x9D, 0x9E, 0x9F:
+                // Eight-bit DCS, SOS, OSC, PM and APC carry text up to their end.
+                skipString(&scalars)
             case 0x09, 0x0A:
                 result.append(scalar)
             case 0x0D:
                 result.append("\n")
-            case 0x00...0x1F, 0x7F...0x9F, 0x200B...0x200F, 0x202A...0x202E, 0x2066...0x2069:
-                // Controls, and the invisible marks that reorder or hide text.
+            case 0x00...0x1F, 0x7F...0x9F, 0x200B...0x200C, 0x200E...0x200F, 0x202A...0x202E, 0x2060, 0x2066...0x2069, 0xFEFF:
+                // Controls, and the invisible marks that reorder or hide text; the joiner that builds emoji stays.
                 break
             default:
                 result.append(scalar)
             }
         }
         return String(result)
+    }
+
+    /// Skips a control string up to BEL, ESC \\ or an eight-bit ST.
+    private static func skipString(_ scalars: inout String.UnicodeScalarView.Iterator) {
+        var previous: Unicode.Scalar?
+        while let byte = scalars.next() {
+            if byte.value == 0x07 || byte.value == 0x9C || (previous?.value == 0x1B && byte == "\\") { return }
+            previous = byte
+        }
     }
 
     /// A short fingerprint of a set of lines, so a held request can name what

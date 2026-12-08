@@ -187,16 +187,30 @@ struct AskTests {
         #expect(desk.desk.health.asks.pending.isEmpty)
     }
 
-    @Test("a later signal for the agent withdraws its ask")
-    func laterSignal() async throws {
+    @Test("a later signal from the agent's pane withdraws its ask")
+    func laterSignalFromThePane() async throws {
         let desk = try await AskDesk.make()
         defer { desk.close() }
-        let hook = try desk.ask()
+        let hook = try desk.ask(hookInput(session: "s-1"))
         await desk.waitForAsk()
         let signal = try await desk.command.run(
             ["signal", "--hook"], socket: desk.path,
-            input: #"{"hook_event_name":"PostToolUse","session_id":"s-1","cwd":"/Users/someone/code/api"}"#,
+            input: #"{"hook_event_name":"PostToolUse","session_id":"another-session","cwd":"/Users/someone/code/api"}"#,
             environment: ["REX_BLOCK": "block:auth"]
+        )
+        #expect(signal.status == 0)
+        #expect(await desk.finished(hook).isEmpty)
+    }
+
+    @Test("a later signal from the agent's session withdraws its ask")
+    func laterSignalFromTheSession() async throws {
+        let desk = try await AskDesk.make(rexAgent: false)
+        defer { desk.close() }
+        let hook = try desk.ask(hookInput(session: "s-7"), block: nil)
+        await desk.waitForAsk()
+        let signal = try await desk.command.run(
+            ["signal", "--hook"], socket: desk.path,
+            input: #"{"hook_event_name":"Stop","session_id":"s-7","cwd":"/Users/someone/code/api"}"#
         )
         #expect(signal.status == 0)
         #expect(await desk.finished(hook).isEmpty)

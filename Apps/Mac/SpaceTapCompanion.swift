@@ -215,6 +215,8 @@ private final class CompanionDelegate: NSObject, NSApplicationDelegate, NSMenuDe
         paired iPad while it watches at Ready and this Mac is unlocked, and the terminal's own prompt keeps \
         working. Allow approves that one request, never a rule. Requests are never stored or logged.
 
+        The hooks run spacetap, so Space Tap also links it as \(link.path(percentEncoded: false)).
+
         For another agent profile, run: spacetap hooks install --settings PATH
         """
         let preview = NSTextView(frame: NSRect(x: 0, y: 0, width: 460, height: 220))

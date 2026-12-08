@@ -243,6 +243,8 @@ As built, where the build adds to the above:
 - **A too-long ask** shows the request's first 3 lines above “Too long to answer here”, and Deny and “Jump to it” where Deny and Allow would be. The request wraps at any character, as a terminal does.
 - **In the sheet,** a row opened with no ask has its lines and a full-width “Jump to it”. Where the row of three buttons is too narrow, “Jump to it” drops its arrow and keeps its words.
 - **Selection** follows the first agent with an ask, then the first waiting, failed and done one, then the first row.
+- **Allow needs room as well as lines:** at large text sizes a request of 8 lines or fewer still offers no Allow when its whole card would not fit below the header, or in what the sheet shows at once.
+- **What the owner reads is what runs:** controls, escape sequences, bidi overrides and invisible marks in a request are written out, such as `\u{202E}`, and a shell command with anything beyond its command, description and timeout shows its whole input.
 - **The status control pulses** when Allow or Deny is pressed while the status is not **Ready**, as a tap's target does, and nothing is sent. While one answer is on its way no other is sent.
 
 ## Accessibility
@@ -285,7 +287,7 @@ The detail pane, last lines and an ask, drawn from the same fixture desk with in
 
 ![Last lines on and answers off: the detail pane with no ask](design/built/console-lines-1194.png)
 
-<img src="design/built/console-detail-375-sheet.png" alt="At 375 points: a row opened in the sheet with its lines and its ask, Deny, Jump to it and Allow in one row" width="240">
+<img src="design/built/console-detail-375-sheet.png" alt="At 375 points: a row opened in the sheet with its lines and its ask, Deny, Jump to it and Allow in one row" width="240"> <img src="design/built/console-ask-too-long-375-sheet.png" alt="At 375 points: a request too long to answer in the sheet, with Deny and Jump to it" width="240"> <img src="design/built/console-lines-375-sheet.png" alt="At 375 points: a row opened in the sheet with its lines and Jump to it, answers off" width="240">
 
 Where the built panel differs from the reference pictures:
 

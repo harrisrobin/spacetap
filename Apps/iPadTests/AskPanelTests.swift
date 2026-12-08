@@ -134,7 +134,7 @@ struct AskPanelTests {
         #expect(!card.offersAllow && !card.tooLongLabel.isHidden)
     }
 
-    @Test("an answer needs Ready: otherwise a press pulses the status and sends nothing")
+    @Test("an answer needs Ready: otherwise a press is refused, to the panel's pulse, and sends nothing")
     func answerNeedsReady() async throws {
         let hosted = try hostedDetail(width: 1194, features: .init(answers: true), agents: AskFixture.agents())
         defer { hosted.close() }
@@ -237,7 +237,12 @@ struct AskPanelTests {
         let hosted = try hostedDetail(width: 1194, features: .init(lastLines: true, answers: true), agents: AskFixture.agents())
         defer { hosted.close() }
         let detail = hosted.panel.agentConsole.detail
+        let sleeps = HeldSleeps()
+        hosted.panel.agentConsole.sleepFor = { await sleeps.sleep($0) }
         hosted.panel.showAgents(AgentFixture.listed(AgentFixture.five()))
+        await eventually { sleeps.waits == [.milliseconds(200)] }
+        #expect(!detail.askCard.isHidden)
+        sleeps.release()
         await eventually { detail.askCard.isHidden }
         hosted.window.layoutIfNeeded()
         #expect(abs(detail.linesView.frame.maxY - (detail.bounds.height - 14)) < 0.5)
@@ -323,4 +328,15 @@ func askPictures() async throws {
     await waitUntilAwake(sheet.detail.askCard)
     try await narrow.picture(named: "console-detail-375-sheet")
     sheet.dismiss(animated: false)
+
+    let longNarrow = try hostedDetail(width: 375, features: .init(lastLines: true, answers: true), agents: AskFixture.agents(AskFixture.longEdit))
+    defer { longNarrow.close() }
+    let longConsole = longNarrow.panel.agentConsole
+    longConsole.bar.sendActions(for: .touchUpInside)
+    let longSheet = try #require(longConsole.sheet)
+    let longDeadline = ContinuousClock.now.advanced(by: .seconds(5))
+    while longSheet.view.window == nil, ContinuousClock.now < longDeadline { try await Task.sleep(for: .milliseconds(20)) }
+    try #require(longConsole.row(forAgent: "agent-auth")).sendActions(for: .touchUpInside)
+    try await longNarrow.picture(named: "console-ask-too-long-375-sheet")
+    longSheet.dismiss(animated: false)
 }
