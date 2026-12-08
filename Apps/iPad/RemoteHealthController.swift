@@ -408,4 +408,7 @@ final class RemoteHealthController {
     }
 
     private var now: Duration { nowProvider() }
+
+    /// The clock the panel's evidence runs on, for the agents' ages.
+    var clockNow: Duration { nowProvider() }
 }
