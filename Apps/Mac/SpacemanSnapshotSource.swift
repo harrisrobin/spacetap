@@ -34,32 +34,69 @@ nonisolated protocol LiveMapReading: Sendable {
 
 actor InstalledSpacemanSnapshotSource: WorkspaceMapSnapshotSource {
     func capture() async throws -> WorkspaceMapSnapshot {
-        try WorkspaceMapCapture().capture(await InstalledSpacemanMapReader().captureInput(sharing: nil).input)
+        // A captured map is read whole each time, settings included.
+        try WorkspaceMapCapture().capture(await InstalledSpacemanMapReader(settings: nil).captureInput(sharing: nil).input)
     }
 }
 
-/// Runs only the read-only queries the captured map has always used.
+/// Runs only the read-only queries the captured map has always used: `ctl
+/// debug` over Spaceman's control socket, the kept settings, the state file
+/// and the running apps.
 nonisolated struct InstalledSpacemanMapReader: LiveMapReading {
-    private let cli = SpacemanCLI()
+    let runner: any SpacemanCommandRunning
+    let control: SpacemanControl
+    /// Nil reads the settings afresh each time.
+    let settings: SpacemanSettingsCache?
+    let stateFile: URL
+    let configFile: URL
+    let displayGeneration: @Sendable () -> UInt64
+
+    init(
+        runner: any SpacemanCommandRunning = SpacemanCLI(),
+        control: SpacemanControl = .installed,
+        settings: SpacemanSettingsCache? = .installed,
+        stateFile: URL = SpacemanPaths.installedStateFile,
+        configFile: URL = SpacemanPaths.configFile(),
+        displayGeneration: @escaping @Sendable () -> UInt64 = { DisplayArrangement.installed.generation }
+    ) {
+        self.runner = runner
+        self.control = control
+        self.settings = settings
+        self.stateFile = stateFile
+        self.configFile = configFile
+        self.displayGeneration = displayGeneration
+    }
 
     @concurrent
     func readMap(sharing liveState: SpacemanLiveState?) async throws -> LiveMapRead {
-        let (input, iconSources) = try await captureInput(sharing: liveState)
-        let captured = try WorkspaceMapCapture().captureWithEvidence(input)
-        return LiveMapRead(map: captured.snapshot.map, iconSources: iconSources, evidence: captured.evidence)
+        do {
+            let (input, iconSources) = try await captureInput(sharing: liveState)
+            let captured = try WorkspaceMapCapture().captureWithEvidence(input)
+            return LiveMapRead(map: captured.snapshot.map, iconSources: iconSources, evidence: captured.evidence)
+        } catch {
+            // Whatever went wrong, the next read starts from fresh settings.
+            settings?.forget()
+            throw error
+        }
     }
 
     @concurrent
     func captureInput(
         sharing liveState: SpacemanLiveState?
     ) async throws -> (input: SpacemanCaptureInput, iconSources: [String: URL]) {
-        let list = try cli.run(["workspaces", "list", "--json"])
-        let config = try cli.run(["config", "show", "--json"])
-        let displays = try cli.run(["displays"])
-        let live = try liveState?.debugJSON ?? cli.run(["ctl", "debug"])
-        let state = FileManager.default.homeDirectoryForCurrentUser
-            .appending(path: "Library/Application Support/Spaceman/workspace-state.json")
-        let stateData = try? Data(contentsOf: state)
+        let kept: SpacemanSettings = if let settings {
+            try settings.settings(
+                configFile: FileSignature.of(configFile), displayGeneration: displayGeneration(), runner: runner
+            )
+        } else {
+            SpacemanSettings(
+                workspaceList: try runner.run(["workspaces", "list", "--json"]),
+                config: try runner.run(["config", "show", "--json"]),
+                displays: try runner.run(["displays"])
+            )
+        }
+        let live = if let liveState { liveState.debugJSON } else { try await control.query(.debug) }
+        let stateData = try? Data(contentsOf: stateFile)
         let running = await MainActor.run {
             NSWorkspace.shared.runningApplications.compactMap { application -> (SpacemanApplication, URL?)? in
                 guard application.processIdentifier > 0 else { return nil }
@@ -85,9 +122,9 @@ nonisolated struct InstalledSpacemanMapReader: LiveMapReading {
             )
         }
         let input = SpacemanCaptureInput(
-            workspaceListJSON: list,
-            effectiveConfigJSON: config,
-            displayListJSON: displays,
+            workspaceListJSON: kept.workspaceList,
+            effectiveConfigJSON: kept.config,
+            displayListJSON: kept.displays,
             liveDebugJSON: live,
             workspaceStateJSON: stateData,
             applications: applications

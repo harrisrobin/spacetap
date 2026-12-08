@@ -114,17 +114,22 @@ public struct PairingConnectionFlow: Sendable {
     private let sender: any PairingRequestSending
     private let discoveryTimeout: Duration
     private let attemptTimeout: Duration
+    /// Sleeps until an instant on the clock `requestResolved` is given. Nil
+    /// sleeps on the continuous clock.
+    private let sleepUntil: (@Sendable (Duration) async throws -> Void)?
 
     public init(
         discovery: any PairingPeerDiscovering,
         sender: any PairingRequestSending,
         discoveryTimeout: Duration = .seconds(2),
-        attemptTimeout: Duration = .seconds(2)
+        attemptTimeout: Duration = .seconds(2),
+        sleepUntil: (@Sendable (Duration) async throws -> Void)? = nil
     ) {
         self.discovery = discovery
         self.sender = sender
         self.discoveryTimeout = discoveryTimeout
         self.attemptTimeout = attemptTimeout
+        self.sleepUntil = sleepUntil
     }
 
     public func request(
@@ -148,10 +153,16 @@ public struct PairingConnectionFlow: Sendable {
         let now = suppliedClock ?? { origin.duration(to: .now) }
         var lastRetryableError: PairingTransportError = .connectionFailed
         var trustedIdentityMismatch = false
+        // Only the endpoint that answered last is asked to hold, and it gets
+        // the hold on top of the usual attempt timeout. Once that is lost,
+        // recovery runs as for any request, without the hold.
+        let held = request
+        let request = request.withoutHold
         if let preferred {
             do {
                 let exchange = try await requestWithTimeout(
-                    request, endpoint: preferred, pinnedFingerprint: pinnedFingerprint, now: now
+                    held, endpoint: preferred, pinnedFingerprint: pinnedFingerprint,
+                    timeout: attemptTimeout + held.holdWait, now: now
                 )
                 return .init(sentAt: exchange.sentAt, response: exchange.response, endpoint: preferred)
             } catch let error as PairingTransportError {
@@ -177,7 +188,8 @@ public struct PairingConnectionFlow: Sendable {
         for endpoint in endpoints {
             do {
                 let exchange = try await requestWithTimeout(
-                    request, endpoint: endpoint, pinnedFingerprint: pinnedFingerprint, now: now
+                    request, endpoint: endpoint, pinnedFingerprint: pinnedFingerprint,
+                    timeout: attemptTimeout, now: now
                 )
                 return .init(sentAt: exchange.sentAt, response: exchange.response, endpoint: endpoint)
             } catch let error as PairingTransportError {
@@ -213,9 +225,11 @@ public struct PairingConnectionFlow: Sendable {
         _ request: PairingWireRequest,
         endpoint: PairingConnectionEndpoint,
         pinnedFingerprint: String,
+        timeout: Duration,
         now: @escaping @Sendable () -> Duration
     ) async throws -> PairingExchange {
-        try await withThrowingTaskGroup(of: PairingAttemptOutcome.self) { group in
+        let deadline = now() + timeout
+        return try await withThrowingTaskGroup(of: PairingAttemptOutcome.self) { group in
             group.addTask {
                 .response(try await sender.exchange(
                     request,
@@ -224,8 +238,9 @@ public struct PairingConnectionFlow: Sendable {
                     now: now
                 ))
             }
-            group.addTask {
-                try await Task.sleep(for: attemptTimeout)
+            group.addTask { [sleepUntil] in
+                if let sleepUntil { try await sleepUntil(deadline) }
+                else { try await Task.sleep(for: timeout) }
                 return .timedOut
             }
             guard let first = try await group.next() else { throw PairingTransportError.connectionFailed }

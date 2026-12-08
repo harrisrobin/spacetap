@@ -107,9 +107,21 @@ final class SpacemanHealthPresentation {
     private var modeExpiryTask: Task<Void, Never>?
     private var remoteExpiryTasks: [String: Task<Void, Never>] = [:]
     private var workspaceReplyWaiters: [UUID: AsyncStream<Void>.Continuation] = [:]
+    /// Held requests waiting for something the panel would show differently.
+    private var heldReplyWaiters: [UUID: AsyncStream<Void>.Continuation] = [:]
+    /// The last reply sent to each iPad, health or tap, and when. A held
+    /// request is compared with it when it names it as what the panel shows.
+    var shownReplies: [String: (reply: RemoteHealthReply, sentAt: Duration)] = [:]
+    /// Leaves out a map too large to send, given the reply and, for a tap, its
+    /// outcome. The pairing service sets it; it applies again on the wire.
+    var replyBound: (RemoteHealthReply, TapOutcome?) -> RemoteHealthReply = { reply, _ in reply }
     let sessionID = UUID()
     private let mapReader: (any LiveMapReading)?
     private var mapReadTask: Task<Void, Never>?
+    /// A change arrived during a read: exactly one more read follows it.
+    private var mapReadQueued = false
+    private let stateWatch: (any SpacemanChangeWatching)?
+    private var stateWatchTask: Task<Void, Never>?
     private var mapRevision: UInt64 = 0
     var currentMap: LiveMapUpdate?
     private var currentIconSources: [String: URL] = [:]
@@ -156,8 +168,10 @@ final class SpacemanHealthPresentation {
         session: any WorkspaceMapSessionSource,
         iconRenderer: any AppIconRendering = WorkspaceAppIconRenderer(),
         tapCommands: (any SpacemanTapCommanding)? = nil,
-        tapObserver: (any TapObserving)? = nil
+        tapObserver: (any TapObserving)? = nil,
+        stateWatch: (any SpacemanChangeWatching)? = nil
     ) {
+        self.stateWatch = stateWatch
         self.tapCommands = tapCommands
         self.tapObserver = tapObserver
         self.iconRenderer = iconRenderer
@@ -173,6 +187,7 @@ final class SpacemanHealthPresentation {
 
     deinit {
         pollingTask?.cancel()
+        stateWatchTask?.cancel()
         workspaceDeadlineTask?.cancel()
         modeExpiryTask?.cancel()
         remoteExpiryTasks.values.forEach { $0.cancel() }
@@ -201,18 +216,22 @@ final class SpacemanHealthPresentation {
     func remoteHealthRequested(
         requestID: UInt64,
         observerID: String,
-        heldMap: SnapshotVersion? = nil
+        heldMap: SnapshotVersion? = nil,
+        hold: HealthHold? = nil
     ) async -> RemoteHealthReply {
         let now = await clock.now()
         // The same lock and console-session check that masks the Mac's map window.
-        if await session.isAvailable() {
-            if macLocked { sessionUnlocked(at: now) }
-        } else {
-            sessionLocked()
-        }
+        await checkSession(at: now)
         renewRemoteDemand(observerID, at: now)
+        // A request is held only against the reply its panel shows. Without
+        // that, or a reply the Mac remembers sending under its ID, it is
+        // answered at once like a request from a panel before held requests.
+        if let hold, let shown = shownReplies[observerID], shown.reply.requestID == hold.shownReply {
+            let reply = await heldReply(requestID: requestID, heldMap: heldMap, arrivedAt: now, until: now + hold.wait, shown: shown)
+            return sent(reply, to: observerID, at: await clock.now())
+        }
         if macLocked {
-            return remoteReply(requestID: requestID, heldMap: heldMap, at: now)
+            return sent(remoteReply(requestID: requestID, heldMap: heldMap, at: now), to: observerID, at: now)
         }
         if let observedAt = workspaceObservedAt {
             let age = now - observedAt
@@ -222,7 +241,75 @@ final class SpacemanHealthPresentation {
         }
         // The iPad anchors these durations at request send. Keep that reference
         // even when a scheduled observation completes during this exchange.
-        return remoteReply(requestID: requestID, heldMap: heldMap, at: now)
+        return sent(remoteReply(requestID: requestID, heldMap: heldMap, at: now), to: observerID, at: now)
+    }
+
+    /// Holds a reply until it would change what the panel shows from `shown`,
+    /// or until `holdEnd`. Its evidence is measured when it is sent, and it
+    /// says how long it was held, so the iPad anchors that evidence after the hold.
+    private func heldReply(
+        requestID: UInt64,
+        heldMap: SnapshotVersion?,
+        arrivedAt: Duration,
+        until holdEnd: Duration,
+        shown: (reply: RemoteHealthReply, sentAt: Duration)
+    ) async -> RemoteHealthReply {
+        while true {
+            let now = await clock.now()
+            // Compared as it would leave the Mac: a map too large to send is
+            // not something the iPad can be given, so it wakes nothing.
+            let candidate = replyBound(remoteReply(requestID: requestID, heldMap: heldMap, at: now), nil)
+            if now >= holdEnd || candidate.changesPanel(from: shown.reply, shownAge: now - shown.sentAt) { break }
+            // Fresh evidence coming within a second of running out on either
+            // side can change the comparison with nothing else happening.
+            let shownChange = shown.reply.nextFactsChange(after: now - shown.sentAt).map { shown.sentAt + $0 }
+            let candidateChange = candidate.nextFactsChange(after: .zero).map { now + $0 }
+            let nextCheck = [holdEnd, shownChange, candidateChange].compactMap(\.self).min() ?? holdEnd
+            await waitForHeldReplyChange(until: nextCheck)
+        }
+        // A lock during the hold hides the map in this very reply.
+        let sentAt = await clock.now()
+        await checkSession(at: sentAt)
+        let reply = remoteReply(requestID: requestID, heldMap: heldMap, at: sentAt)
+        return reply.held(for: sentAt - arrivedAt)
+    }
+
+    private func checkSession(at now: Duration) async {
+        if await session.isAvailable() {
+            if macLocked { sessionUnlocked(at: now) }
+        } else {
+            sessionLocked()
+        }
+    }
+
+    /// Bounds the reply as the wire will, and records it as what this iPad was
+    /// last sent, so its next held request can be compared with it.
+    func sent(
+        _ reply: RemoteHealthReply, to observerID: String, at sentAt: Duration, outcome: TapOutcome? = nil
+    ) -> RemoteHealthReply {
+        let bounded = replyBound(reply, outcome)
+        if hasRemoteWatcher(observerID) { shownReplies[observerID] = (bounded, sentAt) }
+        return bounded
+    }
+
+    private func waitForHeldReplyChange(until deadline: Duration) async {
+        let id = UUID()
+        let (events, wake) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        heldReplyWaiters[id] = wake
+        let timeout = Task { [clock] in
+            try? await clock.sleep(until: deadline)
+            wake.finish()
+        }
+        defer {
+            timeout.cancel()
+            heldReplyWaiters[id] = nil
+        }
+        for await _ in events { return }
+    }
+
+    /// Something a reply carries may have changed: held requests look again.
+    private func heldReplyStateChanged() {
+        for waiter in heldReplyWaiters.values { waiter.yield() }
     }
 
     private func waitForUpcomingObservation(until deadline: Duration) async {
@@ -248,8 +335,27 @@ final class SpacemanHealthPresentation {
     }
 
     private func remoteWatcherLeft(_ observerID: String) {
+        shownReplies[observerID] = nil
         surfaceClosed(.remote(observerID))
-        if !hasRemoteWatcher { mapWatchStartedAt = nil }
+        if !hasRemoteWatcher {
+            mapWatchStartedAt = nil
+            mapReadQueued = false
+            stateWatchTask?.cancel()
+            stateWatchTask = nil
+        }
+    }
+
+    /// While an iPad watches, a change to Spaceman's state file reads the map
+    /// at once. The 3-second check stays beside it as a safety net.
+    private func startStateWatch() {
+        guard let stateWatch, stateWatchTask == nil else { return }
+        let changes = stateWatch.changes()
+        stateWatchTask = Task { [weak self] in
+            for await _ in changes {
+                guard let self, !Task.isCancelled else { return }
+                self.startMapRead(sharing: nil)
+            }
+        }
     }
 
     func renewRemoteDemand(_ observerID: String, at now: Duration) {
@@ -264,6 +370,7 @@ final class SpacemanHealthPresentation {
                 mapWatchHasResult = false
             }
             openSurfaces.insert(surface)
+            startStateWatch()
             if shouldStartPolling { probe() }
             // A new watch reads the map right away rather than waiting for the
             // next scheduled health check to share its live state.
@@ -334,7 +441,8 @@ final class SpacemanHealthPresentation {
             mode: mode,
             map: map,
             mapUpdate: mapUpdate,
-            macLocked: macLocked
+            macLocked: macLocked,
+            holdsRequests: true
         )
     }
 
@@ -343,12 +451,14 @@ final class SpacemanHealthPresentation {
     func sessionLocked() {
         guard !macLocked else { return }
         macLocked = true
+        mapReadQueued = false
         mapLockGeneration += 1
         currentMap = nil
         currentEvidence = LiveMapEvidence()
         rememberedWindows = [:]
         currentIconSources = [:]
         mapReadAt = nil
+        heldReplyStateChanged()
     }
 
     /// An icon only for a key in the current map, so a paired iPad cannot use
@@ -366,6 +476,7 @@ final class SpacemanHealthPresentation {
     /// Unlocking starts the watch over with an immediate fresh read.
     func sessionUnlocked(at now: Duration) {
         macLocked = false
+        heldReplyStateChanged()
         guard hasRemoteWatcher else { return }
         mapWatchStartedAt = now
         mapWatchHasResult = false
@@ -373,11 +484,16 @@ final class SpacemanHealthPresentation {
     }
 
     /// Map reads run only while an iPad is watching, never for the Mac menu or
-    /// map window, and never two at once. A reply always answers from the last
-    /// finished read, so a stalled read cannot hold one up.
+    /// map window, and never two at once: a reason to read that arrives during
+    /// a read queues exactly one more, however many arrive. A reply always
+    /// answers from the last finished read, so a stalled read cannot hold one up.
     @discardableResult
     private func startMapRead(sharing liveState: SpacemanLiveState?) -> Bool {
-        guard let mapReader, mapReadTask == nil, hasRemoteWatcher, !macLocked else { return false }
+        guard let mapReader, hasRemoteWatcher, !macLocked else { return false }
+        guard mapReadTask == nil else {
+            mapReadQueued = true
+            return false
+        }
         let lockGeneration = mapLockGeneration
         let ticket = nextMapReadTicket()
         mapReadTask = Task { [weak self, clock, session] in
@@ -401,6 +517,10 @@ final class SpacemanHealthPresentation {
         openSurfaces.contains { if case .remote = $0 { true } else { false } }
     }
 
+    private func hasRemoteWatcher(_ observerID: String) -> Bool {
+        openSurfaces.contains(.remote(observerID))
+    }
+
     private func mapReadFinished(
         _ result: LiveMapRead?,
         at finishedAt: Duration,
@@ -414,6 +534,11 @@ final class SpacemanHealthPresentation {
         // A read that overlapped a lock is discarded, whatever it found.
         if !locked, lockGeneration == mapLockGeneration {
             recordMapRead(result, at: finishedAt, ticket: ticket)
+        }
+        heldReplyStateChanged()
+        if mapReadQueued {
+            mapReadQueued = false
+            startMapRead(sharing: nil)
         }
     }
 
@@ -445,6 +570,7 @@ final class SpacemanHealthPresentation {
         rememberedWindows = rememberedWindows.filter { _, remembered in
             remembered.replacedAt.map { finishedAt < $0 + .seconds(10) } ?? true
         }
+        heldReplyStateChanged()
     }
 
     private func milliseconds(until deadline: Duration, from now: Duration) -> Int64 {
@@ -592,6 +718,8 @@ final class SpacemanHealthPresentation {
     }
 
     private func publishStatus() {
+        // Every change to workspace or mode evidence comes through here.
+        defer { heldReplyStateChanged() }
         if let explicitMode {
             status = .spacemanMode(explicitMode)
         } else if workspaceObservedAt != nil {

@@ -70,7 +70,7 @@ func healthTLSRoundTrip() async throws {
     let identity = try MacTLSIdentityStore(service: service, useDataProtectionKeychain: false).loadOrCreate()
     let sessionID = UUID()
     let listener = try PairingTLSListener(identity: identity.identity) { request in
-        guard case let .health(deviceID, credential, requestID, _) = request,
+        guard case let .health(deviceID, credential, requestID, _, _) = request,
               deviceID == "ipad-1", credential.value == "test-credential" else {
             return .rejected(.credentialRejected)
         }
@@ -168,7 +168,7 @@ func mapSizedReplyRoundTrip() async throws {
     let update = LiveMapUpdate(version: .init(sessionID: sessionID, revision: 1), map: map)
     #expect(try JSONEncoder().encode(update).count > PairingWireLimits.request)
     let listener = try PairingTLSListener(identity: identity.identity) { request in
-        guard case let .health(_, _, requestID, heldMap) = request, heldMap == nil else {
+        guard case let .health(_, _, requestID, heldMap, _) = request, heldMap == nil else {
             return .rejected(.invalidRequest)
         }
         return .health(macID: identity.macID, macName: "Test Mac", reply: .init(
@@ -277,7 +277,7 @@ func tapTLSRoundTrip() async throws {
     let listener = try PairingTLSListener(identity: identity.identity) { request in
         await MacPairingService.respond(
             to: request, authority: authority, macID: identity.macID, macName: "Test Mac",
-            health: { requestID, _, _ in .init(requestID: requestID, sessionID: sessionID, workspace: .checking, mode: .unknown) },
+            health: { requestID, _, _, _ in .init(requestID: requestID, sessionID: sessionID, workspace: .checking, mode: .unknown) },
             icon: { _ in nil },
             tap: { tap, deviceID in
                 await received.record(tap, deviceID)
@@ -310,6 +310,57 @@ func tapTLSRoundTrip() async throws {
     #expect(reply.mapUpdate == update)
     #expect(await received.taps.map(\.0) == [tap])
     #expect(await received.taps.map(\.1) == ["ipad-1"])
+}
+
+@MainActor
+@Test("a held health request crosses pinned TLS and is answered when the map changes", .timeLimit(.minutes(1)))
+func heldHealthTLSRoundTrip() async throws {
+    let service = "org.spacetap.tests.held-identity.\(UUID().uuidString)"
+    defer { try? KeychainDataStore(service: service, useDataProtectionKeychain: false).removeAll() }
+    let identity = try MacTLSIdentityStore(service: service, useDataProtectionKeychain: false).loadOrCreate()
+    let authority = PairingAuthority()
+    let invitation = await authority.createInvitation(host: "127.0.0.1", port: 1, fingerprint: identity.fingerprint)
+    let credential = try await authority.redeem(
+        invitationSecret: invitation.secret, device: .init(id: "ipad-1", name: "Desk iPad"),
+        recoveryCredential: .init(value: "recovery")
+    )
+    let desk = try await WatchedDesk(observerID: "ipad-1")
+    defer { desk.health.remoteAccessRevoked(observerID: "ipad-1") }
+    let health = desk.health
+    let listener = try PairingTLSListener(identity: identity.identity) { request in
+        await MacPairingService.respond(
+            to: request, authority: authority, macID: identity.macID, macName: "Test Mac",
+            health: { requestID, observerID, heldMap, hold in
+                await health.remoteHealthRequested(requestID: requestID, observerID: observerID, heldMap: heldMap, hold: hold)
+            },
+            icon: { _ in nil },
+            tap: { _, _ in fatalError("no tap") }
+        )
+    }
+    let port = try await listener.start()
+    defer { listener.cancel() }
+
+    let response = Task {
+        try await PairingTLSClient().request(
+            .health(deviceID: "ipad-1", credential: credential, requestID: 3, heldMap: desk.held, hold: HealthHold(shownReply: 2)),
+            host: "127.0.0.1", port: port, pinnedFingerprint: identity.fingerprint
+        )
+    }
+    await desk.clock.waitForSleeper(deadline: .seconds(2))
+    await desk.startScheduledCheck()
+    await desk.source.completeHealthProbe()
+    await desk.reader.waitForRead(count: 3)
+    await desk.reader.finishRead(with: testMap(onScreen: "2"))
+
+    guard case let .health(macID, _, reply) = try await response.value else {
+        Issue.record("Expected a health reply")
+        return
+    }
+    #expect(macID == identity.macID)
+    #expect(reply.requestID == 3)
+    #expect(reply.holdsRequests)
+    #expect(reply.heldMilliseconds == 1_500)
+    #expect(reply.mapUpdate?.map == testMap(onScreen: "2"))
 }
 
 private actor TapRecorder {

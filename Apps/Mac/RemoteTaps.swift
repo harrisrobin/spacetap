@@ -98,7 +98,11 @@ nonisolated protocol TapObserving: Sendable {
 
 /// Runs tap commands and observations against the installed Spaceman.
 nonisolated struct InstalledSpacemanTapDriver: SpacemanTapCommanding, TapObserving {
+    /// Commands keep going through the command line, exactly as before.
     private let cli = SpacemanCLI()
+    /// Reads go over the control socket, one at a time, like every other read.
+    var control: SpacemanControl = .installed
+    var reader = InstalledSpacemanMapReader()
 
     @concurrent
     func run(_ command: SpacemanTapCommand) async throws {
@@ -107,19 +111,19 @@ nonisolated struct InstalledSpacemanTapDriver: SpacemanTapCommanding, TapObservi
 
     @concurrent
     func baseline() async throws -> TapBaseline {
-        let lastError = try self.lastError()
-        return TapBaseline(lastError: lastError, live: TapLiveView(debugJSON: try cli.run(["ctl", "debug"])))
+        let lastError = try await self.lastError()
+        return TapBaseline(lastError: lastError, live: TapLiveView(debugJSON: try await control.query(.debug)))
     }
 
     @concurrent
     func observe() async throws -> TapObservation {
-        let debug = try cli.run(["ctl", "debug"])
-        let read = try await InstalledSpacemanMapReader().readMap(sharing: SpacemanLiveState(debugJSON: debug))
-        return TapObservation(read: read, lastError: try lastError())
+        let debug = try await control.query(.debug)
+        let read = try await reader.readMap(sharing: SpacemanLiveState(debugJSON: debug))
+        return TapObservation(read: read, lastError: try await lastError())
     }
 
-    private func lastError() throws -> String? {
-        let status = try JSONSerialization.jsonObject(with: try cli.run(["ctl", "status"])) as? [String: Any]
+    private func lastError() async throws -> String? {
+        let status = try JSONSerialization.jsonObject(with: try await control.query(.status)) as? [String: Any]
         return status?["last_error"] as? String
     }
 }
@@ -160,17 +164,21 @@ extension SpacemanHealthPresentation {
             sessionLocked()
         }
         renewRemoteDemand(observerID, at: now)
-        if macLocked {
-            return (.notReady, remoteReply(requestID: tap.requestID, heldMap: tap.heldMap, at: now))
+        func answer(_ outcome: TapOutcome, at instant: Duration) -> (TapOutcome, RemoteHealthReply) {
+            (outcome, sent(
+                remoteReply(requestID: tap.requestID, heldMap: tap.heldMap, at: instant),
+                to: observerID, at: instant, outcome: outcome
+            ))
         }
+        if macLocked { return answer(.notReady, at: now) }
         // A repeated tap never runs again. This comes before the Ready and
         // target checks on purpose: a repeat gets the first tap's outcome,
         // not a verdict on a map the first tap has since changed.
         switch taps[observerID]?[tap.tapID] {
         case .running:
-            return (.switchUnconfirmed, remoteReply(requestID: tap.requestID, heldMap: tap.heldMap, at: now))
+            return answer(.switchUnconfirmed, at: now)
         case let .finished(outcome):
-            return (outcome, remoteReply(requestID: tap.requestID, heldMap: tap.heldMap, at: now))
+            return answer(outcome, at: now)
         case nil:
             break
         }
@@ -187,7 +195,7 @@ extension SpacemanHealthPresentation {
 
         let answeredAt = await clock.now()
         if !(await session.isAvailable()) { sessionLocked() }
-        return (outcome, remoteReply(requestID: tap.requestID, heldMap: tap.heldMap, at: answeredAt))
+        return answer(outcome, at: answeredAt)
     }
 
     /// Checks the tap, passes at most one command to Spaceman, and watches for its result.

@@ -10,11 +10,13 @@ How the iPad panel looks, lays itself out and moves. What a **tap** does and wha
 
 The pictures come from a web prototype, so they fix layout, colour and motion. The native panel uses the system font and system controls and tunes the last of the feel on a real iPad. [Pictures of the built panel](#the-built-panel), drawn from test fixtures, are at the end of this page.
 
+The agent console, names, titles and moving a tile were designed later, from a second prototype. Their pictures sit with their sections: [Agent console](#agent-console), [Names and titles](#names-and-titles), [Moving a tile](#moving-a-tile) and [Last lines and asks](#last-lines-and-asks). Until one of them is built, its section is the target and not a description.
+
 ## What it is for
 
 The panel sits beside a Mac all day. Its owner glances at it while typing and reaches over to tap. Four rules follow, and they settle any question this page leaves open.
 
-1. **One signal says what is on screen.** A mint outline, once per display. Nothing else uses mint as an outline.
+1. **One signal says what is on screen.** A mint outline, once per display. Nothing else uses mint as an outline. The one exception is the card a held tile would land on, and only while the tile is held.
 2. **The panel is the desk in miniature.** A card has the shape of its display, and a tile sits where its window sits.
 3. **Nothing moves unless the desk changed.** Card sizes are fixed for a panel width. Cards never reorder, resize or scroll on their own.
 4. **Quiet while everything is fine.** Colour and movement appear only when something needs the owner.
@@ -25,6 +27,7 @@ The panel sits beside a Mac all day. Its owner glances at it while typing and re
 - **A group per display,** in the Mac's order. Its heading is a small outline in the display's shape, then the display's name.
 - **Workspace cards,** in the Mac's order. A workspace gets a card when it has tiles, is on screen, or its tile details are unavailable. A card is a 44 point header over a diagram. The header shows the workspace's label and its markers and is the target that selects the workspace. The diagram is the display in miniature, and each tile in it is the target that selects that window.
 - **The empty line,** below a display's cards: the word “Empty”, then the labels of its workspaces with no tiled windows that are not on screen. A label that accepts taps is a button. A **view only** label is plain text.
+- **The agent console,** below the map whenever the Mac reports **agents**: a card at 900 points and wider, one bar otherwise. The map ends where it begins.
 
 ## Colour
 
@@ -160,12 +163,89 @@ With Reduce Motion on there is no shrinking, rising, pulsing or travelling. The 
 
 While the panel is the active scene and shows an undimmed map, the iPad does not auto-lock. A dimmed or hidden map, or leaving the foreground, restores normal auto-lock.
 
+## Agent console
+
+![The panel full screen with five agents listed under the map, one of them waiting, and an amber mark on the window that holds them](design/console/console-wide.png)
+
+![At 375 points: the console as one bar, and the sheet it opens](design/console/console-narrow.png)
+
+The console lists the Mac's **agents**. It is absent when there are none, and the map takes the whole panel.
+
+- **Wide** (the panel is 900 points or wider, with any number of displays): a card pinned to the bottom, inset by the margin and 16 points above the bottom edge. The map ends 12 points above it. The card has 6 points of padding at its sides and bottom, and its header and rows have 10 points inside them.
+- **Header:** 44 points. “Agents” at 14 point semibold in secondary text. Opposite it the summary at 12 point semibold: the counts that are not zero, in the order waiting, failed, done, each in its state's colour, with a middle dot between them (“1 waiting · 1 done”). When all three are zero, the number of agents in tertiary text (“5 agents”).
+- **Rows:** 46 points tall with a 12 point radius, 2 points apart, in two equal columns 8 points apart. Rows fill the first column and then the second. Each column holds half the agents, rounded up, and at most 5. With more than 10 agents the rows scroll.
+- **A row:** an 8 point dot, 10 points, then the group at 14 point semibold in the text colour, a middle dot and the name at 14 point medium in tertiary text, the message at 12.5 points on one line cut at the end, and the age at 12 points with tabular digits in tertiary text: “now” under a minute, then “4m”, “2h”, “3d”.
+- **Narrow** (under 900 points, and at accessibility text sizes at any width): one bar 52 points tall with a 16 point radius, inset by the margin and 12 points above the bottom edge. It shows the most urgent state's dot and count in that state's colour, the number of agents in secondary text, and an up chevron. It opens a system sheet with the same rows in one column. The picture shows the sheet with an **ask**, which arrives with answers.
+- **A row is a button** when its agent has a tile that takes taps. A tap is a **jump**, with the press feedback and the pending look of a tile.
+
+| State | Dot | Message |
+| --- | --- | --- |
+| working, or none | text colour at 20% | secondary text |
+| waiting | amber, with a 4 point halo of amber at 16% | amber |
+| failed | red, with a 4 point halo of red at 16% | red |
+| done | text colour | secondary text |
+
+**Marks on tiles.** A tile whose window shows agents takes the most urgent state among them: waiting, then failed, then done. Working and none draw nothing.
+
+- Waiting and failed: a 1.5 point ring inside the tile in the state's colour at 75%. On the focused tile it takes the place of the focus ring, and the focused colour and white name still show focus. Done has no ring.
+- Under the tile's name, a 6 point dot and the count and state at 10.5 point semibold in the state's colour: “1 waiting”, “2 failed”, “1 done”.
+- A tile that shows no name gets an 8 point dot instead, 7 points in from its top trailing corner.
+
+**Not updating.** When the Mac has heard nothing from a source for 6 seconds, the console fades to 45%, its summary reads “Not updating” in amber, its rows stop being buttons and the marks leave the tiles.
+
+**Motion.** A state change cross-fades its dot, message and mark in 200 ms. Rows never reorder. A new row fades in over 200 ms and a row that leaves fades out. Nothing travels.
+
+## Names and titles
+
+![Titles turned on: each window of an app with two or more windows shows its own title](design/console/window-titles.png)
+
+- **Workspace name:** after the label in a card's header, 13 point semibold in secondary text (12 point at compact widths), on one line. When the header runs out of room the name is cut at the end, before “On screen” becomes a dot. The empty line shows labels only.
+- **Naming:** holding a card's header for half a second opens a system alert titled with the workspace (“Workspace 2”), a text field holding the current name, Save, Cancel, and Remove Name when there is one. A quick touch still selects the workspace.
+- **Window title:** takes the place of the app's name under the icon, wherever a name would show. 11.5 point semibold, centred, with 7 points clear on each side. Up to 2 lines on a tile at least 96 points tall, otherwise 1, cut at the end. A window with no title keeps its app's name. Only an app with two or more windows on the map shows titles.
+
+## Moving a tile
+
+![A tile held over another card: its old place dashed, the other tiles dimmed, the card under it ringed in mint and marked “Move here”, and empty numbers shown as chips](design/console/move-drag.png)
+
+![After the drop: the window in its new card, and “Moved Safari to 4” with Undo in the top bar](design/console/move-done.png)
+
+These two pictures show the console with a detail pane, which comes later than moving.
+
+- **Lift:** the system drag. A tile lifts after the system's hold, or at once with a pointer, and a quick touch is still a **tap**. A **window unavailable** tile does not lift. Nothing lifts while the status is not **Ready**, or when the Mac's Spaceman cannot move a window by name.
+- **In flight:** the lifted tile is at 106% on the pressed tile colour, with a shadow of black at 60%, 22 points down and 44 points soft, and a 1 point edge of white at 14%. Its old place keeps a 1.5 point dashed outline of white at 20%. Every other tile is at 55% and every card header at 75%.
+- **Where it can land:** any other workspace's card, and any label on an empty line. While a tile is held, empty-line labels show as chips with a 10 point radius on white at 6%.
+- **Under the finger:** a card takes `#0F211C`, a 2 point mint ring, “Move here” in mint where “On screen” sits, and its own tiles at 80%. An empty-line chip takes mint at 20% and a mint label. The tile's own card shows nothing. A drop anywhere else puts the tile back.
+- **Scrolling:** the map scrolls while the finger is within 60 points of its top or bottom edge.
+- **After the drop:** the tile shows the pending tile colour in its old place until the Mac answers. Nothing is drawn in the new place until the Mac has seen the window there.
+- **Moved:** a capsule in the middle of the top bar, 44 points tall on the tile colour: “Moved Safari to 4” at 14 point medium, with the app and the workspace semibold, then Undo in mint semibold. Undo's target is the capsule's full height and at least 44 points wide. The capsule leaves after 8 seconds or when Undo is pressed. Under 500 points it sits 8 points below the top bar, centred, which no picture shows.
+- **Any other outcome:** its words show in the status control for 5 seconds, in the tones a tap's outcomes use: “Move unconfirmed” and “Target changed” in amber, “Move failed” in red.
+- **Move to:** holding a tile without dragging shows a system menu with “Move to” and the workspaces by display, a named one as “2 Research”, the tile's own workspace disabled. A crowded card offers “Move to” on each row of its window list.
+- **Reduce Motion:** the lifted tile keeps its size.
+
+## Last lines and asks
+
+![The console with a detail pane: the list, the selected agent's last lines, and its ask with Deny and Allow](design/console/console-detail.png)
+
+Both are off until the owner turns them on in the Mac companion. With either one on, the wide console is two panes, 292 points tall and 12 points apart.
+
+- **List pane:** 400 points wide, with the same rows in one column. The selected row sits on the tile colour.
+- **Detail pane:** a 44 point header with the agent's group and name and, opposite, “Jump to it” with an arrow: 36 points tall, a 12 point radius and a hairline edge, in a 44 point target. Below it the **last lines** in 12 point monospaced type with a line height of 1.55, in secondary text, wrapped, the newest at the bottom and older lines cut off at the top. With last lines off, the agent's message sits there instead.
+- **Selection:** a tap on a row selects it. Until the owner has picked a row, the selection follows the most urgent agent.
+- **An ask:** a card at the foot of the detail pane with a 12 point radius, on amber at 7% with a 1 point ring of amber at 32%. Its label in 11 point bold capitals in amber (“RUN A COMMAND”), then the request in 12.5 point monospaced type, wrapped. Deny on the tile colour and Allow in mint with `#062019` text, each 44 points tall with a 14 point radius and 14 point semibold type.
+- **In the sheet:** a tap on a row opens it in place: its last lines, then the ask with Deny, “Jump to it” and Allow in one row of equal buttons.
+- **Too long:** when the request does not fit in 8 lines in the card or 10 in the sheet, or the Mac could not send all of it, there is no Allow. The card says “Too long to answer here” in secondary text under the first lines and offers Deny and “Jump to it”.
+- **Waking:** Allow and Deny appear at 40% and refuse presses for 0.6 seconds, then fade to full in 250 ms.
+- **After an answer:** the card fades out in 200 ms. When the ask was already gone, “Already answered” shows in the status control for 5 seconds.
+
 ## Accessibility
 
 - **Targets** are never under 44 by 44 points.
 - **VoiceOver** reads a display's name as a heading, then each card's header as a button with its markers (“Workspace 4, On screen”), each tile with its workspace, app, position and state, then the empty line. A crowded card's diagram reads as a button that opens its window list. A view-only header or label reads “View only” and dimmed. A map in doubt reads “Out of date” on every element.
 - **Text size:** type follows the owner's setting. A card's diagram keeps its size and its header grows with the label. At accessibility sizes tile names hide, “On screen” becomes the dot, and Previous Workspace shows its arrow alone.
 - **Colour is never the only signal:** on screen is also a thicker outline and words or a dot, and every status has words.
+- **Agents:** the console reads as a group named “Agents” with its summary. A row reads its group and name, state, message and age (“api, auth. Waiting. Wants to run a command. 1 minute ago”). A marked tile adds its count (“1 agent waiting”). An ask reads its label and the whole request before its buttons.
+- **Names, titles and moves:** a named card's header reads “Workspace 2, Research” and offers Rename as an action. A tile with a title reads its app, then the title. Every tile that can move offers “Move to” as an action, so no move needs a drag.
+- **Agent states have words too:** in the row, in the summary, and under a marked tile's name. The corner dot on a small tile is backed by the bar's count.
 
 ## The built panel
 

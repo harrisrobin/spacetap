@@ -29,7 +29,8 @@ private final class CompanionDelegate: NSObject, NSApplicationDelegate, NSMenuDe
         mapReader: InstalledSpacemanMapReader(),
         session: CurrentMacSessionSource(),
         tapCommands: InstalledSpacemanTapDriver(),
-        tapObserver: InstalledSpacemanTapDriver()
+        tapObserver: InstalledSpacemanTapDriver(),
+        stateWatch: SpacemanFolderWatch.installed
     )
     private lazy var workspaceMap = WorkspaceMapWindowController(
         source: InstalledSpacemanSnapshotSource(),
@@ -38,8 +39,10 @@ private final class CompanionDelegate: NSObject, NSApplicationDelegate, NSMenuDe
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         do {
-            pairing = try MacPairingService { [health] requestID, observerID, heldMap in
-                await health.remoteHealthRequested(requestID: requestID, observerID: observerID, heldMap: heldMap)
+            pairing = try MacPairingService { [health] requestID, observerID, heldMap, hold in
+                await health.remoteHealthRequested(
+                    requestID: requestID, observerID: observerID, heldMap: heldMap, hold: hold
+                )
             } iconProvider: { [health] iconKey in
                 await health.appIconRequested(iconKey: iconKey)
             } tapProvider: { [health] tap, observerID in
@@ -49,6 +52,12 @@ private final class CompanionDelegate: NSObject, NSApplicationDelegate, NSMenuDe
                 health.remoteAccessRevoked(observerID: observerID)
             }
         } catch { pairing = nil }
+        if let pairing {
+            let macID = pairing.macID, macName = pairing.macName
+            health.replyBound = { reply, outcome in
+                MacPairingService.bounded(reply, macID: macID, macName: macName, outcome: outcome)
+            }
+        }
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         item.button?.image = NSImage(systemSymbolName: "ipad", accessibilityDescription: "Space Tap")
 

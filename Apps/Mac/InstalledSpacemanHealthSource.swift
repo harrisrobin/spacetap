@@ -1,11 +1,11 @@
 import Foundation
 
 nonisolated struct InstalledSpacemanHealthSource: SpacemanHealthSource {
-    private let cli = SpacemanCLI()
+    var control: SpacemanControl = .installed
 
     @concurrent
     func queryWorkspaceState() async throws -> SpacemanLiveState {
-        let data = try cli.run(["ctl", "debug"])
+        let data = try await control.query(.debug)
         guard
             let object = try JSONSerialization.jsonObject(with: data) as? [String: Any],
             object["active_workspaces"] is [Any],
@@ -18,7 +18,7 @@ nonisolated struct InstalledSpacemanHealthSource: SpacemanHealthSource {
 
     @concurrent
     func queryTilingMode() async throws -> SpacemanTilingModeReport {
-        let data = try cli.run(["ctl", "status"])
+        let data = try await control.query(.status)
         return .init(name: try JSONDecoder().decode(StatusReply.self, from: data).mode)
     }
 }
