@@ -115,6 +115,10 @@ final class SpacemanHealthPresentation {
     let sessionID = UUID()
     private let mapReader: (any LiveMapReading)?
     private var mapReadTask: Task<Void, Never>?
+    /// A change arrived during a read: exactly one more read follows it.
+    private var mapReadQueued = false
+    private let stateWatch: (any SpacemanChangeWatching)?
+    private var stateWatchTask: Task<Void, Never>?
     private var mapRevision: UInt64 = 0
     var currentMap: LiveMapUpdate?
     private var currentIconSources: [String: URL] = [:]
@@ -161,8 +165,10 @@ final class SpacemanHealthPresentation {
         session: any WorkspaceMapSessionSource,
         iconRenderer: any AppIconRendering = WorkspaceAppIconRenderer(),
         tapCommands: (any SpacemanTapCommanding)? = nil,
-        tapObserver: (any TapObserving)? = nil
+        tapObserver: (any TapObserving)? = nil,
+        stateWatch: (any SpacemanChangeWatching)? = nil
     ) {
+        self.stateWatch = stateWatch
         self.tapCommands = tapCommands
         self.tapObserver = tapObserver
         self.iconRenderer = iconRenderer
@@ -178,6 +184,7 @@ final class SpacemanHealthPresentation {
 
     deinit {
         pollingTask?.cancel()
+        stateWatchTask?.cancel()
         workspaceDeadlineTask?.cancel()
         modeExpiryTask?.cancel()
         remoteExpiryTasks.values.forEach { $0.cancel() }
@@ -322,7 +329,25 @@ final class SpacemanHealthPresentation {
     private func remoteWatcherLeft(_ observerID: String) {
         shownReplies[observerID] = nil
         surfaceClosed(.remote(observerID))
-        if !hasRemoteWatcher { mapWatchStartedAt = nil }
+        if !hasRemoteWatcher {
+            mapWatchStartedAt = nil
+            mapReadQueued = false
+            stateWatchTask?.cancel()
+            stateWatchTask = nil
+        }
+    }
+
+    /// While an iPad watches, a change to Spaceman's state file reads the map
+    /// at once. The 3-second check stays beside it as a safety net.
+    private func startStateWatch() {
+        guard let stateWatch, stateWatchTask == nil else { return }
+        let changes = stateWatch.changes()
+        stateWatchTask = Task { [weak self] in
+            for await _ in changes {
+                guard let self, !Task.isCancelled else { return }
+                self.startMapRead(sharing: nil)
+            }
+        }
     }
 
     func renewRemoteDemand(_ observerID: String, at now: Duration) {
@@ -337,6 +362,7 @@ final class SpacemanHealthPresentation {
                 mapWatchHasResult = false
             }
             openSurfaces.insert(surface)
+            startStateWatch()
             if shouldStartPolling { probe() }
             // A new watch reads the map right away rather than waiting for the
             // next scheduled health check to share its live state.
@@ -417,6 +443,7 @@ final class SpacemanHealthPresentation {
     func sessionLocked() {
         guard !macLocked else { return }
         macLocked = true
+        mapReadQueued = false
         mapLockGeneration += 1
         currentMap = nil
         currentEvidence = LiveMapEvidence()
@@ -449,11 +476,16 @@ final class SpacemanHealthPresentation {
     }
 
     /// Map reads run only while an iPad is watching, never for the Mac menu or
-    /// map window, and never two at once. A reply always answers from the last
-    /// finished read, so a stalled read cannot hold one up.
+    /// map window, and never two at once: a reason to read that arrives during
+    /// a read queues exactly one more, however many arrive. A reply always
+    /// answers from the last finished read, so a stalled read cannot hold one up.
     @discardableResult
     private func startMapRead(sharing liveState: SpacemanLiveState?) -> Bool {
-        guard let mapReader, mapReadTask == nil, hasRemoteWatcher, !macLocked else { return false }
+        guard let mapReader, hasRemoteWatcher, !macLocked else { return false }
+        guard mapReadTask == nil else {
+            mapReadQueued = true
+            return false
+        }
         let lockGeneration = mapLockGeneration
         let ticket = nextMapReadTicket()
         mapReadTask = Task { [weak self, clock, session] in
@@ -496,6 +528,10 @@ final class SpacemanHealthPresentation {
             recordMapRead(result, at: finishedAt, ticket: ticket)
         }
         heldReplyStateChanged()
+        if mapReadQueued {
+            mapReadQueued = false
+            startMapRead(sharing: nil)
+        }
     }
 
     func nextMapReadTicket() -> Int {

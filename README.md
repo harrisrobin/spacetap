@@ -18,7 +18,7 @@ The QR code and copied text carry the same invitation. It expires after 5 minute
 
 Space Tap discovers the Mac with Bonjour and falls back to the invitation’s local address. It verifies the Mac’s pinned identity on either route. Allow incoming connections to the companion if the Mac firewall prompts.
 
-Health checks run immediately and every 3 seconds while a panel or Mac menu is visible. **Workspace state stale** means the last successful workspace observation is at least 6 seconds old. **Mac not responding** means the iPad has gone 6 seconds without an authenticated reply. Spaceman’s explicit pause and transition reports have their own 6-second lifetime. Health updates leave the captured Mac workspace map fixed between manual refreshes.
+Health checks run immediately while a panel or Mac menu is visible. The Mac menu checks every 3 seconds. The panel’s request waits at the Mac for up to 2 seconds and is answered the moment something it shows changes, then the panel asks again; with a companion from before this, it polls every 3 seconds. **Workspace state stale** means the last successful workspace observation is at least 6 seconds old. **Mac not responding** means the iPad has gone 6 seconds without an authenticated reply. Spaceman’s explicit pause and transition reports have their own 6-second lifetime. Health updates leave the captured Mac workspace map fixed between manual refreshes.
 
 ## The live map on the iPad
 
@@ -30,7 +30,7 @@ Beside another app or in Slide Over the groups stack, two cards to a row, with i
 
 <img src="docs/design/built/panel-375.png" alt="The panel at 375 points" width="280"> <img src="docs/design/built/panel-320.png" alt="The panel at 320 points" width="240">
 
- It follows the Mac on its own: a workspace switch or focus change made on the Mac keyboard reaches the panel within one 3-second health check. There is nothing to refresh. App icons come from the Mac once and stay cached on the iPad; until one arrives, the tile shows the app’s initial.
+ It follows the Mac on its own: a workspace switch or focus change made on the Mac keyboard reaches the panel within half a second, because the companion watches Spaceman’s state file. With an older companion it takes up to one 3-second health check. There is nothing to refresh. App icons come from the Mac once and stay cached on the iPad; until one arrives, the tile shows the app’s initial.
 
 The status control in the top bar shows a dot in the status’s tone, the Mac’s name (dropped at narrow widths) and the status words: mint for **Ready**, amber when something needs attention, red for **Switch failed**, grey while connecting or locked. VoiceOver reads the whole status, such as “MacBook · Ready”.
 
@@ -42,7 +42,7 @@ The status control in the top bar shows a dot in the status’s tone, the Mac’
 
 **Both workspace modes.** The map is right whether Spaceman's per-display workspaces are on or off, and follows a change of setting or an unplugged display on the next read. With them on, every display lists its own workspaces 1 to 10, so two displays can each show a Workspace 1 with its own **On screen** marker and tiles. Named workspaces stay under their assigned display.
 
-The Mac reads the map only while a paired iPad is watching, and stops 6 seconds after the last iPad stops asking. The Mac’s own **Workspace Map** window is unchanged: it shows a captured map with its capture time and **Refresh**.
+The Mac reads the map, and watches Spaceman’s folder, only while a paired iPad is watching, and stops 6 seconds after the last iPad stops asking. The Mac’s own **Workspace Map** window is unchanged: it shows a captured map with its capture time and **Refresh**.
 
 ## Taps
 
@@ -62,7 +62,7 @@ When a tap does not end that way, one of three labels replaces **Ready** for 5 s
 
 **View only.** With per-display workspaces on, a number in a Spaceman command means the focused display's workspace, so the Mac names a numbered workspace through one of its windows. A numbered workspace with no window is marked **View only** and takes no tap; on the empty line its label is plain text. Named workspaces, and every workspace with the setting off, always take taps. Taps on a display other than the main one, with per-display workspaces on, need a Spaceman build that includes [anomalyco/spaceman#909](https://github.com/anomalyco/spaceman/pull/909); on an older one those taps end **Switch failed** or **Switch unconfirmed** and nothing moves.
 
-Before taps merge, run the [taps desk checklist](docs/physical-ipad-taps-checklist.md) on the physical iPad. Before the card panel merges, run the [design desk checklist](docs/physical-ipad-design-checklist.md).
+Before taps merge, run the [taps desk checklist](docs/physical-ipad-taps-checklist.md) on the physical iPad. Before the faster link merges, run the [faster link desk checklist](docs/physical-ipad-faster-link-checklist.md). Before the card panel merges, run the [design desk checklist](docs/physical-ipad-design-checklist.md).
 
 ## Build and test
 

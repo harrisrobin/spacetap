@@ -204,7 +204,7 @@ enum CaptureFixtures {
 
 /// Spaceman 0.3.9 inputs with per-display workspaces: every display has its
 /// own workspaces 1 to 10, printed with the same numbers.
-enum PerDisplayFixtures {
+nonisolated enum PerDisplayFixtures {
     static let displays = #"[{"id":"main-id","name":"Studio","frame":{"x":0,"y":0,"width":1200,"height":800},"is_main":true},{"id":"side-id","name":"Side","frame":{"x":-800,"y":0,"width":800,"height":600},"is_main":false}]"#
     static let mainOnly = #"[{"id":"main-id","name":"Studio","frame":{"x":0,"y":0,"width":1200,"height":800},"is_main":true}]"#
     static let routes = #"{"workspaces":[{"workspace":1,"monitor":"main"},{"workspace":2,"monitor":"main"},{"workspace":3,"monitor":"main"},{"workspace":4,"monitor":"main"},{"workspace":5,"monitor":"main"},{"workspace":6,"monitor":"main"},{"workspace":7,"monitor":"secondary"},{"workspace":8,"monitor":"secondary"},{"workspace":9,"monitor":"secondary"},{"workspace":10,"monitor":"secondary"},{"workspace":"D","monitor":"Side"}]}"#

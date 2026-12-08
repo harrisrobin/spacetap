@@ -29,7 +29,8 @@ private final class CompanionDelegate: NSObject, NSApplicationDelegate, NSMenuDe
         mapReader: InstalledSpacemanMapReader(),
         session: CurrentMacSessionSource(),
         tapCommands: InstalledSpacemanTapDriver(),
-        tapObserver: InstalledSpacemanTapDriver()
+        tapObserver: InstalledSpacemanTapDriver(),
+        stateWatch: SpacemanFolderWatch.installed
     )
     private lazy var workspaceMap = WorkspaceMapWindowController(
         source: InstalledSpacemanSnapshotSource(),
