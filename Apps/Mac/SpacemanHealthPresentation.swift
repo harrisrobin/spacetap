@@ -173,6 +173,8 @@ final class SpacemanHealthPresentation {
     /// Bumped when titles are turned on or off, so a read already in flight
     /// cannot bring back titles the owner just turned off.
     var titleGeneration = 0
+    /// The publish a change of the titles setting starts; tests await it.
+    var titleSettingPublish: Task<Void, Never>?
     private var sessionWatchTask: Task<Void, Never>?
 
     private(set) var status: SpacemanHealthStatus = .checking {

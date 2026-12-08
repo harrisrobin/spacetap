@@ -136,7 +136,7 @@ extension SpacemanHealthPresentation {
     func windowTitleSettingChanged() {
         titleGeneration += 1
         windowTitles = [:]
-        Task { [weak self, clock] in
+        titleSettingPublish = Task { [weak self, clock] in
             let now = await clock.now()
             guard let self else { return }
             self.publishMap(at: now)
