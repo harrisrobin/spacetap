@@ -107,8 +107,13 @@ extension SpacemanHealthPresentation {
         tapQueue = Task { _ = await work.value }
         let (outcome, undo) = await work.value
         moves[observerID, default: [:]][move.moveID] = .finished(outcome, undo: undo)
-        // An Undo that never reached its plan is admitted no longer.
-        if outcome == .notReady, case let .undo(token) = move.subject { undoGrants[token]?.admitted = false }
+        // An Undo is used up by its run, whatever came of it, so it can never
+        // be replayed. Only one that found the Mac not Ready keeps its token,
+        // admitted no longer: it reached no plan.
+        // Another device's Undo touches nothing: the token is not its to spend.
+        if case let .undo(token) = move.subject, undoGrants[token]?.observerID == observerID {
+            if outcome == .notReady { undoGrants[token]?.admitted = false } else { undoGrants[token] = nil }
+        }
 
         let answeredAt = await clock.now()
         if !(await session.isAvailable()) { sessionLocked() }
@@ -158,7 +163,11 @@ extension SpacemanHealthPresentation {
                 if observation.read.evidence.placements[plan.window] == plan.to {
                     return (.moved, await grantUndo(for: plan, observerID: observerID))
                 }
-                if let baseline, let error = observation.lastError, error != baseline.lastError {
+                // A cycle that moved the window can report that some other
+                // window would not move ("2 window operations failed"): keep
+                // watching, so a sighting of the window still wins.
+                if let baseline, let error = observation.lastError, error != baseline.lastError,
+                   !Self.isWindowOperationsError(error) {
                     return (.moveFailed, nil)
                 }
             case .failure?:

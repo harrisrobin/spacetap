@@ -98,6 +98,13 @@ Note these on the pull request or issue with the results:
     it, if you can do it in time. *Expect* “Move failed” in red or “Move
     unconfirmed” in amber in the status control for 5 seconds, and the map to
     show where the window really is.
+16. **A crowded card.** Put Space Tap beside another app so a card with many
+    windows becomes crowded (its tiles too small to touch; the diagram opens a
+    list of its windows). Open that list.
+    *Expect* its window rows first, each still a one-touch switch, then one
+    **Move to** section with a submenu per window. Move one window from there:
+    *expect* it to move like a drop. The owner chose this layout over a submenu
+    on each row (finding 8 in the review of pull request 78); say here if it does not feel right.
 
 ## Looks
 

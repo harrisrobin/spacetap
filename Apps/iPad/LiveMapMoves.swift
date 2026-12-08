@@ -62,7 +62,12 @@ final class LiveMapMoveState {
     fileprivate(set) var source: Source?
     /// Points a second the map scrolls at right now: negative up, positive down.
     fileprivate(set) var scrollVelocity: CGFloat = 0
-    fileprivate var scrollTask: Task<Void, Never>?
+    fileprivate(set) var scrollTask: Task<Void, Never>?
+    /// Bumped for every scroll loop, so a cancelled loop that ends late
+    /// never forgets the one that replaced it.
+    fileprivate var scrollGeneration = 0
+    /// Scroll loops still running, for tests: never more than one.
+    fileprivate(set) var runningScrollLoops = 0
     /// A drop, or a choice in “Move to”: the tile, where it goes, and its app.
     var onMove: (MoveTile, MoveDestination, String) -> Void = { _, _, _ in }
     /// Shows the action sheet VoiceOver's “Move to” opens.
@@ -204,12 +209,20 @@ extension LiveMapView: LiveMapMoving {
             return
         }
         guard moves.scrollTask == nil else { return }
+        moves.scrollGeneration += 1
+        let generation = moves.scrollGeneration
+        moves.runningScrollLoops += 1
         moves.scrollTask = Task { [weak self] in
+            defer {
+                if let self {
+                    self.moves.runningScrollLoops -= 1
+                    if self.moves.scrollGeneration == generation { self.moves.scrollTask = nil }
+                }
+            }
             while let self, !Task.isCancelled, self.moves.scrollVelocity != 0 {
                 do { try await self.sleepFor(.milliseconds(16)) } catch { return }
                 guard !Task.isCancelled, self.scrollStep(seconds: 0.016) else { break }
             }
-            self?.moves.scrollTask = nil
         }
     }
 

@@ -495,3 +495,55 @@ func movesWindowsIsOptionalOnTheWire() throws {
     let moving = try JSONEncoder().encode(deskMap().movingWindows(true))
     #expect(try JSONDecoder().decode(WorkspaceMap.self, from: moving) == deskMap().movingWindows(true))
 }
+
+@MainActor
+@Test("a move that landed is “Moved” even when Spaceman meanwhile reports that some window would not move", .timeLimit(.minutes(1)))
+func windowOperationsErrorDoesNotFailALandedMove() async throws {
+    let desk = try await movableDesk()
+    defer { desk.finish() }
+    let move = desk.move(notesTo("2"))
+    await desk.observer.waitForObservation(1)
+    await desk.observer.answer(deskMap())
+    await desk.observer.waitForObservation(2)
+    // The cycle reports another window would not move before the state shows Notes in its new place.
+    await desk.observer.answer(deskMap(), lastError: "2 window operations failed")
+    await desk.observer.waitForObservation(3)
+    let landed = deskEvidence(notesOn: "2")
+    await desk.observer.answer(deskMap(notesOn: "2"), windows: landed.windows, lastError: "2 window operations failed", placements: landed.placements)
+    #expect(await move.value.0 == .moved)
+    #expect(await desk.commands.sent.count == 1)
+}
+
+@MainActor
+@Test("an Undo token is used up by every outcome but “not Ready”, so it is never replayed", .timeLimit(.minutes(1)))
+func undoTokenIsUsedUp() async throws {
+    let desk = try await TapDesk.ready(with: deskMap(), evidence: deskEvidence(), capabilities: movable, freshness: .seconds(60))
+    defer { desk.finish() }
+    let token = try await moveNotesToTwo(on: desk, observations: 0, requestID: 3)
+
+    // Spaceman restarts without the command: the Undo answers Target changed and is spent.
+    desk.health.spacemanCapabilitiesChanged([], at: await desk.clock.now())
+    #expect(await desk.move(.undo(token: token), requestID: 4).value.0 == .targetChanged)
+    desk.health.spacemanCapabilitiesChanged(movable, at: await desk.clock.now())
+    #expect(desk.health.undoGrants[token] == nil)
+    #expect(await desk.move(.undo(token: token), requestID: 5).value.0 == .targetChanged)
+    #expect(await desk.commands.sent.count == 1)
+
+    // An Undo that finds the Mac not Ready keeps its token for one sent in time.
+    let paused = try await TapDesk.ready(with: deskMap(), evidence: deskEvidence(), capabilities: movable, freshness: .seconds(60))
+    defer { paused.finish() }
+    let second = try await moveNotesToTwo(on: paused, observations: 0, requestID: 3)
+    await paused.clock.advance(to: .seconds(2))
+    await paused.source.waitForModeProbe(count: 2)
+    await paused.source.replyWithMode("paused")
+    await waitUntil("Spaceman reads as paused") { paused.health.explicitMode == "paused" }
+    #expect(await paused.move(.undo(token: second), requestID: 4).value.0 == .notReady)
+    #expect(paused.health.undoGrants[second]?.admitted == false)
+    await paused.clock.advance(to: .seconds(5))
+    await paused.source.waitForModeProbe(count: 3)
+    await paused.source.replyWithAutomaticMode()
+    await waitUntil("Spaceman reads as automatic again") { paused.health.explicitMode == nil && paused.health.automaticTilingObserved }
+    #expect(await undo(second, on: paused, observations: 2, requestID: 5) == .moved)
+    #expect(paused.health.undoGrants[second] == nil)
+    #expect(await paused.commands.sent.count == 2)
+}

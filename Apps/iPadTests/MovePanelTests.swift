@@ -586,3 +586,54 @@ func dropAfterReadyEndsIsRefused() async throws {
     #expect(refused == 1)
     #expect(!safari.isLiftedAway)
 }
+
+/// The map's scroll steps, released by the test one at a time.
+@MainActor
+private final class ScrollSteps {
+    private var waiting: [CheckedContinuation<Void, Never>] = []
+    var count: Int { waiting.count }
+
+    func sleep() async { await withCheckedContinuation { waiting.append($0) } }
+
+    /// Lets the oldest waiting step go on.
+    func releaseOldest() { if !waiting.isEmpty { waiting.removeFirst().resume() } }
+
+    func releaseAll() { while !waiting.isEmpty { releaseOldest() } }
+}
+
+@MainActor
+@Test("auto-scroll never runs two loops after a cancel and a quick restart", .timeLimit(.minutes(1)))
+func autoScrollRunsOneLoop() async throws {
+    let hosted = try hostedMoveDesk(width: 375)
+    defer { hosted.close() }
+    let map = hosted.panel.liveMap
+    let steps = ScrollSteps()
+    // Each 16 ms step waits for the test, and a cancelled one still has to be let go.
+    map.sleepFor = { _ in await steps.sleep() }
+    let tile = try #require(map.card(forWorkspace: "1", onDisplay: "display-main")?.tileViews.first)
+    map.beginMove(from: tile)
+    let edge = CGPoint(x: 100, y: map.bounds.height - 10)
+    let middle = CGPoint(x: 100, y: map.bounds.height / 2)
+
+    // Loop A starts and waits on its step.
+    map.updateMove(at: edge)
+    await panelCondition { steps.count == 1 }
+    // Away from the edge and straight back: A is cancelled, loop B starts.
+    map.updateMove(at: middle)
+    map.updateMove(at: edge)
+    let loopB = try #require(map.moves.scrollTask)
+    await panelCondition { steps.count == 2 }
+    #expect(map.moves.runningScrollLoops == 2)
+
+    // A's step ends after it was cancelled: it stops, and B stays the loop.
+    steps.releaseOldest()
+    await panelCondition { map.moves.runningScrollLoops == 1 }
+    #expect(map.moves.scrollTask == loopB)
+    map.updateMove(at: edge)
+    #expect(map.moves.scrollTask == loopB)
+    #expect(map.moves.runningScrollLoops == 1)
+
+    map.endMove(droppedAt: nil)
+    steps.releaseAll()
+    await panelCondition { map.moves.runningScrollLoops == 0 }
+}
