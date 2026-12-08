@@ -272,3 +272,32 @@ func rosterOrder() {
     #expect(roster.opaqueID(for: "b") != roster.opaqueID(for: "c"))
     #expect(roster.key(forOpaqueID: roster.opaqueID(for: "a")) == "a")
 }
+
+@MainActor
+@Test("a session or pane that closes mid-stream drops out; the stream goes on and the data never goes stale", .timeLimit(.minutes(1)))
+func rexCarriesOnWhenAReadFails() async throws {
+    let runner = RexFixture.desk()
+    var events = RexAgentSource(runner: runner, sleep: { _ in }).follow().makeAsyncIterator()
+    _ = try await nextReport(&events)
+
+    // The web session closed: Rex no longer answers for it (it exits 3).
+    runner.removeOutput(for: "api call -s session:web session.view")
+    runner.send(RexFixture.viewChanged(session: "session:web"))
+    var report = try await nextReport(&events)
+    #expect(!report.agents.contains { $0.group == "web" })
+
+    // A new pane whose status read fails reports nothing, and the list carries on.
+    runner.setOutput(RexFixture.view(session: "session:api", label: "api", tabs: [
+        .init(id: "window:auth", label: "auth", panes: [.init(id: "block:a1"), .init(id: "block:gone")]),
+    ]), for: "api call -s session:api session.view")
+    runner.send(RexFixture.viewChanged(session: "session:api"))
+    report = try await nextReport(&events)
+    #expect(readings(report) == ["api · auth: waiting (permission), Wants to run a command"])
+
+    runner.send(RexFixture.changed(session: "session:api", pane: "block:a1",
+                                   RexFixture.record("done", msg: "Allowed", at: "2026-12-08T10:09:00.000Z")))
+    report = try await nextReport(&events)
+    #expect(report.agents.first?.state == .done)
+    // One event stream, never stopped, and nothing was reported lost.
+    #expect(runner.streamsStarted == 1 && runner.streamsStopped == 0)
+}

@@ -556,7 +556,7 @@ nonisolated struct RexFollower {
                 for await line in events {
                     guard !Task.isCancelled else { break }
                     let before = desk.report
-                    try await apply(RexEvent(line: line), to: &desk)
+                    await apply(RexEvent(line: line), to: &desk)
                     latest.set(desk)
                     let after = desk.report
                     if after != before { output.yield(.report(after)) }
@@ -586,29 +586,38 @@ nonisolated struct RexFollower {
         }
         desk.sessions = sessions
         desk.appProcessIDs = RexDesk.appProcessIDs(from: try await runner.run(["client", "ls", "--json"])) ?? []
-        for session in sessions { try await review(session.id, in: &desk) }
+        for session in sessions { await review(session.id, in: &desk) }
         return desk
     }
 
-    private func review(_ session: String, in desk: inout RexDesk) async throws {
-        guard let view = RexDesk.view(from: try await runner.run(["api", "call", "-s", session, "session.view"])) else {
-            throw RexCLIError.commandFailed
+    /// Reads one session's tabs and panes. A session Rex no longer has, or
+    /// one that does not answer, is dropped; the stream itself goes on, so
+    /// closing a session never makes the list stale.
+    private func review(_ session: String, in desk: inout RexDesk) async {
+        guard let data = try? await runner.run(["api", "call", "-s", session, "session.view"]),
+              let view = RexDesk.view(from: data) else {
+            desk.views[session] = nil
+            desk.sessions.removeAll { $0.id == session }
+            desk.prune()
+            return
         }
         let known = Set(desk.terminalPanes(in: session))
         desk.views[session] = view
         // Panes already followed keep their records; new ones are read once.
         for key in desk.terminalPanes(in: session) where !known.contains(key) {
-            try await readRecords(key, into: &desk)
+            await readRecords(key, into: &desk)
         }
         desk.prune()
     }
 
-    private func readRecords(_ key: RexDesk.PaneKey, into desk: inout RexDesk) async throws {
-        let data = try await runner.run(["block", "call", "-s", key.session, "-b", key.pane, "program_status"])
-        desk.setRecords(RexDesk.records(from: data) ?? [:], for: key)
+    /// Reads one pane's records. A pane that closed, or does not answer,
+    /// reports nothing until an event says otherwise.
+    private func readRecords(_ key: RexDesk.PaneKey, into desk: inout RexDesk) async {
+        let data = try? await runner.run(["block", "call", "-s", key.session, "-b", key.pane, "program_status"])
+        desk.setRecords(data.flatMap(RexDesk.records(from:)) ?? [:], for: key)
     }
 
-    private func apply(_ event: RexEvent, to desk: inout RexDesk) async throws {
+    private func apply(_ event: RexEvent, to desk: inout RexDesk) async {
         switch event {
         case let .records(key, records):
             desk.setRecords(records, for: key)
@@ -617,15 +626,18 @@ nonisolated struct RexFollower {
         case let .recordsRemoved(key, ids):
             desk.remove(ids: ids, for: key)
         case let .viewChanged(session):
-            if desk.sessions.contains(where: { $0.id == session }) { try await review(session, in: &desk) }
+            if desk.sessions.contains(where: { $0.id == session }) { await review(session, in: &desk) }
         case .sessionsChanged:
-            guard let sessions = RexDesk.sessions(from: try await runner.run(["ls", "--json"])) else { return }
+            // A failed list keeps the sessions known; the next event lists again.
+            guard let data = try? await runner.run(["ls", "--json"]), let sessions = RexDesk.sessions(from: data) else { return }
             let known = Set(desk.sessions.map(\.id))
             desk.sessions = sessions
-            for session in sessions where !known.contains(session.id) { try await review(session.id, in: &desk) }
+            for session in sessions where !known.contains(session.id) { await review(session.id, in: &desk) }
             desk.prune()
         case .clientsChanged:
-            desk.appProcessIDs = RexDesk.appProcessIDs(from: try await runner.run(["client", "ls", "--json"])) ?? desk.appProcessIDs
+            if let data = try? await runner.run(["client", "ls", "--json"]), let pids = RexDesk.appProcessIDs(from: data) {
+                desk.appProcessIDs = pids
+            }
         case .ignored:
             break
         }
