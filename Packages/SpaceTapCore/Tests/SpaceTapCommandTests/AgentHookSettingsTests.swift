@@ -196,11 +196,24 @@ struct AgentHookSettingsTests {
     @Test("an empty event list the owner wrote in install's own layout comes back byte for byte", arguments: [
         "{\n  \"hooks\": {\n    \"Stop\": [\n    ]\n  },\n  \"b\": [1, 2]\n}\n",
         "{\n  \"hooks\": {\n    \"Notification\": [\n      { \"hooks\": [] }\n    ],\n    \"Stop\": [\n    ]\n  }\n}\n",
+        // Install would have put PermissionRequest after the owner's Stop, never before it.
+        "{\n  \"hooks\": {\n    \"PermissionRequest\": [\n    ],\n    \"Stop\": [\n      { \"hooks\": [ { \"type\": \"command\", \"command\": \"say done\" } ] }\n    ]\n  }\n}\n",
     ])
     func ownersEmptyListInInstallsLayout(file: String) throws {
         let installed = try hooks.installing(into: file)
         #expect(try hooks.isInstalled(in: installed))
         #expect(try hooks.removing(from: installed) == file)
+    }
+
+    @Test("an event the owner adds after install does not keep install's own lists behind on uninstall")
+    func ownersLaterEventLetsOursGo() throws {
+        let installed = try hooks.installing(into: "{\n  \"a\": 1\n}\n")
+        let notification = "\"Notification\": [\n      { \"hooks\": [ { \"type\": \"command\", \"command\": \"say hi\" } ] }\n    ]"
+        // Where an editor puts a new event: after the last one, Space Tap's Stop.
+        let stopEnd = try #require(installed.range(of: "\n    ]\n  }\n}\n", options: .backwards))
+        let edited = installed.replacingCharacters(in: stopEnd, with: "\n    ],\n    " + notification + "\n  }\n}\n")
+        #expect(try hooks.isInstalled(in: edited))
+        #expect(try hooks.removing(from: edited) == "{\n  \"a\": 1,\n  \"hooks\": {\n    " + notification + "\n  }\n}\n")
     }
 
     @Test("a file with hooks given twice is refused: readers take the last, an edit would change the first")
