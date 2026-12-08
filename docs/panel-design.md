@@ -191,7 +191,7 @@ The console lists the Mac's **agents**. It is absent when there are none, and th
 - Under the tile's name, a 6 point dot and the count and state at 10.5 point semibold in the state's colour: “1 waiting”, “2 failed”, “1 done”.
 - A tile that shows no name gets an 8 point dot instead, 7 points in from its top trailing corner.
 
-**Not updating.** When the Mac has heard nothing from a source for 6 seconds, the console fades to 45%, its summary reads “Not updating” in amber, its rows stop being buttons and the marks leave the tiles.
+**Not updating.** When the Mac has heard nothing from a source for 6 seconds, the console fades to 45%, its summary reads “Not updating” in amber, its rows stop being buttons and the marks leave the tiles. When the source has stayed silent for 30 seconds, every restart failing, the Mac counts it as gone and the console leaves the panel, as with no source. It comes back when the source answers again.
 
 **Motion.** A state change cross-fades its dot, message and mark in 200 ms. Rows never reorder. A new row fades in over 200 ms and a row that leaves fades out. Nothing travels.
 

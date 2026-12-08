@@ -106,7 +106,7 @@ What a tile on the **live map** carries for the **agents** its window shows: the
 
 **Not updating**
 
-The **agent console**’s summary when the Mac has not heard from its **source** for 6 seconds, or the iPad from the Mac. The console dims, its rows stop being buttons and the **marks** leave the tiles.
+The **agent console**’s summary when the Mac has not heard from its **source** for 6 seconds, or the iPad from the Mac. The console dims, its rows stop being buttons and the **marks** leave the tiles. After 30 seconds without the source the console leaves the panel until the source answers again.
 
 **Jump**
 

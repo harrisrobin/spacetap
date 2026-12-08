@@ -147,3 +147,47 @@ func namePictures() async throws {
         try await hosted.picture(named: "names-\(Int(width))")
     }
 }
+
+@MainActor
+@Test("an older name's late answer never replaces a newer one", .timeLimit(.minutes(1)))
+func lateNameAnswerIsIgnored() async throws {
+    let clock = TestRemoteHealthClock()
+    // Requests are not cancelled by this sender, so the older answer really arrives late.
+    let sender = ControlledHealthSender(cancelsRequests: false)
+    let recorder = StatusRecorder()
+    let maps = MapRecorder()
+    let controller = makeController(clock: clock, sender: sender, recorder: recorder, maps: maps)
+    controller.start()
+    await sender.waitForRequests(1)
+    let update = tapUpdate(1, onScreen: "1")
+    await sender.succeedRequest(1, response: verifiedResponse(requestID: 1, update))
+    await recorder.waitFor("MacBook · Ready")
+
+    func named(_ name: String, revision: UInt64, requestID: UInt64) -> PairingWireResponse {
+        let map = WorkspaceMap(displays: update.map.displays.map { display in
+            WorkspaceMapDisplay(id: display.id, name: display.name, size: display.size, workspaces: display.workspaces.map {
+                $0.label == "2" ? $0.named(name) : $0
+            })
+        })
+        let mapUpdate = LiveMapUpdate(version: .init(sessionID: update.version.sessionID, revision: revision), map: map)
+        guard case let .health(macID, macName, reply) = verifiedResponse(requestID: requestID, mapUpdate) else { fatalError() }
+        return .workspaceNamed(macID: macID, macName: macName, named: true, reply: reply)
+    }
+
+    controller.nameWorkspace(display: "display-main", label: "2", name: "Research")
+    await sender.waitForRequests(2)
+    controller.nameWorkspace(display: "display-main", label: "2", name: "Reading")
+    await sender.waitForRequests(3)
+    await sender.succeedRequest(3, response: named("Reading", revision: 3, requestID: 3))
+    await maps.waitFor { if case let .shown(map) = $0 { map.displays[0].workspaces[1].name == "Reading" } else { false } }
+    // The first request's answer comes last; the panel keeps the newer name.
+    await sender.succeedRequest(2, response: named("Research", revision: 2, requestID: 2))
+    // A health exchange after it: once it is taken in, so is anything queued before it.
+    await clock.advance(to: .seconds(3))
+    await sender.waitForRequests(4)
+    let reading = LiveMapUpdate(version: .init(sessionID: update.version.sessionID, revision: 3), map: update.map)
+    await sender.succeedRequest(4, response: verifiedResponse(requestID: 4, reading, sending: false))
+    await panelCondition { !controller.isAskingForHealth }
+    #expect(maps.values.compactMap { if case let .shown(map) = $0 { map.displays[0].workspaces[1].name } else { nil } }.last == "Reading")
+    controller.stop()
+}

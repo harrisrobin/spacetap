@@ -38,11 +38,11 @@ nonisolated final class FakeTitleReader: WindowTitleReading {
 
     func titles(of windows: Set<PhysicalWindowIdentity>) async -> [PhysicalWindowIdentity: String] {
         // Like the real reader, a read checks the setting as it starts.
-        guard availability == .on else { return [:] }
-        let holding = state.withLock { state -> Bool in
+        let (on, holding) = state.withLock { state -> (Bool, Bool) in
             state.asked.append(windows)
-            return state.holding
+            return (state.on, state.holding)
         }
+        guard on else { return [:] }
         if holding {
             await withCheckedContinuation { continuation in state.withLock { $0.held.append(continuation) } }
         }
@@ -216,12 +216,14 @@ func titlesOffDropsAReadInFlight() async throws {
     // The owner turns titles off while the first read still waits on an app.
     reader.setOn(false)
     desk.health.windowTitleSettingChanged()
-    try await Task.sleep(for: .milliseconds(50))
+    await desk.health.titleSettingPublish?.value
     let version = desk.health.currentMap?.version
     // The read that was in flight comes back with titles; it must be dropped.
+    // The queued read starts only once that result has been handled, so
+    // when it has finished, the dropped one has had every chance to land.
     reader.release()
+    await desk.waitForAgents { _ in reader.asked.count == 2 }
     await desk.waitForAgents { $0.titleReadTask == nil && !$0.titleReadQueued }
-    try await Task.sleep(for: .milliseconds(50))
     #expect(titles(desk.health.currentMap?.map).allSatisfy { $0.hasSuffix("–") })
     #expect(desk.health.currentMap?.version == version)
 }
