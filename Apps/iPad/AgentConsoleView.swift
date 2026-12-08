@@ -426,7 +426,9 @@ final class AgentConsoleView: UIView {
 
     /// A row is a button only when its agent has a tile that takes taps and the list is current.
     func setTarget(of control: AgentRowControl) {
-        control.setTarget(nil, taps: taps, presses: self)
+        let current = console.map { !$0.isStale } ?? false
+        let target: TapTarget? = current && control.row.jumps ? .agent(id: control.row.id) : nil
+        control.setTarget(target, taps: taps, presses: self)
     }
 
     // MARK: Ages

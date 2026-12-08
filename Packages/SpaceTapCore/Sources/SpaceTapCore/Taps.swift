@@ -10,6 +10,9 @@ public enum TapTarget: Codable, Hashable, Sendable {
     case tile(display: String, label: String, slotID: UInt64)
     /// The workspace that had focus before, by Spaceman's own history.
     case previousWorkspace
+    /// A **jump**: show the window an **agent** lives in, and the agent in it.
+    /// The id is the opaque one the agent list gave.
+    case agent(id: String)
 }
 
 /// How a tap ended, as the Mac saw it.
@@ -61,6 +64,8 @@ public struct TapRequest: Codable, Equatable, Sendable {
             !display.isEmpty && display.utf8.count <= 128 && !label.isEmpty && label.utf8.count <= 8
         case .previousWorkspace:
             true
+        case let .agent(id):
+            !id.isEmpty && id.utf8.count <= 64
         }
     }
 }

@@ -232,6 +232,36 @@ extension SpacemanHealthPresentation {
         }
 
         let deadline = await clock.now() + TapTiming.confirmation
+        // A jump asks its source to show the agent once the switch is sent,
+        // while the Mac watches for the switch. It is confirmed only if both landed.
+        let shown: Task<Bool?, Never>? = plan.agent.map { agent in
+            Task { [agentSource] in
+                await self.firstResult(until: deadline) { () -> Bool in
+                    guard let agentSource else { return false }
+                    do {
+                        try await agentSource.show(agentKey: agent.key, inProcess: agent.pid)
+                        return true
+                    } catch {
+                        return false
+                    }
+                }
+            }
+        }
+        let switched = await watchForResult(of: plan, observer: tapObserver, baseline: baseline, before: before, until: deadline)
+        guard let shown else { return switched }
+        let sourceShowed = await shown.value ?? false
+        return switched == .confirmed && !sourceShowed ? .switchUnconfirmed : switched
+    }
+
+    /// Reads Spaceman's state until it shows the tap's result, reports an
+    /// error for it, or the deadline passes.
+    private func watchForResult(
+        of plan: TapPlan,
+        observer tapObserver: any TapObserving,
+        baseline: TapBaseline?,
+        before: TapLiveView,
+        until deadline: Duration
+    ) async -> TapOutcome {
         while true {
             switch await observe(tapObserver, until: deadline) {
             case nil:
@@ -298,6 +328,17 @@ extension SpacemanHealthPresentation {
             )
         case .previousWorkspace:
             return TapPlan(command: .backAndForth, confirmation: .anotherWorkspace)
+        case let .agent(id):
+            // The agent must still be listed, current and reachable; its tile
+            // is switched to with the command a tile tap uses.
+            guard !agentRoster.isStale(at: now),
+                  let agent = publishedAgents?.agents.first(where: { $0.id == id }), agent.jumps,
+                  let (tile, window) = jumpTarget(forAgentKey: agent.key) else { return nil }
+            return TapPlan(
+                command: .switchTargetWindow(workspace: tile.row.label, window: window.windowID),
+                confirmation: .focused(display: tile.row.display, label: tile.row.label, window: window),
+                agent: (key: agent.key, pid: window.app.pid)
+            )
         }
     }
 
@@ -318,7 +359,7 @@ extension SpacemanHealthPresentation {
 
     /// The work's result, or nil when the deadline comes first. Work that
     /// stalls is left behind rather than awaited.
-    private func firstResult<Value: Sendable>(
+    func firstResult<Value: Sendable>(
         until deadline: Duration,
         _ work: @escaping @Sendable () async -> Value
     ) async -> Value? {
@@ -352,6 +393,8 @@ private struct TapPlan {
 
     let command: SpacemanTapCommand
     let confirmation: Confirmation
+    /// For a **jump**: the agent the source shows once the switch is sent, in the window of this process.
+    var agent: (key: String, pid: Int)?
 
     func isConfirmed(by observation: TapObservation, before: TapLiveView) -> Bool {
         let read = observation.read
