@@ -82,6 +82,8 @@ nonisolated struct AccessibilityWindowTitles: WindowTitleReading {
               let elements = value as? [AXUIElement] else { return [:] }
         var titles: [UInt32: String] = [:]
         for element in elements {
+            // Each element keeps its own timeout, so a busy window cannot hold the read for seconds.
+            AXUIElementSetMessagingTimeout(element, 0.25)
             var number: CGWindowID = 0
             guard windowNumber(element, &number) == .success, windows.contains(number) else { continue }
             var title: CFTypeRef?
@@ -112,12 +114,13 @@ extension SpacemanHealthPresentation {
         }
         let wanted = windowsWantingTitles
         let lockGeneration = mapLockGeneration
+        let generation = titleGeneration
         titleReadTask = Task { [weak self, clock] in
             let titles = wanted.isEmpty ? [:] : await titleReader.titles(of: wanted)
             let now = await clock.now()
             guard let self else { return }
             self.titleReadTask = nil
-            if lockGeneration == self.mapLockGeneration, !self.macLocked {
+            if lockGeneration == self.mapLockGeneration, !self.macLocked, generation == self.titleGeneration {
                 self.windowTitles = titles
                 self.publishMap(at: now)
                 self.heldReplyStateChanged()
@@ -131,10 +134,16 @@ extension SpacemanHealthPresentation {
 
     /// Titles were turned on or off: forget what was read and read again.
     func windowTitleSettingChanged() {
+        titleGeneration += 1
         windowTitles = [:]
-        publishMap(at: mapReadAt ?? .zero)
-        heldReplyStateChanged()
-        readWindowTitles()
+        Task { [weak self, clock] in
+            let now = await clock.now()
+            guard let self else { return }
+            self.publishMap(at: now)
+            self.heldReplyStateChanged()
+        }
+        // A read in flight is left to finish and dropped; the queued one reads afresh.
+        if titleReadTask != nil { titleReadQueued = true } else { readWindowTitles() }
     }
 
     /// The tile's title as the map carries it: only for a window whose app

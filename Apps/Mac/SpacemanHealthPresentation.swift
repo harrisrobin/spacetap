@@ -170,6 +170,9 @@ final class SpacemanHealthPresentation {
     var windowTitles: [PhysicalWindowIdentity: String] = [:]
     var titleReadTask: Task<Void, Never>?
     var titleReadQueued = false
+    /// Bumped when titles are turned on or off, so a read already in flight
+    /// cannot bring back titles the owner just turned off.
+    var titleGeneration = 0
     private var sessionWatchTask: Task<Void, Never>?
 
     private(set) var status: SpacemanHealthStatus = .checking {

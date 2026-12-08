@@ -12,10 +12,14 @@ nonisolated final class FakeTitleReader: WindowTitleReading {
         var asked: [Set<PhysicalWindowIdentity>] = []
         var holding = false
         var held: [CheckedContinuation<Void, Never>] = []
+        var on = true
     }
 
     private let state = Mutex(State())
-    let availability: WindowTitleAvailability = .on
+    var availability: WindowTitleAvailability { state.withLock { $0.on } ? .on : .off }
+
+    /// Turns titles on or off, as the owner's setting does.
+    func setOn(_ on: Bool) { state.withLock { $0.on = on } }
 
     var asked: [Set<PhysicalWindowIdentity>] { state.withLock { $0.asked } }
 
@@ -33,6 +37,8 @@ nonisolated final class FakeTitleReader: WindowTitleReading {
     }
 
     func titles(of windows: Set<PhysicalWindowIdentity>) async -> [PhysicalWindowIdentity: String] {
+        // Like the real reader, a read checks the setting as it starts.
+        guard availability == .on else { return [:] }
         let holding = state.withLock { state -> Bool in
             state.asked.append(windows)
             return state.holding
@@ -196,4 +202,26 @@ func unplacedTitlesMarkEveryWindow() async throws {
     await desk.waitForAgents { titles($0.currentMap?.map).first == "1 Terminal: Somewhere" }
     await desk.send(AgentDeskFixture.report([sourceAgent("a", .waiting)], windowTitles: ["auth - api": ["a"]]))
     #expect(marks(desk.health.currentMap?.map) == ["1 Terminal: 1 waiting", "1 Browser: –", "2 Terminal: 1 waiting"])
+}
+
+@MainActor
+@Test("titles turned off while a read is in flight never reach the map", .timeLimit(.minutes(1)))
+func titlesOffDropsAReadInFlight() async throws {
+    let reader = FakeTitleReader()
+    reader.setTitles([1: "auth - api", 3: "checkout - web"])
+    reader.hold()
+    let desk = await titledDesk(reader)
+    defer { desk.finish() }
+    await desk.waitForAgents { _ in reader.asked.count == 1 }
+    // The owner turns titles off while the first read still waits on an app.
+    reader.setOn(false)
+    desk.health.windowTitleSettingChanged()
+    try await Task.sleep(for: .milliseconds(50))
+    let version = desk.health.currentMap?.version
+    // The read that was in flight comes back with titles; it must be dropped.
+    reader.release()
+    await desk.waitForAgents { $0.titleReadTask == nil && !$0.titleReadQueued }
+    try await Task.sleep(for: .milliseconds(50))
+    #expect(titles(desk.health.currentMap?.map).allSatisfy { $0.hasSuffix("–") })
+    #expect(desk.health.currentMap?.version == version)
 }
