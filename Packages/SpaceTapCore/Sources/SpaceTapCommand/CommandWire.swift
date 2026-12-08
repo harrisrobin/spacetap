@@ -19,11 +19,16 @@ public struct AgentSignal: Codable, Equatable, Sendable {
     public var rexBlock: String?
     /// A hook's session. It names the agent when no group and name do.
     public var session: String?
+    /// Sent by an agent's hook (`--hook`) rather than written by the owner:
+    /// it only withdraws asks and updates an agent a source already lists,
+    /// and only while answering is on.
+    public var hook: Bool?
 
     public init(
         state: String? = nil, waitingFor: String? = nil, group: String? = nil, name: String? = nil,
-        message: String? = nil, pid: Int32? = nil, rexBlock: String? = nil, session: String? = nil
+        message: String? = nil, pid: Int32? = nil, rexBlock: String? = nil, session: String? = nil, hook: Bool? = nil
     ) {
+        self.hook = hook
         self.state = state
         self.waitingFor = waitingFor
         self.group = group

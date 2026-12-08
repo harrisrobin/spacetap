@@ -168,7 +168,7 @@ struct CommandLineTests {
         _ = run.run(["signal", "--hook"], input: #"{"hook_event_name":"Stop","session_id":"s-2","cwd":"/x/docs"}"#, socket: socket.path)
         #expect(await socket.waitForMessages(2) == [
             .signal(AgentSignal(state: "waiting", waitingFor: "question", group: "web", name: "checkout", message: "Which branch?", pid: 99)),
-            .signal(AgentSignal(state: "done", group: "docs", pid: 4242, session: "s-2")),
+            .signal(AgentSignal(state: "done", group: "docs", pid: 4242, session: "s-2", hook: true)),
         ])
         #expect(run.errorOutput.isEmpty)
     }
@@ -189,7 +189,8 @@ struct CommandLineTests {
         #expect(run.run(["hooks", "status", "--settings", settings.path(percentEncoded: false)]) == 0)
         #expect(run.output.contains("PermissionRequest: /opt/tools/spacetap ask"))
         #expect(run.run(["hooks", "uninstall", "--settings", settings.path(percentEncoded: false)]) == 0)
-        #expect(String(decoding: try Data(contentsOf: settings), as: UTF8.self) == "{}\n")
+        #expect(String(decoding: try Data(contentsOf: settings), as: UTF8.self) == "{\n}\n")
+        #expect(!run.output.contains { $0.contains("PostToolUse") })
         try Data("{ nope".utf8).write(to: settings)
         #expect(run.run(["hooks", "install", "--settings", settings.path(percentEncoded: false)]) == 1)
         #expect(String(decoding: try Data(contentsOf: settings), as: UTF8.self) == "{ nope")

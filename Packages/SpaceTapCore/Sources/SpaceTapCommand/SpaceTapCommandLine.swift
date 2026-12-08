@@ -95,6 +95,7 @@ public struct SpaceTapCommandLine {
             signal.group = input.folderName
             signal.state = Self.state(afterHook: input.eventName)
             signal.pid = context.hookOwner()
+            signal.hook = true
         }
         if let group = options.value("--group") { signal.group = group }
         if let name = options.value("--name") { signal.name = name }

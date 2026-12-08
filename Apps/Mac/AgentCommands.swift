@@ -15,8 +15,15 @@ extension SpacemanHealthPresentation {
     }
 
     /// A signal reaches the signal source. For a pane Rex already reports it
-    /// changes nothing in the list.
+    /// changes nothing in the list. A hook's signal is answering's own: with
+    /// answering off it is ignored, and it never adds an agent to the panel.
     func signalArrived(_ signal: AgentSignal) {
+        if signal.hook == true {
+            guard consoleSettings().answers else { return }
+            signalWithdrawsAsks(signal)
+            signalSource?.receive(signal, adding: false)
+            return
+        }
         signalWithdrawsAsks(signal)
         signalSource?.receive(signal)
     }

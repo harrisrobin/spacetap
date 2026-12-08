@@ -18,12 +18,17 @@ public struct AgentHookSettings: Sendable {
     }
 
     /// `spacetap ask` on every permission request, waiting a little longer
-    /// than an ask lives; `spacetap signal` after each tool and at the end of
-    /// a turn, so an ask answered at the terminal leaves the panel.
+    /// than an ask lives; `spacetap signal --hook` at the end of a turn, so
+    /// an ask answered at the terminal leaves the panel by then.
     public static let entries: [Entry] = [
         Entry(event: "PermissionRequest", arguments: "ask", timeout: 130),
-        Entry(event: "PostToolUse", arguments: "signal --hook", timeout: 5),
         Entry(event: "Stop", arguments: "signal --hook", timeout: 5),
+    ]
+
+    /// Lines an earlier build installed and no longer does: still Space Tap's,
+    /// so uninstall and the next install take them out.
+    static let retired: [Entry] = [
+        Entry(event: "PostToolUse", arguments: "signal --hook", timeout: 5),
     ]
 
     /// The command's path, quoted for the shell the agent runs hooks with.
@@ -46,7 +51,11 @@ public struct AgentHookSettings: Sendable {
     /// The file's text with every entry in place. `text` nil is a file that
     /// does not exist yet. Entries of an older path are replaced.
     public func installing(into text: String?) throws -> String {
-        var text = text ?? "{}\n"
+        guard var text else {
+            // A new file holds the hooks alone.
+            let value = JSONOut.object(Self.entries.map { ($0.event, .array([entryValue($0)])) })
+            return "{\n  \"hooks\": " + render(value, depth: 1, unit: "  ") + "\n}\n"
+        }
         text = try removing(from: text, keeping: true)
         for entry in Self.entries {
             let root = try Self.root(text)
@@ -87,9 +96,19 @@ public struct AgentHookSettings: Sendable {
                     return !found.isEmpty && found.allSatisfy { Self.isOurs($0, event: event.key) }
                         && !(keeping && Self.entries.contains { $0.event == event.key && found == [commandLine($0)] })
                 }) else { continue }
+                let unit = Self.indentUnit(text, root)
+                let spans = JSONSpans(text)
+                let element = spans.text(elements[index].start, elements[index].end)
+                // An event list or hooks object goes only when install made it,
+                // which it would have written exactly so; one the owner had,
+                // even empty, keeps every byte it had.
+                let freshArray = "[\n" + String(repeating: unit, count: 3) + element + "\n" + String(repeating: unit, count: 2) + "]"
+                let freshHooks = "{\n" + String(repeating: unit, count: 2) + Self.quoted(event.key) + ": " + freshArray + "\n" + unit + "}"
                 if elements.count > 1 {
                     text = Self.removeElement(at: index, of: elements, text: text)
-                } else if events.count > 1 {
+                } else if spans.text(event.value.start, event.value.end) != freshArray {
+                    text = Self.splice(text, event.value.start + 1, elements[0].end, "")
+                } else if events.count > 1 || spans.text(hooks.value.start, hooks.value.end) != freshHooks {
                     text = Self.removeMember(at: eventIndex, of: events, in: hooks.value, text: text)
                 } else if let members = root.members, let hooksIndex = members.firstIndex(where: { $0.key == "hooks" }) {
                     text = Self.removeMember(at: hooksIndex, of: members, in: root, text: text)
@@ -140,7 +159,7 @@ public struct AgentHookSettings: Sendable {
         let words = shellWords(command)
         guard words.count >= 2, URL(filePath: words[0]).lastPathComponent == "spacetap" else { return false }
         let arguments = words.dropFirst().joined(separator: " ")
-        return entries.contains { $0.event == event && $0.arguments == arguments }
+        return (entries + retired).contains { $0.event == event && $0.arguments == arguments }
     }
 
     static func shellWords(_ command: String) -> [String] {
@@ -209,7 +228,7 @@ public struct AgentHookSettings: Sendable {
         }
     }
 
-    private static func quoted(_ string: String) -> String {
+    static func quoted(_ string: String) -> String {
         let data = (try? JSONSerialization.data(withJSONObject: string, options: [.fragmentsAllowed, .withoutEscapingSlashes])) ?? Data()
         return String(decoding: data, as: UTF8.self)
     }
@@ -233,7 +252,7 @@ public struct AgentHookSettings: Sendable {
         return String(decoding: bytes[start..<first.keyStart], as: UTF8.self)
     }
 
-    private static func splice(_ text: String, _ start: Int, _ end: Int, _ replacement: String) -> String {
+    static func splice(_ text: String, _ start: Int, _ end: Int, _ replacement: String) -> String {
         let bytes = Array(text.utf8)
         return String(decoding: bytes[0..<start] + Array(replacement.utf8) + bytes[end...], as: UTF8.self)
     }
@@ -246,8 +265,9 @@ public struct AgentHookSettings: Sendable {
         if let last = object.members?.last {
             return splice(text, last.value.end, last.value.end, ",\n\(indent)\(member)")
         }
-        let close = String(repeating: unit, count: max(0, depth - 1))
-        return splice(text, object.start + 1, object.end - 1, "\n\(indent)\(member)\n\(close)")
+        // Into an empty object right after its brace, keeping what was inside,
+        // so taking the member out again gives back exactly what was there.
+        return splice(text, object.start + 1, object.start + 1, "\n\(indent)\(member)")
     }
 
     private static func appendElement(to array: JSONSpans.Value, value: String, depth: Int, unit: String, text: String) -> String {
@@ -255,8 +275,8 @@ public struct AgentHookSettings: Sendable {
         if let last = array.elements?.last {
             return splice(text, last.end, last.end, ",\n\(indent)\(value)")
         }
-        let close = String(repeating: unit, count: max(0, depth - 1))
-        return splice(text, array.start + 1, array.end - 1, "\n\(indent)\(value)\n\(close)")
+        // Into an empty list right after its bracket, keeping what was inside.
+        return splice(text, array.start + 1, array.start + 1, "\n\(indent)\(value)")
     }
 
     /// Cuts one of several elements with the comma that joins it.
@@ -266,11 +286,12 @@ public struct AgentHookSettings: Sendable {
             : splice(text, elements[0].start, elements[1].start, "")
     }
 
-    /// Cuts one member with the comma that joins it; the last one leaves `{}`.
+    /// Cuts one member with the comma that joins it. The last one is cut from
+    /// the brace to its end, which gives back what an empty object held.
     private static func removeMember(
         at index: Int, of members: [JSONSpans.Member], in object: JSONSpans.Value, text: String
     ) -> String {
-        if members.count == 1 { return splice(text, object.start + 1, object.end - 1, "") }
+        if members.count == 1 { return splice(text, object.start + 1, members[0].value.end, "") }
         return index > 0
             ? splice(text, members[index - 1].value.end, members[index].value.end, "")
             : splice(text, members[0].keyStart, members[1].keyStart, "")

@@ -71,8 +71,10 @@ Note these on the pull request with the results:
 
 1. **Turning it on.** Choose **Answer agents from the iPad**.
    *Expect* an alert showing the hook entries it will add to
-   `~/.claude/settings.json` (a `PermissionRequest` entry running `spacetap ask`,
-   and `PostToolUse` and `Stop` entries running `spacetap signal --hook`).
+   `~/.claude/settings.json`: a `PermissionRequest` entry running `spacetap ask`
+   and a `Stop` entry running `spacetap signal --hook`, and nothing after each tool.
+   If an earlier build added a `PostToolUse` entry running `spacetap signal --hook`,
+   *expect* it gone from the file.
    Choose **Add Hooks and Turn On**. *Expect* a check mark, `~/.local/bin/spacetap`
    to exist, a copy of the settings file named `settings.json.before-spacetap-<date>`
    beside it, and `diff` between the copy and the file to show only Space Tap's
@@ -89,7 +91,8 @@ Note these on the pull request with the results:
 4. **The terminal first.** Make the agent ask again and answer **in the
    terminal** before touching the iPad.
    *Expect* the terminal to take the answer at once, without waiting, and the
-   ask to leave the panel within a few seconds.
+   ask to leave the panel within a few seconds, as Rex stops reporting the pane
+   as waiting; at the latest when the agent's turn ends, or at 120 seconds.
 5. **Nobody answers.** Make the agent ask and touch nothing for two minutes.
    *Expect* the terminal's prompt to stay usable throughout, and the ask to leave
    the panel at 120 seconds while the terminal still asks.
@@ -108,8 +111,9 @@ Note these on the pull request with the results:
 9. **Outside Rex.** In a plain terminal (Terminal.app), start Claude Code in a
    project folder and make it ask.
    *Expect* a row named after the folder (“myproject · agent”), waiting, with the
-   ask on it. Answering works as in step 2, and the row leaves after its turn ends
-   and Claude Code quits.
+   ask on it. Answering works as in step 2, and the row leaves with its ask. Let
+   the agent work without asking: *expect* no row for it, since a hook's signal
+   never adds an agent.
 10. **Locking.** With an ask showing, lock the Mac.
     *Expect* the panel to show **Mac locked** with no map, no console, no lines
     and no ask, and the terminal's prompt still waiting. Unlock: *expect* the

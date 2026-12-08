@@ -115,12 +115,15 @@ nonisolated final class SignalAgentSource: AgentSource, Sendable {
     static func key(forSession session: String) -> String { "session\u{1F}\(session)" }
 
     /// Takes in one signal. A signal for an agent sets everything it says;
-    /// `state` nil is no state.
-    func receive(_ signal: AgentSignal) {
-        guard let key = Self.key(for: signal) else { return }
+    /// `state` nil is no state. Without `adding` it only updates an agent
+    /// this source already holds.
+    func receive(_ signal: AgentSignal, adding: Bool = true) {
+        guard let key = Self.key(for: signal), adding || knows(agentKey: key) else { return }
         let now = wallClock()
         let state: Agent.State? = signal.state.flatMap(Agent.State.init(rawValue:))
         update(key) { record in
+            // Checked again under the lock: the agent may have left meanwhile.
+            guard record != nil || adding else { return nil }
             var record = record ?? Record(
                 group: signal.group ?? "Agent", name: signal.name ?? "agent", state: nil, waitingFor: nil, message: nil,
                 stateChangedAt: now, pid: nil, processIDs: nil, rexBlock: nil, madeForAsk: false

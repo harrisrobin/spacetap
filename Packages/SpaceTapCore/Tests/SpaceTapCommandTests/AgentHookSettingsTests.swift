@@ -40,10 +40,10 @@ struct AgentHookSettingsTests {
             }
             remainder = remainder[remainder.index(after: index)...]
         }
-        // The owner's own hook is untouched and still first.
+        // The owner's own hook is untouched, and Space Tap adds nothing after tools.
         let object = try #require(try JSONSerialization.jsonObject(with: Data(installed.utf8)) as? [String: Any])
         let post = try #require((object["hooks"] as? [String: Any])?["PostToolUse"] as? [[String: Any]])
-        #expect(post.count == 2)
+        #expect(post.count == 1)
         #expect(post.first?["matcher"] as? String == "Write")
         #expect(object["model"] as? String == "opus")
     }
@@ -74,14 +74,17 @@ struct AgentHookSettingsTests {
         let object = try #require(try JSONSerialization.jsonObject(with: Data(created.utf8)) as? [String: Any])
         #expect(Array(object.keys) == ["hooks"])
         #expect(try hooks.isInstalled(in: created))
-        #expect(try hooks.removing(from: created) == "{}\n")
+        #expect(try hooks.removing(from: created) == "{\n}\n")
     }
 
     @Test("the entries run the command, allow only that request, and wait past the ask")
     func entryShape() throws {
         let object = try #require(try JSONSerialization.jsonObject(with: Data(hooks.preview.utf8)) as? [String: Any])
         let events = try #require(object["hooks"] as? [String: [[String: Any]]])
-        #expect(Set(events.keys) == ["PermissionRequest", "PostToolUse", "Stop"])
+        // The owner's decision: a permission request and the end of a turn, nothing after each tool.
+        #expect(Set(events.keys) == ["PermissionRequest", "Stop"])
+        let stop = try #require(events["Stop"]?.first?["hooks"] as? [[String: Any]])
+        #expect(stop.first?["command"] as? String == "\(command) signal --hook")
         let ask = try #require(events["PermissionRequest"]?.first?["hooks"] as? [[String: Any]])
         #expect(ask.first?["command"] as? String == "\(command) ask")
         #expect(ask.first?["timeout"] as? Int == 130)
@@ -134,6 +137,58 @@ struct AgentHookSettingsTests {
         #expect(installed.contains("spacetap signal --group web --name checkout --state waiting"))
         #expect(installed.contains("/opt/bin/spacetap signal --state done --group web --name checkout"))
         #expect(try hooks.removing(from: installed) == owners)
+    }
+
+    @Test("the PostToolUse line an earlier build installed is taken out by uninstall and by the next install")
+    func retiredLineCleaned() throws {
+        let older = """
+        {
+          "model": "opus",
+          "hooks": {
+            "PermissionRequest": [
+              {
+                "hooks": [
+                  {
+                    "type": "command",
+                    "command": "\(command) ask",
+                    "timeout": 130
+                  }
+                ]
+              }
+            ],
+            "PostToolUse": [
+              {
+                "hooks": [
+                  {
+                    "type": "command",
+                    "command": "\(command) signal --hook",
+                    "timeout": 5
+                  }
+                ]
+              }
+            ]
+          }
+        }
+
+        """
+        #expect(try hooks.installed(in: older)["PostToolUse"] == ["\(command) signal --hook"])
+        let reinstalled = try hooks.installing(into: older)
+        #expect(!reinstalled.contains("PostToolUse"))
+        #expect(try hooks.isInstalled(in: reinstalled))
+        #expect(try hooks.removing(from: older) == "{\n  \"model\": \"opus\"\n}\n")
+    }
+
+    @Test("an empty hooks object or event list the owner already had comes back byte for byte", arguments: [
+        "{\"hooks\":{}}",
+        "{\n  \"hooks\": { }\n}\n",
+        "{\"hooks\":{\"Stop\":[]}}",
+        "{\n  \"model\": \"opus\",\n  \"hooks\": {\n    \"PermissionRequest\": [],\n    \"Stop\": [ ]\n  }\n}\n",
+        "{}",
+    ])
+    func ownersEmptyContainers(file: String) throws {
+        let installed = try hooks.installing(into: file)
+        #expect(try hooks.isInstalled(in: installed))
+        #expect(try hooks.removing(from: installed) == file)
     }
 
     @Test("a file with hooks given twice is refused: readers take the last, an edit would change the first")

@@ -253,6 +253,30 @@ struct SignalSourceTests {
         #expect(later.agents.map(\.state) == [nil, .done])
     }
 
+    @Test("a hook's signal never adds an agent, and with answering off it is ignored; the owner's own signal still adds one")
+    func hookSignalsNeverAdd() async throws {
+        let signals = SignalAgentSource(processEnds: TestProcessEnds(), lineage: { [$0] })
+        let desk = await AgentDesk(signals: signals)
+        defer { desk.finish() }
+        let hook = AgentSignal(state: "done", group: "docs", session: "s-hook", hook: true)
+        let key = try #require(SignalAgentSource.key(for: hook))
+        desk.health.consoleSettings = { .off }
+        desk.health.signalArrived(hook)
+        #expect(!signals.knows(agentKey: key))
+        desk.health.consoleSettings = { ConsoleFeatures(answers: true) }
+        desk.health.signalArrived(hook)
+        #expect(!signals.knows(agentKey: key))
+        // An agent the source already holds is updated by it.
+        _ = signals.askArrived(session: "s-hook", folder: "docs", pid: nil)
+        desk.health.signalArrived(AgentSignal(state: "working", session: "s-hook", hook: true))
+        #expect(signals.knows(agentKey: key))
+        // A signal the owner wrote adds its agent whatever answering says.
+        desk.health.consoleSettings = { .off }
+        let owners = AgentSignal(state: "waiting", group: "web", name: "checkout")
+        desk.health.signalArrived(owners)
+        #expect(signals.knows(agentKey: try #require(SignalAgentSource.key(for: owners))))
+    }
+
     @Test("when Rex already reports the pane, a signal from it changes nothing in the list")
     func rexWins() async throws {
         let signals = SignalAgentSource(processEnds: TestProcessEnds(), lineage: { [$0] })

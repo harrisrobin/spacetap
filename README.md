@@ -107,7 +107,7 @@ Both are off until you turn them on in the companion's menu, and with either one
 
 **Send agents’ last lines to the iPad** shows the selected agent's last 12 lines in the detail pane, read from its terminal once a second while the panel is on screen at **Ready** and the Mac is unlocked. Lines are never stored or logged, and the iPad forgets them when the panel leaves the screen.
 
-**Answer agents from the iPad** shows the hook entries it adds to `~/.claude/settings.json`, keeps a dated copy of the file, and adds only those entries. An agent's permission request then shows on the panel as an **ask** with Deny and Allow, while the terminal's own prompt keeps working; whichever answers first wins. Allow approves that one request, never a rule, and is offered only when the whole request is on screen. For another agent profile, or to remove the hooks:
+**Answer agents from the iPad** shows the hook entries it adds to `~/.claude/settings.json`, keeps a dated copy of the file, and adds only those entries: `spacetap ask` on each permission request and `spacetap signal --hook` at the end of each turn. A hook's signal only withdraws an ask; it never adds an agent to the panel, and with answering off it is ignored. An agent's permission request then shows on the panel as an **ask** with Deny and Allow, while the terminal's own prompt keeps working; whichever answers first wins. Allow approves that one request, never a rule, and is offered only when the whole request is on screen. For another agent profile, or to remove the hooks:
 
 ```sh
 spacetap hooks install --settings ~/.claude-work/settings.json
