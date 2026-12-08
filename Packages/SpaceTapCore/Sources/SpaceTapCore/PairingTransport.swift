@@ -11,15 +11,16 @@ public enum PairingWireRequest: Codable, Sendable {
     )
     case authenticate(deviceID: String, credential: PairingCredential)
     /// `heldMap` names the live map version the iPad holds, so the Mac can
-    /// leave an unchanged map out of its reply. With `hold`, a Mac that holds
-    /// requests answers when its reply would change the panel or the wait
-    /// ends; without it, at once.
+    /// leave an unchanged map out of its reply; `agents`, from a panel that
+    /// shows agents, does the same for the agent list. With `hold`, a Mac that holds requests answers when its reply
+    /// would change the panel or the wait ends; without it, at once.
     case health(
         deviceID: String,
         credential: PairingCredential,
         requestID: UInt64,
         heldMap: SnapshotVersion?,
-        hold: HealthHold? = nil
+        hold: HealthHold? = nil,
+        agents: AgentListAsk? = nil
     )
     /// One app icon by key. It does not count as watching the map.
     case appIcon(deviceID: String, credential: PairingCredential, iconKey: String)
@@ -37,14 +38,14 @@ public enum PairingWireLimits {
 extension PairingWireRequest {
     /// How long the Mac may hold this request: zero for any but a held health request.
     public var holdWait: Duration {
-        if case let .health(_, _, _, _, hold?) = self { hold.wait } else { .zero }
+        if case let .health(_, _, _, _, hold?, _) = self { hold.wait } else { .zero }
     }
 
     /// The same request, answered at once. A request sent on to another
     /// endpoint after a held one was lost goes without its hold.
     public var withoutHold: Self {
-        guard case let .health(deviceID, credential, requestID, heldMap, _?) = self else { return self }
-        return .health(deviceID: deviceID, credential: credential, requestID: requestID, heldMap: heldMap)
+        guard case let .health(deviceID, credential, requestID, heldMap, _?, agents) = self else { return self }
+        return .health(deviceID: deviceID, credential: credential, requestID: requestID, heldMap: heldMap, agents: agents)
     }
 }
 
@@ -216,7 +217,7 @@ private extension PairingWireRequest {
     var authenticatedDeviceID: String? {
         switch self {
         case .redeem: nil
-        case let .authenticate(deviceID, _), let .health(deviceID, _, _, _, _), let .appIcon(deviceID, _, _),
+        case let .authenticate(deviceID, _), let .health(deviceID, _, _, _, _, _), let .appIcon(deviceID, _, _),
              let .tap(deviceID, _, _): deviceID
         }
     }

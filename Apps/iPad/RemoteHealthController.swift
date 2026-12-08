@@ -26,6 +26,7 @@ final class RemoteHealthController {
     private let sleepUntil: @Sendable (Duration) async throws -> Void
     private var explicitStatus: RemoteStatus?
     private var publishedMap: LiveMapPresentation = .hidden
+    private var publishedAgents: AgentConsoleState = .absent
     private let icons: AppIconCache?
     private var iconsAskedThisActivation: Set<String> = []
     private var iconQueue: [String] = []
@@ -41,6 +42,8 @@ final class RemoteHealthController {
     /// Speaks an outcome label to VoiceOver when it appears.
     var announce: (String) -> Void = { UIAccessibility.post(notification: .announcement, argument: $0) }
     var mapDidChange: (LiveMapPresentation) -> Void = { _ in }
+    /// The agent console: absent, or the list and whether it is stale.
+    var agentsDidChange: (AgentConsoleState) -> Void = { _ in }
     var iconsDidArrive: (Set<String>) -> Void = { _ in }
     var credentialWasRejected: () -> Void
     var identityChanged: () -> Void
@@ -169,7 +172,8 @@ final class RemoteHealthController {
                 credential: pairing.credential,
                 requestID: requestID,
                 heldMap: self.state.heldMapVersion,
-                hold: hold
+                hold: hold,
+                agents: self.state.agentAsk
             )
             do {
                 let result = try await self.recovery.requestResolved(
@@ -212,7 +216,7 @@ final class RemoteHealthController {
     func tap(_ target: TapTarget) {
         guard tapTask == nil, state.tapsEnabled(at: now) else { return }
         let currentGeneration = generation
-        let request = TapRequest(requestID: nextRequestID, heldMap: state.heldMapVersion, target: target)
+        let request = TapRequest(requestID: nextRequestID, heldMap: state.heldMapVersion, target: target, agents: state.agentAsk)
         nextRequestID += 1
         state.tapBegan(target)
         publishAndScheduleDeadline(generation: currentGeneration)
@@ -343,6 +347,11 @@ final class RemoteHealthController {
             publishedMap = map
             mapDidChange(map)
         }
+        let agents = state.agents(at: instant)
+        if agents != publishedAgents {
+            publishedAgents = agents
+            agentsDidChange(agents)
+        }
         publishTaps()
         requestMissingIcons(generation: generation)
         deadlineTask?.cancel()
@@ -363,6 +372,8 @@ final class RemoteHealthController {
         publishedMap = .hidden
         icons?.removeAll()
         mapDidChange(.hidden)
+        publishedAgents = .absent
+        agentsDidChange(.absent)
     }
 
     /// Icons travel on their own requests, one at a time, beside the health

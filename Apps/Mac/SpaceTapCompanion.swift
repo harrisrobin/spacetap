@@ -30,7 +30,9 @@ private final class CompanionDelegate: NSObject, NSApplicationDelegate, NSMenuDe
         session: CurrentMacSessionSource(),
         tapCommands: InstalledSpacemanTapDriver(),
         tapObserver: InstalledSpacemanTapDriver(),
-        stateWatch: SpacemanFolderWatch.installed
+        stateWatch: SpacemanFolderWatch.installed,
+        agentSource: RexAgentSource(),
+        sessionChanges: MacSessionNotifications()
     )
     private lazy var workspaceMap = WorkspaceMapWindowController(
         source: InstalledSpacemanSnapshotSource(),
@@ -39,9 +41,9 @@ private final class CompanionDelegate: NSObject, NSApplicationDelegate, NSMenuDe
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         do {
-            pairing = try MacPairingService { [health] requestID, observerID, heldMap, hold in
+            pairing = try MacPairingService { [health] requestID, observerID, heldMap, hold, agents in
                 await health.remoteHealthRequested(
-                    requestID: requestID, observerID: observerID, heldMap: heldMap, hold: hold
+                    requestID: requestID, observerID: observerID, heldMap: heldMap, hold: hold, agents: agents
                 )
             } iconProvider: { [health] iconKey in
                 await health.appIconRequested(iconKey: iconKey)

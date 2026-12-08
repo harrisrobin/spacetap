@@ -46,6 +46,9 @@ extension RemoteHealthReply {
         public let mode: Mode
         public let map: Map
         public let macLocked: Bool
+        /// No source, a fresh list of a version, or a stale list.
+        public enum Agents: Equatable, Sendable { case none, fresh(SnapshotVersion), stale }
+        public let agents: Agents
     }
 
     /// What the panel shows from this reply `age` after the Mac sent it,
@@ -67,7 +70,11 @@ extension RemoteHealthReply {
         case .unavailable: .unavailable
         case let .verified(version, remaining): fresh(remaining) ? .verified(version) : .unavailable
         }
-        return PanelFacts(workspace: workspace, mode: mode, map: map, macLocked: macLocked)
+        let agents: PanelFacts.Agents = switch self.agents {
+        case nil: .none
+        case let .verified(version, remaining)?: fresh(remaining) ? .fresh(version) : .stale
+        }
+        return PanelFacts(workspace: workspace, mode: mode, map: map, macLocked: macLocked, agents: agents)
     }
 
     /// Whether a held request must be answered with this reply, built just
@@ -75,7 +82,7 @@ extension RemoteHealthReply {
     /// `shown`, sent `shownAge` ago. A map the iPad lacks always counts.
     /// Evidence that only grew older never does.
     public func changesPanel(from shown: RemoteHealthReply, shownAge: Duration) -> Bool {
-        mapUpdate != nil || panelFacts(age: .zero) != shown.panelFacts(age: shownAge)
+        mapUpdate != nil || agentUpdate != nil || panelFacts(age: .zero) != shown.panelFacts(age: shownAge)
     }
 
     /// The same reply, saying the Mac held it this long before sending it.
@@ -84,7 +91,8 @@ extension RemoteHealthReply {
         return .init(
             requestID: requestID, sessionID: sessionID, workspace: workspace, mode: mode, map: map,
             mapUpdate: mapUpdate, macLocked: macLocked, holdsRequests: holdsRequests,
-            heldMilliseconds: components.seconds * 1_000 + components.attoseconds / 1_000_000_000_000_000
+            heldMilliseconds: components.seconds * 1_000 + components.attoseconds / 1_000_000_000_000_000,
+            agents: agents, agentUpdate: agentUpdate
         )
     }
 
@@ -98,6 +106,7 @@ extension RemoteHealthReply {
         case .unknown: break
         }
         if case let .verified(_, milliseconds) = map { remaining.append(milliseconds) }
+        if case let .verified(_, milliseconds)? = agents { remaining.append(milliseconds) }
         return remaining.map { Duration.milliseconds($0) - lookahead }.filter { $0 > age }.min()
     }
 }

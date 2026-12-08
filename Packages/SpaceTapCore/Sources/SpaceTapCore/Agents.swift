@@ -91,6 +91,17 @@ public struct AgentListUpdate: Codable, Equatable, Sendable {
     }
 }
 
+/// What a panel that shows **agents** says about the list it holds. A panel
+/// from before agents sends none, and the Mac then sends it no agents at all.
+public struct AgentListAsk: Codable, Equatable, Sendable {
+    /// The list version the panel holds, nil when it holds none.
+    public let held: SnapshotVersion?
+
+    public init(held: SnapshotVersion?) {
+        self.held = held
+    }
+}
+
 /// The mark a tile carries for the agents its window shows: the most urgent
 /// state among them and how many are in it. Working and no state mark nothing.
 public struct AgentMark: Codable, Equatable, Hashable, Sendable {

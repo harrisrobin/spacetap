@@ -70,7 +70,7 @@ func healthTLSRoundTrip() async throws {
     let identity = try MacTLSIdentityStore(service: service, useDataProtectionKeychain: false).loadOrCreate()
     let sessionID = UUID()
     let listener = try PairingTLSListener(identity: identity.identity) { request in
-        guard case let .health(deviceID, credential, requestID, _, _) = request,
+        guard case let .health(deviceID, credential, requestID, _, _, _) = request,
               deviceID == "ipad-1", credential.value == "test-credential" else {
             return .rejected(.credentialRejected)
         }
@@ -168,7 +168,7 @@ func mapSizedReplyRoundTrip() async throws {
     let update = LiveMapUpdate(version: .init(sessionID: sessionID, revision: 1), map: map)
     #expect(try JSONEncoder().encode(update).count > PairingWireLimits.request)
     let listener = try PairingTLSListener(identity: identity.identity) { request in
-        guard case let .health(_, _, requestID, heldMap, _) = request, heldMap == nil else {
+        guard case let .health(_, _, requestID, heldMap, _, _) = request, heldMap == nil else {
             return .rejected(.invalidRequest)
         }
         return .health(macID: identity.macID, macName: "Test Mac", reply: .init(
@@ -277,7 +277,7 @@ func tapTLSRoundTrip() async throws {
     let listener = try PairingTLSListener(identity: identity.identity) { request in
         await MacPairingService.respond(
             to: request, authority: authority, macID: identity.macID, macName: "Test Mac",
-            health: { requestID, _, _, _ in .init(requestID: requestID, sessionID: sessionID, workspace: .checking, mode: .unknown) },
+            health: { requestID, _, _, _, _ in .init(requestID: requestID, sessionID: sessionID, workspace: .checking, mode: .unknown) },
             icon: { _ in nil },
             tap: { tap, deviceID in
                 await received.record(tap, deviceID)
@@ -330,8 +330,10 @@ func heldHealthTLSRoundTrip() async throws {
     let listener = try PairingTLSListener(identity: identity.identity) { request in
         await MacPairingService.respond(
             to: request, authority: authority, macID: identity.macID, macName: "Test Mac",
-            health: { requestID, observerID, heldMap, hold in
-                await health.remoteHealthRequested(requestID: requestID, observerID: observerID, heldMap: heldMap, hold: hold)
+            health: { requestID, observerID, heldMap, hold, agents in
+                await health.remoteHealthRequested(
+                    requestID: requestID, observerID: observerID, heldMap: heldMap, hold: hold, agents: agents
+                )
             },
             icon: { _ in nil },
             tap: { _, _ in fatalError("no tap") }

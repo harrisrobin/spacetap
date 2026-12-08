@@ -99,12 +99,45 @@ public struct WorkspaceMapTile: Codable, Equatable, Sendable {
     public let frame: WorkspaceMapFrame
     /// True only when the Mac matched its focused window to this tile.
     public let isFocused: Bool
+    /// The most urgent state among the **agents** this tile's window shows,
+    /// and how many are in it. Nil when none waits, failed or is done, and
+    /// in maps from a companion before agents.
+    public let agentMark: AgentMark?
 
-    public init(slotID: UInt64?, app: WorkspaceMapApp?, frame: WorkspaceMapFrame, isFocused: Bool) {
+    public init(
+        slotID: UInt64?,
+        app: WorkspaceMapApp?,
+        frame: WorkspaceMapFrame,
+        isFocused: Bool,
+        agentMark: AgentMark? = nil
+    ) {
         self.slotID = slotID
         self.app = app
         self.frame = frame
         self.isFocused = isFocused
+        self.agentMark = agentMark
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case slotID, app, frame, isFocused, agentMark
+    }
+
+    /// A mark this panel cannot read, from a newer Mac, is left off rather
+    /// than failing the map.
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            slotID: try container.decodeIfPresent(UInt64.self, forKey: .slotID),
+            app: try container.decodeIfPresent(WorkspaceMapApp.self, forKey: .app),
+            frame: try container.decode(WorkspaceMapFrame.self, forKey: .frame),
+            isFocused: try container.decode(Bool.self, forKey: .isFocused),
+            agentMark: (try? container.decodeIfPresent(AgentMark.self, forKey: .agentMark)) ?? nil
+        )
+    }
+
+    /// The same tile with another mark.
+    public func marked(_ mark: AgentMark?) -> Self {
+        .init(slotID: slotID, app: app, frame: frame, isFocused: isFocused, agentMark: mark)
     }
 
     public var appName: String { app?.name ?? Self.windowUnavailableName }
@@ -154,7 +187,31 @@ public struct LiveMapUpdate: Codable, Equatable, Sendable {
     }
 }
 
+public extension WorkspaceMap {
+    /// The same map with every tile's agent mark taken off: stale agent data
+    /// marks nothing.
+    var withoutAgentMarks: WorkspaceMap {
+        WorkspaceMap(displays: displays.map { display in
+            WorkspaceMapDisplay(id: display.id, name: display.name, size: display.size, workspaces: display.workspaces.map { workspace in
+                workspace.withTiles(workspace.tiles.map { $0.marked(nil) })
+            })
+        })
+    }
+
+    var hasAgentMarks: Bool {
+        displays.contains { $0.workspaces.contains { $0.tiles.contains { $0.agentMark != nil } } }
+    }
+}
+
 public extension WorkspaceMapWorkspace {
+    /// The same workspace with other tiles.
+    func withTiles(_ tiles: [WorkspaceMapTile]) -> WorkspaceMapWorkspace {
+        WorkspaceMapWorkspace(
+            label: label, tileDetailsAvailable: tileDetailsAvailable, tiles: tiles,
+            isOnScreen: isOnScreen, isFullscreenLayout: isFullscreenLayout, acceptsTaps: acceptsTaps
+        )
+    }
+
     /// Tiles top to bottom, then left to right. Tiles whose top edges sit
     /// within a hair of each other share a row, so window gaps cannot reorder them.
     var tilesInReadingOrder: [WorkspaceMapTile] {

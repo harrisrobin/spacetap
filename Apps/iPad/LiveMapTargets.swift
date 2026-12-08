@@ -246,6 +246,11 @@ final class LiveMapTileView: LiveMapTargetControl {
     private let iconView = UIImageView()
     private let name = UILabel()
     private let placeholderBorder = CAShapeLayer()
+    /// Under the name: a 6 point dot and “1 waiting”.
+    private let markDot = UIView()
+    private let markWords = UILabel()
+    /// On a tile too small for a name: an 8 point dot in the top trailing corner.
+    private let cornerDot = UIView()
     private var isOnScreen = false
     private var showsName = false
     private var iconSide: CGFloat = 28
@@ -254,6 +259,11 @@ final class LiveMapTileView: LiveMapTargetControl {
     var showsIcon: Bool { !iconView.isHidden && iconView.image != nil }
     var showsNameLabel: Bool { !name.isHidden }
     var iconFrame: CGRect { iconView.isHidden ? initial.frame : iconView.frame }
+    /// The mark's words under the name, when they show.
+    var markText: String? { markWords.isHidden ? nil : markWords.text }
+    var showsCornerDot: Bool { !cornerDot.isHidden }
+    var cornerDotFrame: CGRect { cornerDot.frame }
+    var markColor: UIColor? { tile.mark.map { PanelTheme.agentColor($0.state) } }
 
     init(_ tile: LiveMapCards.Tile, icon: UIImage? = nil) {
         self.tile = tile
@@ -265,7 +275,11 @@ final class LiveMapTileView: LiveMapTargetControl {
         name.textAlignment = .center
         name.lineBreakMode = .byTruncatingTail
         name.adjustsFontForContentSizeCategory = true
-        for view in [initial, iconView, name] as [UIView] {
+        markWords.adjustsFontForContentSizeCategory = true
+        markWords.lineBreakMode = .byTruncatingTail
+        markDot.layer.cornerRadius = 3
+        cornerDot.layer.cornerRadius = 4
+        for view in [initial, iconView, name, markDot, markWords, cornerDot] as [UIView] {
             view.isUserInteractionEnabled = false
             addSubview(view)
         }
@@ -284,12 +298,15 @@ final class LiveMapTileView: LiveMapTargetControl {
     private func updateFonts() {
         initial.font = PanelTheme.initialFont(traitCollection)
         name.font = PanelTheme.tileNameFont(traitCollection)
+        markWords.font = PanelTheme.markWordsFont(traitCollection)
         setNeedsLayout()
     }
 
     /// Shows another tile, or the same one with new focus or a new icon, in this view.
     func update(_ tile: LiveMapCards.Tile, icon: UIImage?, onScreen: Bool) {
         if tile.id != self.tile.id || tile.appName != self.tile.appName { cancelPress() }
+        // A state change cross-fades; nothing moves.
+        if tile.mark != self.tile.mark, window != nil, let motion { motion.crossFade(self, duration: PanelTheme.Duration.agentState) }
         self.tile = tile
         isOnScreen = onScreen
         initial.text = tile.initial
@@ -300,6 +317,7 @@ final class LiveMapTileView: LiveMapTargetControl {
         name.text = tile.appName
         // A window Spaceman cannot identify keeps its place as a dashed outline.
         placeholderBorder.isHidden = !tile.isWindowUnavailable
+        markWords.text = tile.mark?.words
         accessibilityLabel = tile.accessibilityLabel
         updateAppearance()
         setNeedsLayout()
@@ -321,13 +339,22 @@ final class LiveMapTileView: LiveMapTargetControl {
 
     override func updateAppearance() {
         super.updateAppearance()
-        let ring: UIColor? = isPending ? PanelTheme.pendingRing : (tile.isFocused ? PanelTheme.focusRing : nil)
+        // A waiting or failed mark rings the tile in its colour, in place of
+        // the focus ring; the focused colour and white name still show focus.
+        let markRing: UIColor? = switch tile.mark?.state {
+        case .waiting?, .failed?: markColor?.withAlphaComponent(0.75)
+        default: nil
+        }
+        let ring: UIColor? = isPending ? PanelTheme.pendingRing : (markRing ?? (tile.isFocused ? PanelTheme.focusRing : nil))
         layer.borderWidth = ring == nil ? 0 : 1.5
         layer.borderColor = ring?.resolvedColor(with: traitCollection).cgColor
         let nameColor: UIColor = tile.isFocused ? PanelTheme.text : (isOnScreen || isPending ? PanelTheme.onScreenTileName : PanelTheme.secondaryText)
         name.textColor = nameColor
         initial.textColor = nameColor
         placeholderBorder.strokeColor = PanelTheme.glyph.resolvedColor(with: traitCollection).cgColor
+        markDot.backgroundColor = markColor
+        cornerDot.backgroundColor = markColor
+        markWords.textColor = markColor
     }
 
     override func updateAccessibility() {
@@ -343,11 +370,26 @@ final class LiveMapTileView: LiveMapTargetControl {
         name.isHidden = !showsName || tile.isWindowUnavailable
         let nameHeight = name.isHidden ? 0 : ceil(name.font.lineHeight)
         let gap: CGFloat = name.isHidden ? 0 : 5
-        let top = (bounds.height - iconSide - gap - nameHeight) / 2
+        // The mark's words sit under the name; a tile with no name gets the corner dot.
+        let marked = tile.mark != nil && !tile.isWindowUnavailable
+        markWords.isHidden = !marked || name.isHidden
+        markDot.isHidden = markWords.isHidden
+        cornerDot.isHidden = !marked || !name.isHidden
+        let markHeight = markWords.isHidden ? 0 : ceil(markWords.font.lineHeight)
+        let markGap: CGFloat = markWords.isHidden ? 0 : 2
+        let top = (bounds.height - iconSide - gap - nameHeight - markGap - markHeight) / 2
         let iconRect = CGRect(x: (bounds.width - iconSide) / 2, y: top, width: iconSide, height: iconSide)
         iconView.frame = iconRect
         initial.frame = iconRect
         name.frame = CGRect(x: 5, y: iconRect.maxY + gap, width: max(0, bounds.width - 10), height: nameHeight)
+        if !markWords.isHidden {
+            let words = min(ceil(markWords.intrinsicContentSize.width), max(0, bounds.width - 10 - 10))
+            let width = 6 + 4 + words
+            let x = (bounds.width - width) / 2
+            markDot.frame = CGRect(x: x, y: name.frame.maxY + markGap + (markHeight - 6) / 2, width: 6, height: 6)
+            markWords.frame = CGRect(x: markDot.frame.maxX + 4, y: name.frame.maxY + markGap, width: words, height: markHeight)
+        }
+        cornerDot.frame = CGRect(x: bounds.width - 7 - 8, y: 7, width: 8, height: 8)
     }
 }
 

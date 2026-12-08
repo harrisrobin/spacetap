@@ -23,6 +23,12 @@ public struct RemoteHealthReply: Codable, Equatable, Sendable {
         case verified(version: SnapshotVersion, remainingMilliseconds: Int64)
     }
 
+    /// How fresh the Mac's **agent** list is, aged like the map's evidence.
+    public enum AgentEvidence: Codable, Equatable, Sendable {
+        /// The list `version` is current for this long. Zero is stale.
+        case verified(version: SnapshotVersion, remainingMilliseconds: Int64)
+    }
+
     public let requestID: UInt64
     public let sessionID: UUID
     public let workspace: WorkspaceEvidence
@@ -41,6 +47,12 @@ public struct RemoteHealthReply: Codable, Equatable, Sendable {
     /// durations above are measured when the reply was sent, so the iPad
     /// anchors them this much after it sent the request.
     public let heldMilliseconds: Int64?
+    /// Nil when the Mac has no **source** that reported agents, when it is
+    /// locked, and from a Mac before agents: the panel shows no console.
+    public let agents: AgentEvidence?
+    /// The whole agent list, present only when the Mac's current version
+    /// differs from the one the request said the iPad holds.
+    public let agentUpdate: AgentListUpdate?
 
     public init(
         requestID: UInt64,
@@ -51,7 +63,9 @@ public struct RemoteHealthReply: Codable, Equatable, Sendable {
         mapUpdate: LiveMapUpdate? = nil,
         macLocked: Bool = false,
         holdsRequests: Bool = false,
-        heldMilliseconds: Int64? = nil
+        heldMilliseconds: Int64? = nil,
+        agents: AgentEvidence? = nil,
+        agentUpdate: AgentListUpdate? = nil
     ) {
         self.requestID = requestID
         self.sessionID = sessionID
@@ -62,10 +76,14 @@ public struct RemoteHealthReply: Codable, Equatable, Sendable {
         self.macLocked = macLocked
         self.holdsRequests = holdsRequests
         self.heldMilliseconds = heldMilliseconds
+        // Nothing about agents leaves a locked Mac.
+        self.agents = macLocked ? nil : agents
+        self.agentUpdate = macLocked || agents == nil ? nil : agentUpdate
     }
 
     private enum CodingKeys: String, CodingKey {
         case requestID, sessionID, workspace, mode, map, mapUpdate, macLocked, holdsRequests, heldMilliseconds
+        case agents, agentUpdate
     }
 
     /// Every field added with held requests is optional on the wire, so a
@@ -81,7 +99,9 @@ public struct RemoteHealthReply: Codable, Equatable, Sendable {
             mapUpdate: try container.decodeIfPresent(LiveMapUpdate.self, forKey: .mapUpdate),
             macLocked: try container.decode(Bool.self, forKey: .macLocked),
             holdsRequests: try container.decodeIfPresent(Bool.self, forKey: .holdsRequests) ?? false,
-            heldMilliseconds: try container.decodeIfPresent(Int64.self, forKey: .heldMilliseconds)
+            heldMilliseconds: try container.decodeIfPresent(Int64.self, forKey: .heldMilliseconds),
+            agents: try container.decodeIfPresent(AgentEvidence.self, forKey: .agents),
+            agentUpdate: try container.decodeIfPresent(AgentListUpdate.self, forKey: .agentUpdate)
         )
     }
 
@@ -90,7 +110,17 @@ public struct RemoteHealthReply: Codable, Equatable, Sendable {
     public func withoutMapUpdate() -> Self {
         .init(
             requestID: requestID, sessionID: sessionID, workspace: workspace, mode: mode, map: .unavailable,
-            macLocked: macLocked, holdsRequests: holdsRequests, heldMilliseconds: heldMilliseconds
+            macLocked: macLocked, holdsRequests: holdsRequests, heldMilliseconds: heldMilliseconds,
+            agents: agents, agentUpdate: agentUpdate
+        )
+    }
+
+    /// The reply without its agent list either, saying nothing about agents,
+    /// for a reply that is too large to send even without its map.
+    public func withoutAgents() -> Self {
+        .init(
+            requestID: requestID, sessionID: sessionID, workspace: workspace, mode: mode, map: map,
+            mapUpdate: mapUpdate, macLocked: macLocked, holdsRequests: holdsRequests, heldMilliseconds: heldMilliseconds
         )
     }
 }
@@ -134,6 +164,16 @@ public enum LiveMapPresentation: Equatable, Sendable {
     case dimmed(WorkspaceMap)
 }
 
+/// What the panel shows of the Mac's **agents**.
+public enum AgentConsoleState: Equatable, Sendable {
+    /// No source, no agents, or a locked Mac: no console at all.
+    case absent
+    /// The list, with the moment its ages were measured on this iPad's
+    /// clock. Stale when the Mac stopped hearing from its source, or this
+    /// iPad stopped hearing from the Mac.
+    case listed(agents: [Agent], measuredAt: Duration, stale: Bool)
+}
+
 /// Decides, from authenticated replies and local monotonic time, the paired
 /// iPad's status label and whether its live map is shown, dimmed or hidden.
 public struct RemoteHealthState: Sendable {
@@ -150,6 +190,11 @@ public struct RemoteHealthState: Sendable {
     private var macLocked = false
     private let linkFreshness: Duration
     public private(set) var heldMap: LiveMapUpdate?
+    private var agentEvidence: TimedAgents = .none
+    /// The agent list the panel holds, from the companion's current session.
+    public private(set) var heldAgents: AgentListUpdate?
+    /// When the held list's ages were measured, on this iPad's clock.
+    private var agentsMeasuredAt: Duration = .zero
     /// The request ID of the last reply taken in, which is what the panel
     /// shows. A held request names it so the Mac knows what to compare with.
     public private(set) var shownReplyID: UInt64?
@@ -170,6 +215,10 @@ public struct RemoteHealthState: Sendable {
     /// The version to name in the next health request.
     public var heldMapVersion: SnapshotVersion? { heldMap?.version }
 
+    /// What the next request says about the agent list: this panel shows
+    /// agents, and holds this version.
+    public var agentAsk: AgentListAsk { AgentListAsk(held: heldAgents?.version) }
+
     /// `isTapReply`: the reply answers a tap. The Mac builds it only after
     /// watching for the tap's result, so it is no older than a health reply to
     /// a request sent while the tap was out, whatever their request IDs.
@@ -187,6 +236,8 @@ public struct RemoteHealthState: Sendable {
             workspace = .checking
             mode = .unknown
             mapEvidence = .reading
+            agentEvidence = .none
+            heldAgents = nil
         } else if currentSessionID == nil {
             currentSessionID = reply.sessionID
         }
@@ -224,6 +275,32 @@ public struct RemoteHealthState: Sendable {
         } else if let update = reply.mapUpdate, update.version.sessionID == reply.sessionID {
             heldMap = update
         }
+        switch reply.agents {
+        case nil:
+            // No source, a locked Mac, or a Mac before agents: no console.
+            agentEvidence = .none
+            heldAgents = nil
+        case let .verified(version, milliseconds)?:
+            agentEvidence = .verified(version: version, expiresAt: expiry(milliseconds))
+            if let update = reply.agentUpdate, update.version.sessionID == reply.sessionID {
+                heldAgents = update
+                // The Mac measured the ages as the reply left it.
+                agentsMeasuredAt = evidenceAnchor
+            }
+        }
+    }
+
+    /// The console: absent without agents, listed otherwise, and stale once
+    /// the list is no longer known to be current.
+    public func agents(at now: Duration) -> AgentConsoleState {
+        guard let heldAgents, !heldAgents.agents.isEmpty, !macLocked else { return .absent }
+        return .listed(agents: heldAgents.agents, measuredAt: agentsMeasuredAt, stale: !agentsAreFresh(at: now))
+    }
+
+    private func agentsAreFresh(at now: Duration) -> Bool {
+        guard linkStatus(at: now) == nil, case let .verified(version, expiresAt) = agentEvidence, now < expiresAt,
+              heldAgents?.version == version else { return false }
+        return true
     }
 
     public mutating func connectionStarted(at now: Duration) {
@@ -320,7 +397,9 @@ public struct RemoteHealthState: Sendable {
         // A pause, a named transition or an unknown tiling mode leaves a
         // verified map undimmed; only doubt about its accuracy dims it.
         let trusted = linkStatus(at: now) == nil && workspaceIsCurrent(at: now) && holdsVerifiedMap(at: now)
-        return trusted ? .shown(heldMap.map) : .dimmed(heldMap.map)
+        // Marks come from agent data; once it is stale they leave the tiles.
+        let map = heldMap.map.hasAgentMarks && !agentsAreFresh(at: now) ? heldMap.map.withoutAgentMarks : heldMap.map
+        return trusted ? .shown(map) : .dimmed(map)
     }
 
     public func nextDeadline(after now: Duration) -> Duration? {
@@ -335,6 +414,7 @@ public struct RemoteHealthState: Sendable {
         case .unknown: break
         }
         if case let .verified(_, expiresAt) = mapEvidence { candidates.append(expiresAt) }
+        if case let .verified(_, expiresAt) = agentEvidence { candidates.append(expiresAt) }
         if let outcome { candidates.append(outcome.until) }
         return candidates.filter { $0 > now }.min()
     }
@@ -383,6 +463,11 @@ public struct RemoteHealthState: Sendable {
         case unknown
         case automatic(expiresAt: Duration)
         case report(name: String, expiresAt: Duration)
+    }
+
+    private enum TimedAgents: Sendable {
+        case none
+        case verified(version: SnapshotVersion, expiresAt: Duration)
     }
 
     private enum TimedMap: Sendable {

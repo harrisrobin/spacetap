@@ -88,7 +88,7 @@ struct HeldRequestTests {
         )
         let json = try #require(String(data: try JSONEncoder().encode(plain), encoding: .utf8))
         #expect(!json.contains("hold"))
-        guard case let .health(_, _, requestID, heldMap, hold) = try JSONDecoder().decode(
+        guard case let .health(_, _, requestID, heldMap, hold, _) = try JSONDecoder().decode(
             PairingWireRequest.self, from: Data(json.utf8)
         ) else {
             Issue.record("Expected a health request")

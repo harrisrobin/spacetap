@@ -74,6 +74,8 @@ public struct LiveMapCards: Equatable, Sendable {
         /// What a press asks for; nil for a **Window unavailable** tile, a tile
         /// with no slot, or a tile on a **view only** card.
         public let target: TapTarget?
+        /// The most urgent state among the agents this window shows.
+        public let mark: AgentMark?
 
         public var isWindowUnavailable: Bool { initial == nil }
     }
@@ -177,6 +179,7 @@ public struct LiveMapCards: Equatable, Sendable {
         let position = region(of: tile.frame)
         var spoken = ["Workspace \(workspace.label)", tile.appName, "\(index + 1) of \(count)", position]
         if tile.isFocused { spoken.append("focused") }
+        if let mark = tile.agentMark { spoken.append(mark.spoken) }
         return Tile(
             id: tile.slotID.map { "slot \($0)" } ?? "place \(index)",
             initial: tile.app.map { initial(of: $0.name) },
@@ -188,7 +191,8 @@ public struct LiveMapCards: Equatable, Sendable {
             accessibilityLabel: spoken.joined(separator: ", "),
             target: workspace.acceptsTaps && tile.app != nil
                 ? tile.slotID.map { .tile(display: displayID, label: workspace.label, slotID: $0) }
-                : nil
+                : nil,
+            mark: tile.agentMark
         )
     }
 

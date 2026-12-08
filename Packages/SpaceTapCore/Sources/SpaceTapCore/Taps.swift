@@ -36,12 +36,22 @@ public struct TapRequest: Codable, Equatable, Sendable {
     /// The live map version the iPad showed when the tap was made.
     public let heldMap: SnapshotVersion?
     public let target: TapTarget
+    /// The agent list the iPad showed, so the reply leaves an unchanged
+    /// list out. Nil from a panel before agents.
+    public let agents: AgentListAsk?
 
-    public init(tapID: UUID = UUID(), requestID: UInt64, heldMap: SnapshotVersion?, target: TapTarget) {
+    public init(
+        tapID: UUID = UUID(),
+        requestID: UInt64,
+        heldMap: SnapshotVersion?,
+        target: TapTarget,
+        agents: AgentListAsk? = nil
+    ) {
         self.tapID = tapID
         self.requestID = requestID
         self.heldMap = heldMap
         self.target = target
+        self.agents = agents
     }
 
     /// Short enough identities that a tap always fits the request limit.
