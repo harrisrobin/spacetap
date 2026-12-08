@@ -118,11 +118,12 @@ extension SpacemanHealthPresentation {
             publishedAgents = nil
             return
         }
+        let shown = agentsShownByWindow()
         let agents = agentRoster.agents.map { agent in
             PublishedAgent(
                 id: agentRoster.opaqueID(for: agent.key), key: agent.key, group: agent.group, name: agent.name,
                 state: agent.state, waitingFor: agent.waitingFor, message: agent.message,
-                stateChangedAt: agent.stateChangedAt, jumps: jumpTarget(forAgentKey: agent.key) != nil
+                stateChangedAt: agent.stateChangedAt, jumps: jumpTarget(forAgentKey: agent.key, shown: shown) != nil
             )
         }
         guard agents != publishedAgents?.agents else { return }
@@ -146,6 +147,9 @@ extension SpacemanHealthPresentation {
     /// each tile marked for the agents its window shows. Stale agent data marks nothing.
     func decorated(_ map: WorkspaceMap, at now: Duration) -> WorkspaceMap {
         let shown = agentRoster.isStale(at: now) ? [:] : agentsShownByWindow()
+        // Worked out once per map, not per tile: a map can hold thousands of
+        // tiles, and this runs on the main actor with every publish.
+        let wanting = windowTitles.isEmpty ? [] : windowsWantingTitles
         let perDisplay = currentEvidence.perDisplayWorkspaces
         return WorkspaceMap(displays: map.displays.map { display in
             WorkspaceMapDisplay(id: display.id, name: display.name, size: display.size, workspaces: display.workspaces.map { workspace in
@@ -156,7 +160,7 @@ extension SpacemanHealthPresentation {
                     guard let slot = tile.slotID,
                           let window = currentEvidence.windows[LiveMapTileKey(row: .init(display: display.id, label: workspace.label), slotID: slot)]
                     else { return tile.marked(nil).titled(nil) }
-                    let titled = tile.titled(mapTitle(for: window, appName: tile.app?.name))
+                    let titled = tile.titled(mapTitle(for: window, appName: tile.app?.name, wanting: wanting))
                     guard let keys = shown[window] else { return titled.marked(nil) }
                     let states = agentRoster.agents.filter { keys.contains($0.key) }.map(\.state)
                     return titled.marked(AgentMark.mostUrgent(among: states))
@@ -191,9 +195,11 @@ extension SpacemanHealthPresentation {
     /// The tile a jump to this agent switches to: a window that shows it,
     /// on a workspace that takes taps. The focused one first, then one on
     /// screen, then the first in the map's order.
-    func jumpTarget(forAgentKey key: String) -> (tile: LiveMapTileKey, window: PhysicalWindowIdentity)? {
+    func jumpTarget(
+        forAgentKey key: String, shown known: [PhysicalWindowIdentity: Set<String>]? = nil
+    ) -> (tile: LiveMapTileKey, window: PhysicalWindowIdentity)? {
         guard let map = baseMap else { return nil }
-        let shown = agentsShownByWindow()
+        let shown = known ?? agentsShownByWindow()
         var candidates: [(tile: LiveMapTileKey, window: PhysicalWindowIdentity, onScreen: Bool)] = []
         for display in map.displays {
             for workspace in display.workspaces where workspace.acceptsTaps {

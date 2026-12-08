@@ -148,8 +148,8 @@ extension SpacemanHealthPresentation {
 
     /// The tile's title as the map carries it: only for a window whose app
     /// has two or more windows on the map, cleaned.
-    func mapTitle(for window: PhysicalWindowIdentity, appName: String?) -> String? {
-        guard windowsWantingTitles.contains(window), let raw = windowTitles[window] else { return nil }
+    func mapTitle(for window: PhysicalWindowIdentity, appName: String?, wanting: Set<PhysicalWindowIdentity>) -> String? {
+        guard wanting.contains(window), let raw = windowTitles[window] else { return nil }
         return WindowTitle.clean(raw, appName: appName)
     }
 }
