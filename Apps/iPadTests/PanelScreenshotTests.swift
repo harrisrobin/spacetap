@@ -238,6 +238,8 @@ func pendingHeaderPicture() async throws {
     #expect(header.tintFrame == inHeader)
     #expect(header.tintCornerRadius == layout.headerTintCornerRadius)
     #expect(header.tintFill == PanelTheme.pendingHeader)
+    // The label sits on the tint's middle, not the header's.
+    #expect(abs(header.label.frame.midY - inHeader.midY) < 0.5)
 
     // Pressed wears the same shape, and nothing at rest.
     let card = try #require(cell.card)
@@ -249,4 +251,38 @@ func pendingHeaderPicture() async throws {
     #expect(header.tintFrame == inHeader)
     #expect(header.backgroundColor == nil)
     header.cancelPress()
+}
+
+@MainActor
+@Test("at an accessibility text size the header's tint keeps its gaps and its label and dot sit on its middle")
+func headerTintAtAccessibilitySize() throws {
+    let cards = LiveMapCards(map: PanelFixture.desk())
+    // In a bare window, so the text size reaches the header; no panel.
+    let scene = try #require(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+    let window = UIWindow(windowScene: scene)
+    defer { window.isHidden = true }
+    window.frame = CGRect(x: 0, y: 0, width: 400, height: 200)
+    window.traitOverrides.preferredContentSizeCategory = .accessibilityExtraExtraLarge
+    let header = LiveMapHeadingControl()
+    window.addSubview(header)
+    window.isHidden = false
+    window.layoutIfNeeded()
+    let height = LiveMapHeadingControl.height(for: header.traitCollection)
+    #expect(height > LiveMapLayout.minimumTarget)
+    let layout = LiveMapLayout(width: 1194, cards: cards, headerHeight: height, accessibilityText: true)
+    // Workspace 1 is on screen: at this size its marker is the dot.
+    let card = try #require(cards.groups[0].cards.first { $0.label == "1" })
+    let cardLayout = try #require(layout.cards[card.id])
+    header.configure(card, slim: cardLayout.isSlim)
+    header.place(in: cardLayout.headerFrame)
+    let tint = cardLayout.headerTintFrame.offsetBy(dx: -cardLayout.headerFrame.minX, dy: -cardLayout.headerFrame.minY)
+    header.placeTint(in: tint, cornerRadius: cardLayout.headerTintCornerRadius)
+    header.layoutIfNeeded()
+    #expect(header.label.font.pointSize > 22)
+    #expect(header.bounds.height == height)
+    #expect(header.tintFrame.minY == cardLayout.diagramFrame.minX + 1.5)
+    #expect(header.showsOnScreenDot)
+    #expect(abs(header.label.frame.midY - tint.midY) < 0.5)
+    #expect(abs(header.dotFrame.midY - tint.midY) < 0.5)
+    #expect(header.label.frame.minY >= 0 && header.label.frame.maxY <= header.bounds.height)
 }

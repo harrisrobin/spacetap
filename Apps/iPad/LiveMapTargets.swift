@@ -236,7 +236,9 @@ final class LiveMapHeadingControl: LiveMapTargetControl {
     var showsViewOnlyWords: Bool { !marker.isHidden && card?.isOnScreen == false && !showsMoveHere }
 
     /// Puts the tint in a rectangle of the header's bounds, with its corners.
+    /// The header's content centres on it.
     func placeTint(in rect: CGRect, cornerRadius: CGFloat) {
+        if tint.frame != rect { setNeedsLayout() }
         tint.frame = rect
         tint.layer.cornerRadius = cornerRadius
     }
@@ -244,6 +246,8 @@ final class LiveMapHeadingControl: LiveMapTargetControl {
     var tintFrame: CGRect { tint.frame }
     var tintCornerRadius: CGFloat { tint.layer.cornerRadius }
     var tintFill: UIColor? { tint.backgroundColor }
+    var markerFrame: CGRect { marker.frame }
+    var dotFrame: CGRect { dot.frame }
 
     // The tint carries the colours; the target around it stays clear.
     override var restingColor: UIColor? { nil }
@@ -258,21 +262,25 @@ final class LiveMapHeadingControl: LiveMapTargetControl {
     override func layoutSubviews() {
         super.layoutSubviews()
         let inset: CGFloat = 6
+        // Everything sits on the tint's middle, at rest too, so the tint
+        // frames the label evenly when it shows; the tint sits lower in the
+        // header than the header's own middle.
+        let midY = tint.bounds.isEmpty ? bounds.midY : tint.frame.midY
         let labelSize = label.sizeThatFits(CGSize(width: bounds.width, height: bounds.height))
         var x = inset
-        label.frame = CGRect(x: x, y: (bounds.height - labelSize.height) / 2, width: min(labelSize.width, bounds.width - 2 * inset), height: labelSize.height)
+        label.frame = CGRect(x: x, y: midY - labelSize.height / 2, width: min(labelSize.width, bounds.width - 2 * inset), height: labelSize.height)
         x = label.frame.maxX + 6
         if !fullscreen.isHidden {
             let side = marker.font.pointSize + 2
-            fullscreen.frame = CGRect(x: x, y: (bounds.height - side) / 2, width: side, height: side)
+            fullscreen.frame = CGRect(x: x, y: midY - side / 2, width: side, height: side)
             x = fullscreen.frame.maxX + 6
         }
         if !marker.isHidden {
             let size = marker.sizeThatFits(bounds.size)
             let width = min(size.width, max(0, bounds.width - inset + 2 - x))
-            marker.frame = CGRect(x: bounds.width - 4 - width, y: (bounds.height - size.height) / 2, width: width, height: size.height)
+            marker.frame = CGRect(x: bounds.width - 4 - width, y: midY - size.height / 2, width: width, height: size.height)
         }
-        dot.frame = CGRect(x: bounds.width - 8 - 8, y: (bounds.height - 8) / 2, width: 8, height: 8)
+        dot.frame = CGRect(x: bounds.width - 8 - 8, y: midY - 4, width: 8, height: 8)
         // The name takes what is left before the marker, cut at the end; the
         // marker keeps its words.
         let end = !marker.isHidden ? marker.frame.minX - 6 : (!dot.isHidden ? dot.frame.minX - 6 : bounds.width - inset)
