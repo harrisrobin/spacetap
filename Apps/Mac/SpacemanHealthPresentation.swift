@@ -49,6 +49,8 @@ nonisolated struct ContinuousSpacemanHealthClock: SpacemanHealthClock {
 
 nonisolated struct SpacemanTilingModeReport: Equatable, Sendable {
     let name: String
+    /// What `ctl status` lists under `capabilities`; empty from a Spaceman before the key.
+    var capabilities: Set<String> = []
 }
 
 enum SpacemanHealthSurface: Hashable, Sendable {
@@ -147,6 +149,12 @@ final class SpacemanHealthPresentation {
     var taps: [String: [UUID: TapRecord]] = [:]
     /// Taps run one at a time, in arrival order.
     var tapQueue: Task<Void, Never>?
+    /// What the installed Spaceman says it can do, from its last `ctl status`.
+    var spacemanCapabilities: Set<String> = []
+    /// Each device's moves by ID, for the life of this companion session.
+    var moves: [String: [UUID: MoveRecord]] = [:]
+    /// The Undo tokens “Moved” replies handed out, each honoured for 8 seconds.
+    var undoGrants: [UUID: UndoGrant] = [:]
     /// The windows behind each map version's tiles, kept 10 seconds after a
     /// newer version replaces it.
     var rememberedWindows: [UInt64: RememberedWindows] = [:]
@@ -802,6 +810,7 @@ final class SpacemanHealthPresentation {
         }
         automaticTilingObserved = report.name == "automatic"
         modeReceivedAt = receivedAt
+        spacemanCapabilitiesChanged(report.capabilities, at: receivedAt)
         publishStatus()
 
         modeExpiryTask?.cancel()

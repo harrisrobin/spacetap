@@ -85,6 +85,10 @@ nonisolated enum LiveMapRowName: Hashable, Sendable {
     /// A number alone would mean the focused display's workspace, so a window
     /// on the row names it (anomalyco/spaceman#909).
     case window(PhysicalWindowIdentity)
+    /// A numbered row with no window to name it through, named by Spaceman's
+    /// own id for its display (`switch-target N --display ID`). Only with a
+    /// Spaceman that offers it; the id never leaves the Mac.
+    case display(String)
 }
 
 /// What the Mac knows about a map but never sends: the window behind each
@@ -100,6 +104,9 @@ nonisolated struct LiveMapEvidence: Equatable, Sendable {
     var durableDisplays: [String: String] = [:]
     /// Whether every display has its own workspaces 1 to 10.
     var perDisplayWorkspaces = false
+    /// The workspace each identified window sits in, slot or no slot. A
+    /// **move** is confirmed by it, because a moved window gets a new slot.
+    var placements: [PhysicalWindowIdentity: LiveMapRowKey] = [:]
 }
 
 /// Opaque display identities, stable for the life of one companion process.
@@ -252,6 +259,7 @@ public nonisolated struct WorkspaceMapCapture: Sendable {
         }
         for (tile, window) in pairs ?? [] {
             if let slot = tile.slotID, let window { evidence.windows[.init(row: key, slotID: slot)] = window }
+            if let window { evidence.placements[window] = key }
         }
         let name = rowName(
             namedByLabel: namedByLabel, tiles: pairs ?? [],

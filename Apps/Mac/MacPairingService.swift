@@ -15,6 +15,11 @@ actor MacPairingService {
     static let noAnswers: AnswerProvider = { request, _ in
         (.alreadyAnswered, .init(requestID: request.requestID, sessionID: UUID(), workspace: .checking, mode: .unknown))
     }
+    typealias MoveProvider = @MainActor @Sendable (MoveRequest, String) async -> (MoveOutcome, UUID?, RemoteHealthReply)
+    /// Answers a move when the companion was built without one: nothing reaches Spaceman.
+    static let noMoves: MoveProvider = { move, _ in
+        (.notReady, nil, .init(requestID: move.requestID, sessionID: UUID(), workspace: .checking, mode: .unknown))
+    }
     struct Started: Sendable {
         let invitation: PairingInvitation
         let pairedDevices: [PairingDevice]
@@ -36,6 +41,7 @@ actor MacPairingService {
     private let nameProvider: NameProvider
     private let linesProvider: LinesProvider
     private let answerProvider: AnswerProvider
+    private let moveProvider: MoveProvider
     private let accessRevoked: @MainActor @Sendable (String) -> Void
 
     init(
@@ -45,7 +51,8 @@ actor MacPairingService {
         nameProvider: @escaping NameProvider,
         linesProvider: @escaping LinesProvider = MacPairingService.noLines,
         answerProvider: @escaping AnswerProvider = MacPairingService.noAnswers,
-        accessRevoked: @escaping @MainActor @Sendable (String) -> Void
+        accessRevoked: @escaping @MainActor @Sendable (String) -> Void,
+        moveProvider: @escaping MoveProvider = MacPairingService.noMoves
     ) throws {
         identity = try MacTLSIdentityStore().loadOrCreate()
         let persistence = KeychainPairingAuthorityPersistence(
@@ -60,6 +67,7 @@ actor MacPairingService {
         self.nameProvider = nameProvider
         self.linesProvider = linesProvider
         self.answerProvider = answerProvider
+        self.moveProvider = moveProvider
         self.accessRevoked = accessRevoked
     }
 
@@ -99,6 +107,7 @@ actor MacPairingService {
         let nameProvider = nameProvider
         let linesProvider = linesProvider
         let answerProvider = answerProvider
+        let moveProvider = moveProvider
         let listener = try PairingTLSListener(
             identity: identity.identity,
             port: stablePort,
@@ -107,7 +116,7 @@ actor MacPairingService {
             await Self.respond(
                 to: request, authority: authority, macID: identity.macID, macName: macName,
                 health: healthProvider, icon: iconProvider, tap: tapProvider, name: nameProvider, lines: linesProvider,
-                answer: answerProvider
+                answer: answerProvider, move: moveProvider
             )
         }
         let startedPort = try await listener.start()
@@ -130,7 +139,8 @@ actor MacPairingService {
             (false, .init(requestID: request.requestID, sessionID: UUID(), workspace: .checking, mode: .unknown))
         },
         lines linesProvider: LinesProvider = MacPairingService.noLines,
-        answer answerProvider: AnswerProvider = MacPairingService.noAnswers
+        answer answerProvider: AnswerProvider = MacPairingService.noAnswers,
+        move moveProvider: MoveProvider = MacPairingService.noMoves
     ) async -> PairingWireResponse {
         switch request {
         case let .redeem(device, invitationSecret, recoveryCredential):
@@ -227,6 +237,19 @@ actor MacPairingService {
             }
             let (outcome, reply) = await answerProvider(request, deviceID)
             return Self.bounded(.askAnswered(macID: macID, macName: macName, outcome: outcome, reply: reply))
+        case let .move(deviceID, credential, move):
+            guard deviceID.utf8.count <= 128, credential.value.utf8.count <= 128, move.isWellFormed else {
+                return .rejected(.invalidRequest)
+            }
+            // A revoked iPad's moves reach nothing.
+            guard await authority.authenticate(deviceID: deviceID, credential: credential) else {
+                return .rejected(.credentialRejected)
+            }
+            let (outcome, undo, reply) = await moveProvider(move, deviceID)
+            guard await authority.authenticate(deviceID: deviceID, credential: credential) else {
+                return .rejected(.credentialRejected)
+            }
+            return Self.bounded(.moved(macID: macID, macName: macName, outcome: outcome, undo: undo, reply: reply))
         }
     }
 
@@ -274,6 +297,10 @@ actor MacPairingService {
         case let .workspaceNamed(macID, macName, named, reply):
             // A naming reply is no larger than a tap reply with the same evidence.
             .workspaceNamed(macID: macID, macName: macName, named: named, reply: bounded(reply, macID: macID, macName: macName, outcome: .confirmed))
+        case let .moved(macID, macName, outcome, undo, reply):
+            .moved(macID: macID, macName: macName, outcome: outcome, undo: undo, reply: fitting(reply) {
+                .moved(macID: macID, macName: macName, outcome: outcome, undo: undo, reply: $0)
+            })
         default:
             response
         }
@@ -299,6 +326,19 @@ actor MacPairingService {
         if fits(reply) { return reply }
         let withoutMap = reply.mapUpdate == nil ? reply : reply.withoutMapUpdate()
         // An agent list too large even alone is left out, and the reply says nothing of agents.
+        return fits(withoutMap) ? withoutMap : withoutMap.withoutAgents()
+    }
+
+    /// The reply as it fits in `response`: without its map, then without its
+    /// agents, when the whole response would pass the reply limit.
+    static func fitting(_ reply: RemoteHealthReply, in response: (RemoteHealthReply) -> PairingWireResponse) -> RemoteHealthReply {
+        guard reply.mapUpdate != nil || reply.agentUpdate != nil else { return reply }
+        func fits(_ reply: RemoteHealthReply) -> Bool {
+            guard let size = try? JSONEncoder().encode(response(reply)).count else { return true }
+            return size <= PairingWireLimits.reply
+        }
+        if fits(reply) { return reply }
+        let withoutMap = reply.mapUpdate == nil ? reply : reply.withoutMapUpdate()
         return fits(withoutMap) ? withoutMap : withoutMap.withoutAgents()
     }
 

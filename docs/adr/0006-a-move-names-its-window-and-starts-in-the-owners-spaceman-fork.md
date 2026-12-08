@@ -8,3 +8,9 @@ A **move** needs Spaceman to move a window that is not focused, perhaps on a hid
 - **Ask upstream first and wait.** The owner chose to build first: a working change makes a better issue, and the desk gets moves now. The cost is running a fork until upstream ships the command.
 - **Show the move at once and correct it later.** The panel would claim moves that did not happen. The map redraws when the Mac has seen the window in its new workspace.
 - **Undo as a return to the old layout.** Spaceman has no command that places a window in a layout. Undo returns the window to its workspace, and Spaceman chooses the spot.
+
+## Amended: the command is learned from every status check
+
+The companion does not ask once per Spaceman start. Spaceman lists `"capabilities"` in every `ctl status`, which the companion already reads at each 3-second check, so it takes `move-window` from there: no extra process, and a restart into a build with or without the command is noticed at the next check. A change in what Spaceman lists is a new map version, so tiles start or stop lifting within one check. An older Spaceman has no `capabilities` key, which reads as none.
+
+Undo is honoured by the Mac for 9 seconds from the move's confirmation rather than 8, and an Undo counts as in time when it reaches the Mac, not when its turn in the tap queue comes. The panel's 8 seconds start when the reply arrives, after the Mac's start, so the Mac's must outlast them.

@@ -31,7 +31,7 @@ class LiveMapTargetControl: UIControl {
     var isWaiting = false {
         didSet {
             guard isWaiting != oldValue else { return }
-            let alpha = isWaiting && !isPending ? PanelTheme.waitingAlpha : 1
+            let alpha = restingAlpha
             if let motion, window != nil {
                 motion.fade(duration: PanelTheme.Duration.waitingFade) { self.alpha = alpha }
             } else {
@@ -39,6 +39,11 @@ class LiveMapTargetControl: UIControl {
             }
         }
     }
+    /// While a tile is held, every other target fades back; see `LiveMapMoveLook`.
+    var moveDim: CGFloat = 1 {
+        didSet { if moveDim != oldValue { alpha = restingAlpha } }
+    }
+    private var restingAlpha: CGFloat { min(isWaiting && !isPending ? PanelTheme.waitingAlpha : 1, moveDim) }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -149,6 +154,8 @@ final class LiveMapHeadingControl: LiveMapTargetControl {
     private(set) var card: LiveMapCards.Card?
     private var slim = false
     private var compact = false
+    /// A held tile is over this card: “Move here” where “On screen” sits.
+    var showsMoveHere = false
     /// Asks the panel to rename this card's workspace; VoiceOver offers it as an action.
     var onRename: ((LiveMapCards.Card) -> Void)? { didSet { updateAccessibility() } }
 
@@ -198,7 +205,12 @@ final class LiveMapHeadingControl: LiveMapTargetControl {
         nameLabel.text = card.name
         nameLabel.isHidden = card.name == nil
         fullscreen.isHidden = !card.isFullscreenLayout
-        if card.isOnScreen {
+        if showsMoveHere {
+            marker.text = LiveMapMoveLook.moveHere
+            marker.textColor = PanelTheme.mint
+            marker.isHidden = slim
+            dot.isHidden = !slim
+        } else if card.isOnScreen {
             marker.text = LiveMapCards.onScreen
             marker.textColor = PanelTheme.mint
             marker.isHidden = slim
@@ -214,9 +226,10 @@ final class LiveMapHeadingControl: LiveMapTargetControl {
     }
 
     /// Whether the on-screen marker shows as words or as the dot.
-    var showsOnScreenWords: Bool { !marker.isHidden && card?.isOnScreen == true }
+    var showsOnScreenWords: Bool { !marker.isHidden && card?.isOnScreen == true && !showsMoveHere }
+    var showsMoveHereWords: Bool { !marker.isHidden && showsMoveHere }
     var showsOnScreenDot: Bool { !dot.isHidden }
-    var showsViewOnlyWords: Bool { !marker.isHidden && card?.isOnScreen == false }
+    var showsViewOnlyWords: Bool { !marker.isHidden && card?.isOnScreen == false && !showsMoveHere }
 
     override var restingColor: UIColor? { nil }
     override var pressedColor: UIColor? { PanelTheme.headerPressed }
@@ -292,6 +305,14 @@ final class LiveMapTileView: LiveMapTargetControl {
     private var isOnScreen = false
     private var showsName = false
     private var iconSide: CGFloat = 28
+    /// The tile is held: its place keeps only a dashed outline.
+    var isLiftedAway = false {
+        didSet { if isLiftedAway != oldValue { updateAppearance() } }
+    }
+    /// Lifts it for a **move**; installed once by its card.
+    var moveInteractions: [any UIInteraction] = []
+    /// Offers “Move to” to VoiceOver when its card's map can move it.
+    var moveAction: (() -> Void)? { didSet { updateAccessibility() } }
 
     /// Whether the tile shows the app's icon rather than its initial.
     var showsIcon: Bool { !iconView.isHidden && iconView.image != nil }
@@ -361,7 +382,7 @@ final class LiveMapTileView: LiveMapTargetControl {
         name.font = tile.title == nil ? PanelTheme.tileNameFont(traitCollection) : PanelTheme.windowTitleFont(traitCollection)
         name.text = tile.title ?? tile.appName
         // A window Spaceman cannot identify keeps its place as a dashed outline.
-        placeholderBorder.isHidden = !tile.isWindowUnavailable
+        placeholderBorder.isHidden = !(tile.isWindowUnavailable || isLiftedAway)
         markWords.text = tile.mark?.words
         accessibilityLabel = tile.accessibilityLabel
         updateAppearance()
@@ -377,7 +398,7 @@ final class LiveMapTileView: LiveMapTargetControl {
     }
 
     override var restingColor: UIColor? {
-        if tile.isWindowUnavailable { return nil }
+        if tile.isWindowUnavailable || isLiftedAway { return nil }
         if tile.isFocused { return PanelTheme.focusedTile }
         return isOnScreen ? PanelTheme.onScreenTile : PanelTheme.tile
     }
@@ -390,13 +411,16 @@ final class LiveMapTileView: LiveMapTargetControl {
         case .waiting?, .failed?: markColor?.withAlphaComponent(0.75)
         default: nil
         }
-        let ring: UIColor? = isPending ? PanelTheme.pendingRing : (markRing ?? (tile.isFocused ? PanelTheme.focusRing : nil))
+        let ring: UIColor? = isLiftedAway ? nil : (isPending ? PanelTheme.pendingRing : (markRing ?? (tile.isFocused ? PanelTheme.focusRing : nil)))
         layer.borderWidth = ring == nil ? 0 : 1.5
         layer.borderColor = ring?.resolvedColor(with: traitCollection).cgColor
         let nameColor: UIColor = tile.isFocused ? PanelTheme.text : (isOnScreen || isPending ? PanelTheme.onScreenTileName : PanelTheme.secondaryText)
         name.textColor = nameColor
         initial.textColor = nameColor
-        placeholderBorder.strokeColor = PanelTheme.glyph.resolvedColor(with: traitCollection).cgColor
+        // A held tile leaves a dashed outline of white at 20% and nothing else.
+        placeholderBorder.isHidden = !(tile.isWindowUnavailable || isLiftedAway)
+        placeholderBorder.strokeColor = (isLiftedAway ? LiveMapMoveLook.liftedPlace : PanelTheme.glyph).resolvedColor(with: traitCollection).cgColor
+        for view in [initial, iconView, name, markDot, markWords, cornerDot] as [UIView] { view.alpha = isLiftedAway ? 0 : 1 }
         markDot.backgroundColor = markColor
         cornerDot.backgroundColor = markColor
         markWords.textColor = markColor
@@ -406,6 +430,13 @@ final class LiveMapTileView: LiveMapTargetControl {
         var traits: UIAccessibilityTraits = tapTarget == nil ? [.image] : [.button]
         if tapTarget != nil, !isAvailable { traits.insert(.notEnabled) }
         accessibilityTraits = traits
+        // Every move a drag can make, VoiceOver can make through this.
+        accessibilityCustomActions = moveAction.map { action in
+            [UIAccessibilityCustomAction(name: LiveMapMoveLook.moveTo) { _ in
+                action()
+                return true
+            }]
+        }
     }
 
     override func layoutSubviews() {
@@ -452,6 +483,14 @@ final class LiveMapEmptyLabelControl: LiveMapTargetControl {
     let label = UILabel()
     private let capsule = UIView()
     private(set) var emptyLabel: LiveMapCards.EmptyLabel
+    /// While a tile is held every label is a chip, and the one under the finger is mint.
+    var chip: LiveMapMoveLook.Chip = .none {
+        didSet {
+            guard chip != oldValue else { return }
+            update(emptyLabel)
+            setNeedsLayout()
+        }
+    }
 
     init(_ emptyLabel: LiveMapCards.EmptyLabel) {
         self.emptyLabel = emptyLabel
@@ -475,8 +514,8 @@ final class LiveMapEmptyLabelControl: LiveMapTargetControl {
         self.emptyLabel = emptyLabel
         label.font = PanelTheme.emptyLabelFont(traitCollection)
         label.text = emptyLabel.label
-        label.textColor = emptyLabel.acceptsTaps ? PanelTheme.text : PanelTheme.tertiaryText
-        capsule.isHidden = !emptyLabel.acceptsTaps
+        label.textColor = chip == .over ? PanelTheme.mint : (emptyLabel.acceptsTaps || chip == .shown ? PanelTheme.text : PanelTheme.tertiaryText)
+        capsule.isHidden = !emptyLabel.acceptsTaps && chip == .none
         updateAppearance()
         updateAccessibility()
     }
@@ -490,6 +529,8 @@ final class LiveMapEmptyLabelControl: LiveMapTargetControl {
     }
 
     var capsuleFrame: CGRect { capsule.frame }
+    /// The ring the chip under a held tile wears.
+    var chipRingWidth: CGFloat { capsule.layer.borderWidth }
 
     // The capsule carries the colours; the target around it stays clear.
     override var restingColor: UIColor? { nil }
@@ -498,14 +539,20 @@ final class LiveMapEmptyLabelControl: LiveMapTargetControl {
 
     override func updateAppearance() {
         super.updateAppearance()
-        capsule.backgroundColor = isPending ? PanelTheme.pendingHeader : (isPressed ? PanelTheme.tilePressed : PanelTheme.tile)
+        capsule.backgroundColor = switch chip {
+        case .over: LiveMapMoveLook.chipOver
+        case .shown: LiveMapMoveLook.chipShown
+        case .none: isPending ? PanelTheme.pendingHeader : (isPressed ? PanelTheme.tilePressed : PanelTheme.tile)
+        }
+        capsule.layer.borderWidth = chip == .over ? LiveMapMoveLook.chipRing : 0
+        capsule.layer.borderColor = PanelTheme.mint.cgColor
     }
 
     override func layoutSubviews() {
         super.layoutSubviews()
         let size = Self.sizes(for: emptyLabel.label, traits: traitCollection).capsule
         capsule.frame = CGRect(x: (bounds.width - size.width) / 2, y: (bounds.height - size.height) / 2, width: size.width, height: size.height)
-        capsule.layer.cornerRadius = size.height / 2
+        capsule.layer.cornerRadius = chip == .none ? size.height / 2 : LiveMapMoveLook.chipRadius
         label.frame = capsule.frame
     }
 

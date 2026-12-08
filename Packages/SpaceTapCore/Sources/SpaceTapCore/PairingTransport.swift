@@ -33,6 +33,10 @@ public enum PairingWireRequest: Codable, Sendable {
     case lastLines(deviceID: String, credential: PairingCredential, request: LastLinesRequest)
     /// Allow or deny one **ask**. Its reply carries the evidence of a health reply.
     case answerAsk(deviceID: String, credential: PairingCredential, request: AskAnswerRequest)
+    /// A **move**. Its reply carries the outcome, an Undo token after “Moved”,
+    /// and the evidence of a health reply. Sent only to a Mac whose map says
+    /// it can move windows.
+    case move(deviceID: String, credential: PairingCredential, move: MoveRequest)
 }
 
 /// Bounds on one framed message. iPad requests stay small. Mac replies may
@@ -68,6 +72,8 @@ public enum PairingWireResponse: Codable, Sendable {
     case lastLines(macID: String, reply: LastLinesReply)
     case askAnswered(macID: String, macName: String, outcome: AskAnswerOutcome, reply: RemoteHealthReply)
     case rejected(PairingWireRejection)
+    /// `undo` is set only for “Moved”: the token an Undo sends within `MoveUndo.duration`.
+    case moved(macID: String, macName: String, outcome: MoveOutcome, undo: UUID?, reply: RemoteHealthReply)
 }
 
 public enum PairingWireRejection: String, Codable, Sendable {
@@ -230,7 +236,7 @@ private extension PairingWireRequest {
         case .redeem: nil
         case let .authenticate(deviceID, _), let .health(deviceID, _, _, _, _, _), let .appIcon(deviceID, _, _),
              let .tap(deviceID, _, _), let .nameWorkspace(deviceID, _, _), let .lastLines(deviceID, _, _),
-             let .answerAsk(deviceID, _, _): deviceID
+             let .answerAsk(deviceID, _, _), let .move(deviceID, _, _): deviceID
         }
     }
 }
