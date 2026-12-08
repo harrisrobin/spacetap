@@ -189,7 +189,7 @@ The console lists the Mac's **agents**. It is absent when there are none, and th
 
 - Waiting and failed: a 1.5 point ring inside the tile in the state's colour at 75%. On the focused tile it takes the place of the focus ring, and the focused colour and white name still show focus. Done has no ring.
 - Under the tile's name, a 6 point dot and the count and state at 10.5 point semibold in the state's colour: “1 waiting”, “2 failed”, “1 done”.
-- A tile that shows no name gets an 8 point dot instead, 7 points in from its top trailing corner.
+- A tile that shows no name gets an 8 point dot instead, 7 points in from its top trailing corner. Failed's is a diamond, a 6 point square turned 45 degrees on the dot's centre, because waiting and failed both ring the tile and a dot alone would tell them apart only by colour; done has no ring, so its dot already reads apart. The reference pictures predate the diamond.
 
 **Not updating.** When the Mac has heard nothing from a source for 6 seconds, the console fades to 45%, its summary reads “Not updating” in amber, its rows stop being buttons and the marks leave the tiles. When the source has stayed silent for 30 seconds, every restart failing, the Mac counts it as gone and the console leaves the panel, as with no source. It comes back when the source answers again.
 
@@ -255,7 +255,7 @@ As built, where the build adds to the above:
 - **Colour is never the only signal:** on screen is also a thicker outline and words or a dot, and every status has words.
 - **Agents:** the console reads as a group named “Agents” with its summary. A row reads its group and name, state, message and age (“api, auth. Waiting. Wants to run a command. 1 minute ago”). A marked tile adds its count (“1 agent waiting”). An ask reads its label and the whole request before its buttons.
 - **Names, titles and moves:** a named card's header reads “Workspace 2, Research” and offers Rename as an action. A tile with a title reads its app, then the title. Every tile that can move offers “Move to” as an action, so no move needs a drag.
-- **Agent states have words too:** in the row, in the summary, and under a marked tile's name. The corner dot on a small tile is backed by the bar's count.
+- **Agent states have words too:** in the row, in the summary, and under a marked tile's name. A small tile's corner mark has no words: its shape and the tile's ring say its state, a ringed dot for waiting, a ringed diamond for failed and a dot with no ring for done.
 
 ## The built panel
 
