@@ -20,32 +20,42 @@ nonisolated final class CommandConnection: Sendable {
         state = Mutex(State(socket: socket))
     }
 
-    /// Writes the reply and closes. Later calls do nothing.
+    /// Writes the reply and closes. Later calls do nothing. The write happens
+    /// while the connection is still marked open, under its lock, and only
+    /// after that does anything close the descriptor: a hang-up at the same
+    /// moment cannot let its number be reused by another `spacetap ask` and
+    /// receive this answer.
     func reply(_ reply: CommandReply) {
-        let socket: Int32? = state.withLock { state in
-            guard !state.closed else { return nil }
-            return state.socket
+        let data = try? CommandCoding.encode(reply)
+        finish { socket in
+            guard let data else { return }
+            // Never blocks: one short line into an empty buffer.
+            _ = data.withUnsafeBytes { send(socket, $0.baseAddress, $0.count, MSG_DONTWAIT) }
         }
-        if let socket, let data = try? CommandCoding.encode(reply) {
-            _ = data.withUnsafeBytes { send(socket, $0.baseAddress, $0.count, 0) }
-        }
-        close()
     }
 
     /// Closes without an answer.
     func close() {
-        let (socket, watch): (Int32?, DispatchSourceRead?) = state.withLock { state in
-            guard !state.closed else { return (nil, nil) }
+        finish { _ in }
+    }
+
+    /// Marks the connection closed, runs `last` on its still-open descriptor
+    /// under the lock, then closes it. Only the first call does anything.
+    private func finish(_ last: (Int32) -> Void) {
+        let ending: (socket: Int32, watch: DispatchSourceRead?)? = state.withLock { state in
+            guard !state.closed else { return nil }
             state.closed = true
             state.onClose = nil
+            last(state.socket)
             defer { state.watch = nil }
             return (state.socket, state.watch)
         }
-        if let watch {
+        guard let ending else { return }
+        if let watch = ending.watch {
             // The watch closes the socket once it is cancelled.
             watch.cancel()
-        } else if let socket {
-            Darwin.close(socket)
+        } else {
+            Darwin.close(ending.socket)
         }
     }
 
