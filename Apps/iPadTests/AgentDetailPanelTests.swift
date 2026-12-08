@@ -51,8 +51,10 @@ func openSheet(_ hosted: HostedPanel) throws -> AgentSheetViewController {
     return sheet
 }
 
+// One at a time: each test puts a whole panel on screen, and a dozen at once
+// leave the panel pictures elsewhere in the run no time to settle.
 @MainActor
-@Suite("The console's detail pane and last lines")
+@Suite("The console's detail pane and last lines", .serialized)
 struct AgentDetailPanelTests {
     @Test("with last lines on, the wide console is two panes 292 points tall: a 400 point list and the detail 12 points beside it")
     func twoPanes() async throws {
@@ -209,19 +211,23 @@ struct AgentDetailPanelTests {
 
     @Test("pictures of the detail pane at 1194 points and a row opened in the sheet at 375")
     func detailPictures() async throws {
-        let wide = try hostedDetail(width: 1194)
-        defer { wide.close() }
-        try await wide.picture(named: "console-lines-1194")
-
-        let narrow = try hostedDetail(width: 375)
-        defer { narrow.close() }
-        let console = narrow.panel.agentConsole
-        console.bar.sendActions(for: .touchUpInside)
-        let sheet = try #require(console.sheet)
-        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
-        while sheet.view.window == nil, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(20)) }
-        try #require(console.row(forAgent: "agent-auth")).sendActions(for: .touchUpInside)
-        try await narrow.picture(named: "console-lines-375-sheet")
-        sheet.dismiss(animated: false)
+        // Each panel leaves the screen as soon as its picture is taken.
+        do {
+            let wide = try hostedDetail(width: 1194)
+            defer { wide.close() }
+            try await wide.picture(named: "console-lines-1194")
+        }
+        do {
+            let narrow = try hostedDetail(width: 375)
+            defer { narrow.close() }
+            let console = narrow.panel.agentConsole
+            console.bar.sendActions(for: .touchUpInside)
+            let sheet = try #require(console.sheet)
+            let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+            while sheet.view.window == nil, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(20)) }
+            try #require(console.row(forAgent: "agent-auth")).sendActions(for: .touchUpInside)
+            try await narrow.picture(named: "console-lines-375-sheet")
+            sheet.dismiss(animated: false)
+        }
     }
 }

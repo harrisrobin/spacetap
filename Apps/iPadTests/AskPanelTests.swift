@@ -57,8 +57,10 @@ private func frame(of view: UIView, in hosted: HostedPanel) -> CGRect {
     view.convert(view.bounds, to: hosted.window)
 }
 
+// One at a time: each test puts a whole panel on screen, and a dozen at once
+// leave the panel pictures elsewhere in the run no time to settle.
 @MainActor
-@Suite("Asks on the panel")
+@Suite("Asks on the panel", .serialized)
 struct AskPanelTests {
     @Test("an ask sits at the foot of the detail pane with its label, its whole request, Deny and Allow, as pictured")
     func askInTheCard() async throws {
@@ -319,35 +321,41 @@ struct AnswerControllerTests {
 @MainActor
 @Test("pictures of an ask in the detail pane, a request too long to answer, and an ask in the sheet")
 func askPictures() async throws {
-    let wide = try hostedDetail(width: 1194, features: .init(lastLines: true, answers: true), agents: AskFixture.agents())
-    defer { wide.close() }
-    await waitUntilAwake(wide.panel.agentConsole.detail.askCard)
-    try await wide.picture(named: "console-detail-1194")
-
-    let long = try hostedDetail(width: 1194, features: .init(lastLines: true, answers: true), agents: AskFixture.agents(AskFixture.longEdit))
-    defer { long.close() }
-    try await long.picture(named: "console-ask-too-long-1194")
-
-    let narrow = try hostedDetail(width: 375, features: .init(lastLines: true, answers: true), agents: AskFixture.agents())
-    defer { narrow.close() }
-    let console = narrow.panel.agentConsole
-    console.bar.sendActions(for: .touchUpInside)
-    let sheet = try #require(console.sheet)
-    let deadline = ContinuousClock.now.advanced(by: .seconds(5))
-    while sheet.view.window == nil, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(20)) }
-    try #require(console.row(forAgent: "agent-auth")).sendActions(for: .touchUpInside)
-    await waitUntilAwake(sheet.detail.askCard)
-    try await narrow.picture(named: "console-detail-375-sheet")
-    sheet.dismiss(animated: false)
-
-    let longNarrow = try hostedDetail(width: 375, features: .init(lastLines: true, answers: true), agents: AskFixture.agents(AskFixture.longEdit))
-    defer { longNarrow.close() }
-    let longConsole = longNarrow.panel.agentConsole
-    longConsole.bar.sendActions(for: .touchUpInside)
-    let longSheet = try #require(longConsole.sheet)
-    let longDeadline = ContinuousClock.now.advanced(by: .seconds(5))
-    while longSheet.view.window == nil, ContinuousClock.now < longDeadline { try await Task.sleep(for: .milliseconds(20)) }
-    try #require(longConsole.row(forAgent: "agent-auth")).sendActions(for: .touchUpInside)
-    try await longNarrow.picture(named: "console-ask-too-long-375-sheet")
-    longSheet.dismiss(animated: false)
+    // Each panel leaves the screen as soon as its picture is taken.
+    do {
+        let wide = try hostedDetail(width: 1194, features: .init(lastLines: true, answers: true), agents: AskFixture.agents())
+        defer { wide.close() }
+        await waitUntilAwake(wide.panel.agentConsole.detail.askCard)
+        try await wide.picture(named: "console-detail-1194")
+    }
+    do {
+        let long = try hostedDetail(width: 1194, features: .init(lastLines: true, answers: true), agents: AskFixture.agents(AskFixture.longEdit))
+        defer { long.close() }
+        try await long.picture(named: "console-ask-too-long-1194")
+    }
+    do {
+        let narrow = try hostedDetail(width: 375, features: .init(lastLines: true, answers: true), agents: AskFixture.agents())
+        defer { narrow.close() }
+        let console = narrow.panel.agentConsole
+        console.bar.sendActions(for: .touchUpInside)
+        let sheet = try #require(console.sheet)
+        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+        while sheet.view.window == nil, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(20)) }
+        try #require(console.row(forAgent: "agent-auth")).sendActions(for: .touchUpInside)
+        await waitUntilAwake(sheet.detail.askCard)
+        try await narrow.picture(named: "console-detail-375-sheet")
+        sheet.dismiss(animated: false)
+    }
+    do {
+        let longNarrow = try hostedDetail(width: 375, features: .init(lastLines: true, answers: true), agents: AskFixture.agents(AskFixture.longEdit))
+        defer { longNarrow.close() }
+        let longConsole = longNarrow.panel.agentConsole
+        longConsole.bar.sendActions(for: .touchUpInside)
+        let longSheet = try #require(longConsole.sheet)
+        let longDeadline = ContinuousClock.now.advanced(by: .seconds(5))
+        while longSheet.view.window == nil, ContinuousClock.now < longDeadline { try await Task.sleep(for: .milliseconds(20)) }
+        try #require(longConsole.row(forAgent: "agent-auth")).sendActions(for: .touchUpInside)
+        try await longNarrow.picture(named: "console-ask-too-long-375-sheet")
+        longSheet.dismiss(animated: false)
+    }
 }
