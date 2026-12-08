@@ -146,3 +146,45 @@ func plainRequestIsAnsweredAtOnce() async throws {
     #expect(reply.holdsRequests)
     #expect(reply.map == .verified(version: desk.held, remainingMilliseconds: 6_000))
 }
+
+@MainActor
+@Test("a map too large to send never wakes a held request: it waits out its hold", .timeLimit(.minutes(1)))
+func oversizedMapDoesNotWakeAHeldRequest() async throws {
+    let names = (0..<40).map { "Application with a very long descriptive name number \($0)" }
+    let workspace = testMap(onScreen: "1", apps: names).displays[0].workspaces[0]
+    let oversized = WorkspaceMap(displays: (0..<10).map { display in
+        .init(name: "Display \(display)", workspaces: Array(repeating: workspace, count: 36))
+    })
+    let source = TestHealthSource()
+    let clock = TestHealthClock()
+    let reader = TestMapReader()
+    let health = SpacemanHealthPresentation(source: source, clock: clock, mapReader: reader, session: TestSessionSource())
+    health.replyBound = { reply, outcome in
+        MacPairingService.bounded(reply, macID: "mac", macName: "MacBook", outcome: outcome)
+    }
+    defer { health.remoteAccessRevoked(observerID: "ipad") }
+
+    _ = await health.remoteHealthRequested(requestID: 1, observerID: "ipad")
+    await reader.waitForRead(count: 1)
+    await reader.finishRead(with: oversized)
+    await waitForFinishedMapReads(1, in: health)
+    await source.waitForWorkspaceProbe(count: 1)
+    await source.completeHealthProbe()
+    await reader.waitForRead(count: 2)
+    await reader.finishRead(with: oversized)
+    await waitForFinishedMapReads(2, in: health)
+    let shown = await health.remoteHealthRequested(requestID: 2, observerID: "ipad")
+    #expect(shown.mapUpdate == nil)
+    #expect(shown.map == .unavailable)
+
+    // The iPad never got the map, so it still holds none.
+    let reply = Task {
+        await health.remoteHealthRequested(requestID: 3, observerID: "ipad", heldMap: nil, hold: HealthHold(shownReply: 2))
+    }
+    await clock.waitForSleeper(deadline: .seconds(2))
+    await clock.advance(to: .seconds(2))
+    let ended = await reply.value
+    #expect(ended.heldMilliseconds == 2_000)
+    #expect(ended.mapUpdate == nil)
+    #expect(ended.map == .unavailable)
+}

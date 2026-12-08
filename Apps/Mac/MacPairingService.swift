@@ -14,7 +14,10 @@ actor MacPairingService {
 
     private let identity: MacTLSIdentity
     private let authority: PairingAuthority
-    private let macName: String
+    /// Both name this Mac in every reply, so the companion can tell ahead of
+    /// time whether a reply fits.
+    let macID: String
+    let macName: String
     private var listener: PairingTLSListener?
     private var starting: Task<UInt16, Error>?
     private var port: UInt16?
@@ -36,6 +39,7 @@ actor MacPairingService {
         )
         authority = PairingAuthority(state: try persistence.load(), persistence: persistence)
         macName = Host.current().localizedName ?? "Mac"
+        macID = identity.macID
         self.healthProvider = healthProvider
         self.iconProvider = iconProvider
         self.tapProvider = tapProvider
@@ -199,23 +203,31 @@ actor MacPairingService {
     /// A map too large for one reply is left out, so health still answers, and
     /// the reply reports the map unavailable.
     static func bounded(_ response: PairingWireResponse) -> PairingWireResponse {
-        let reply: RemoteHealthReply
         switch response {
-        case let .health(_, _, health): reply = health
-        case let .tap(_, _, _, health): reply = health
-        default: return response
-        }
-        guard reply.mapUpdate != nil,
-              let size = try? JSONEncoder().encode(response).count,
-              size > PairingWireLimits.reply else { return response }
-        return switch response {
-        case let .tap(macID, macName, outcome, _):
-            .tap(macID: macID, macName: macName, outcome: outcome, reply: reply.withoutMapUpdate())
-        case let .health(macID, macName, _):
-            .health(macID: macID, macName: macName, reply: reply.withoutMapUpdate())
+        case let .health(macID, macName, reply):
+            .health(macID: macID, macName: macName, reply: bounded(reply, macID: macID, macName: macName, outcome: nil))
+        case let .tap(macID, macName, outcome, reply):
+            .tap(macID: macID, macName: macName, outcome: outcome, reply: bounded(reply, macID: macID, macName: macName, outcome: outcome))
         default:
             response
         }
+    }
+
+    /// The reply as it will leave this Mac: without its map when the whole
+    /// response, health or tap by `outcome`, would pass the reply limit. The
+    /// presentation applies it before it compares or records a reply, so a map
+    /// that cannot be sent never counts as something the iPad lacks.
+    static func bounded(
+        _ reply: RemoteHealthReply, macID: String, macName: String, outcome: TapOutcome?
+    ) -> RemoteHealthReply {
+        guard reply.mapUpdate != nil else { return reply }
+        let response: PairingWireResponse = if let outcome {
+            .tap(macID: macID, macName: macName, outcome: outcome, reply: reply)
+        } else {
+            .health(macID: macID, macName: macName, reply: reply)
+        }
+        guard let size = try? JSONEncoder().encode(response).count, size > PairingWireLimits.reply else { return reply }
+        return reply.withoutMapUpdate()
     }
 
     private static func valid(device: PairingDevice, secret: String) -> Bool {

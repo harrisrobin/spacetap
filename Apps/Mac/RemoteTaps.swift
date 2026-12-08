@@ -165,7 +165,10 @@ extension SpacemanHealthPresentation {
         }
         renewRemoteDemand(observerID, at: now)
         func answer(_ outcome: TapOutcome, at instant: Duration) -> (TapOutcome, RemoteHealthReply) {
-            (outcome, sent(remoteReply(requestID: tap.requestID, heldMap: tap.heldMap, at: instant), to: observerID, at: instant))
+            (outcome, sent(
+                remoteReply(requestID: tap.requestID, heldMap: tap.heldMap, at: instant),
+                to: observerID, at: instant, outcome: outcome
+            ))
         }
         if macLocked { return answer(.notReady, at: now) }
         // A repeated tap never runs again. This comes before the Ready and

@@ -52,6 +52,12 @@ private final class CompanionDelegate: NSObject, NSApplicationDelegate, NSMenuDe
                 health.remoteAccessRevoked(observerID: observerID)
             }
         } catch { pairing = nil }
+        if let pairing {
+            let macID = pairing.macID, macName = pairing.macName
+            health.replyBound = { reply, outcome in
+                MacPairingService.bounded(reply, macID: macID, macName: macName, outcome: outcome)
+            }
+        }
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         item.button?.image = NSImage(systemSymbolName: "ipad", accessibilityDescription: "Space Tap")
 

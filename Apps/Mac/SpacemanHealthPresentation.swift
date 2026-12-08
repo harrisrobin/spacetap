@@ -112,6 +112,9 @@ final class SpacemanHealthPresentation {
     /// The last reply sent to each iPad, health or tap, and when. A held
     /// request is compared with it when it names it as what the panel shows.
     var shownReplies: [String: (reply: RemoteHealthReply, sentAt: Duration)] = [:]
+    /// Leaves out a map too large to send, given the reply and, for a tap, its
+    /// outcome. The pairing service sets it; it applies again on the wire.
+    var replyBound: (RemoteHealthReply, TapOutcome?) -> RemoteHealthReply = { reply, _ in reply }
     let sessionID = UUID()
     private let mapReader: (any LiveMapReading)?
     private var mapReadTask: Task<Void, Never>?
@@ -253,7 +256,9 @@ final class SpacemanHealthPresentation {
     ) async -> RemoteHealthReply {
         while true {
             let now = await clock.now()
-            let candidate = remoteReply(requestID: requestID, heldMap: heldMap, at: now)
+            // Compared as it would leave the Mac: a map too large to send is
+            // not something the iPad can be given, so it wakes nothing.
+            let candidate = replyBound(remoteReply(requestID: requestID, heldMap: heldMap, at: now), nil)
             if now >= holdEnd || candidate.changesPanel(from: shown.reply, shownAge: now - shown.sentAt) { break }
             // Fresh evidence coming within a second of running out on either
             // side can change the comparison with nothing else happening.
@@ -277,11 +282,14 @@ final class SpacemanHealthPresentation {
         }
     }
 
-    /// Records what this iPad was last sent, so its next held request can be
-    /// compared with it.
-    func sent(_ reply: RemoteHealthReply, to observerID: String, at sentAt: Duration) -> RemoteHealthReply {
-        if hasRemoteWatcher(observerID) { shownReplies[observerID] = (reply, sentAt) }
-        return reply
+    /// Bounds the reply as the wire will, and records it as what this iPad was
+    /// last sent, so its next held request can be compared with it.
+    func sent(
+        _ reply: RemoteHealthReply, to observerID: String, at sentAt: Duration, outcome: TapOutcome? = nil
+    ) -> RemoteHealthReply {
+        let bounded = replyBound(reply, outcome)
+        if hasRemoteWatcher(observerID) { shownReplies[observerID] = (bounded, sentAt) }
+        return bounded
     }
 
     private func waitForHeldReplyChange(until deadline: Duration) async {
