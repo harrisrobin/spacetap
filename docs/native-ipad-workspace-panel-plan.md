@@ -182,6 +182,22 @@ The paired iPad draws the **live map** as **workspace cards**, following [the pa
 
 **As built.** The shared package holds the card model (`LiveMapCards`) and the layout rule as one pure function (`LiveMapLayout`); the iPad draws them with a collection view, a diffable data source keyed by workspace and a layout that places each card where the rule says. Side by side needs more than one display, 900 points, the widest diagram at 150 points or more, and every group fitting the panel; otherwise the groups stack. A crowded card's diagram opens a system menu of its windows. Pictures of the built panel, drawn from test fixtures, are in `docs/design/built`. The 400 ms dim delay and every duration are provisional until the [design desk checklist](physical-ipad-design-checklist.md) is run on the owner’s iPad.
 
+## Agents, names and moving windows
+
+The panel grows from a map into a console for the desk, in four stages that each ship on their own. [The panel design](panel-design.md) holds the pictures and every value, and decision records 0004 to 0007 hold the reasons.
+
+**The faster link.** The iPad’s health request waits at the Mac for up to 2 seconds and is answered the moment anything the panel shows changes. The Mac watches the folder where Spaceman rewrites its state, so a switch made on the Mac keyboard reaches the panel in under half a second. Every status keeps its rules, and either side falls back to the 3-second poll with an older partner.
+
+**Agents.** A **source** tells the Mac about **agents**: first Rex, which reports the program in each pane, later anything that calls `spacetap signal`. The panel lists them in a console under the map with their **agent state** and marks the window they live in. Working shows no colour. Waiting is amber, failed is red and done is a white dot. A tap on an agent is a **jump**. The console is absent when there are no agents and folds into one bar under 900 points.
+
+**Names and titles.** Holding a card’s header names its workspace. The Mac keeps the **workspace name** and every paired iPad shows it. With “Show window titles on the iPad” on in the companion, and the Accessibility permission, the tiles of an app with two or more windows show their **window title**.
+
+**Moving windows.** Holding a tile lifts it, and dropping it on a card or an empty number is a **move**. The Mac sends it once and says “Moved” only after seeing the window in its new workspace, with Undo for 8 seconds. Keyboard focus and the workspaces on screen stay as they were. It needs a Spaceman with `ctl move-window`, built first in the owner’s fork.
+
+**Last lines and answers.** With “Send agents’ last lines to the iPad” on, the console shows the selected agent’s **last lines**. With “Answer agents from the iPad” on, an agent’s permission request is an **ask** with Allow, Deny and Jump. The terminal’s own prompt keeps working, and whichever answers first wins.
+
+**What leaves the Mac.** Agent names and messages, titles, last lines and asks go only to a paired iPad that is watching, only while the Mac is unlocked, and are never stored or logged on either device. Titles, last lines and answers are each off until the owner turns them on in the companion.
+
 ## Build order and proof
 
 1. **Mac adapter and diagnostics.** Reconstruct the reference map, including a hidden nested workspace, two windows of one app and an empty workspace. Unplug a monitor and confirm the revised map. Pause Spaceman, then stall only its state query. The Mac menu must distinguish pause from stale state while its listener remains responsive. Simulate an unreadable hidden layout and verify workspace headers still work.

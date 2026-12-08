@@ -79,3 +79,39 @@ A workspace drawn on the paired iPad as a card: its label, its markers, and its 
 **Empty line**
 
 The labels of a display’s workspaces that have no tiled windows and are not on screen, listed below that display’s **workspace cards**.
+
+**Agent**
+
+A program working on its own in a terminal on the Mac, such as a coding assistant, that a **source** reports to the Mac companion. The paired iPad lists agents under the **live map**.
+
+**Agent state**
+
+What an **agent** last reported about itself: working, waiting, failed or done. A waiting agent needs its owner: a permission, an answer or a login. An agent that reports nothing has no state.
+
+**Source**
+
+Whatever tells the Mac companion about **agents**: a terminal that reports the programs in its panes, or an agent reporting itself. The companion never guesses an **agent state** from what is on a screen.
+
+**Jump**
+
+A **tap** on an **agent**. The Mac shows the window the agent lives in, and its **source** brings the agent to the front inside it.
+
+**Workspace name**
+
+A name the owner gives a workspace from the paired iPad, shown beside its label. The Mac keeps it. A name never identifies a workspace: a **tap** or a **move** still goes by display and label.
+
+**Window title**
+
+What a window calls itself, such as the name of a page or a document. The **workspace map** carries a title only for an app with two or more windows on it, and only while the owner has turned titles on in the Mac companion.
+
+**Move**
+
+A request from the paired iPad to put one tiled window in another workspace. The Mac passes a move to Spaceman at most once and reports “Moved” only after seeing the window there. A move switches no workspace and takes no keyboard focus.
+
+**Last lines**
+
+The most recent lines of text on an **agent**’s terminal, shown on the paired iPad for the one agent the owner selected. They leave the Mac only while the owner has turned them on in the Mac companion, and neither device keeps them.
+
+**Ask**
+
+A permission request from an **agent** that the owner can allow or deny from the paired iPad. The terminal’s own prompt stays in charge: whichever answers first wins, and an ask nobody answers on the iPad is still a prompt at the terminal.
