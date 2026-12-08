@@ -84,7 +84,7 @@ public struct AgentHookSettings: Sendable {
                 guard let elements = event.value.elements else { continue }
                 guard let index = elements.firstIndex(where: { element in
                     let found = commands(in: element, text: text)
-                    return !found.isEmpty && found.allSatisfy(Self.isOurs)
+                    return !found.isEmpty && found.allSatisfy { Self.isOurs($0, event: event.key) }
                         && !(keeping && Self.entries.contains { $0.event == event.key && found == [commandLine($0)] })
                 }) else { continue }
                 if elements.count > 1 {
@@ -108,7 +108,7 @@ public struct AgentHookSettings: Sendable {
         var result: [String: [String]] = [:]
         for event in root.member("hooks")?.value.members ?? [] {
             for element in event.value.elements ?? [] {
-                let ours = commands(in: element, text: text).filter(Self.isOurs)
+                let ours = commands(in: element, text: text).filter { Self.isOurs($0, event: event.key) }
                 if !ours.isEmpty { result[event.key, default: []] += ours }
             }
         }
@@ -132,11 +132,15 @@ public struct AgentHookSettings: Sendable {
         return hooks.compactMap { $0["command"] as? String }
     }
 
-    /// A command is Space Tap's when it runs a `spacetap` command's `ask` or `signal`.
-    public static func isOurs(_ command: String) -> Bool {
+    /// A command is Space Tap's only when it is exactly a line Space Tap
+    /// installs for that event, from any `spacetap`: `ask` on a permission
+    /// request, `signal --hook` after a tool or a turn. An owner's own
+    /// `spacetap signal --group …` hook is theirs, and an edit never touches it.
+    public static func isOurs(_ command: String, event: String) -> Bool {
         let words = shellWords(command)
-        guard words.count >= 2 else { return false }
-        return URL(filePath: words[0]).lastPathComponent == "spacetap" && ["ask", "signal"].contains(words[1])
+        guard words.count >= 2, URL(filePath: words[0]).lastPathComponent == "spacetap" else { return false }
+        let arguments = words.dropFirst().joined(separator: " ")
+        return entries.contains { $0.event == event && $0.arguments == arguments }
     }
 
     static func shellWords(_ command: String) -> [String] {
@@ -210,8 +214,12 @@ public struct AgentHookSettings: Sendable {
         return String(decoding: data, as: UTF8.self)
     }
 
+    /// The file's top object. A key given twice where an edit goes is
+    /// refused: readers take the last one and this editor would change the first.
     private static func root(_ text: String) throws -> JSONSpans.Value {
-        guard let root = try? JSONSpans(text).root(), root.members != nil else { throw Failure.unreadable }
+        guard let root = try? JSONSpans(text).root(), let members = root.members else { throw Failure.unreadable }
+        func unique(_ members: [JSONSpans.Member]) -> Bool { Set(members.map(\.key)).count == members.count }
+        guard unique(members), unique(root.member("hooks")?.value.members ?? []) else { throw Failure.unreadable }
         return root
     }
 
@@ -297,27 +305,31 @@ public struct AgentSettingsFile: Sendable {
     /// The file a write goes to: a link's target, so the link stays a link.
     var target: URL { url.resolvingSymlinksInPath() }
 
-    func read() throws -> String? {
+    /// The file's text and its bytes as they are. A file that is not valid
+    /// UTF-8 is refused rather than rewritten with replacement characters.
+    func read() throws -> (text: String, bytes: Data)? {
         guard FileManager.default.fileExists(atPath: target.path(percentEncoded: false)) else { return nil }
-        return String(decoding: try Data(contentsOf: target), as: UTF8.self)
+        let bytes = try Data(contentsOf: target)
+        guard let text = String(data: bytes, encoding: .utf8) else { throw AgentHookSettings.Failure.unreadable }
+        return (text, bytes)
     }
 
-    public func status() throws -> [String: [String]] { try hooks.installed(in: try read()) }
+    public func status() throws -> [String: [String]] { try hooks.installed(in: try read()?.text) }
 
-    public func isInstalled() throws -> Bool { try hooks.isInstalled(in: try read()) }
+    public func isInstalled() throws -> Bool { try hooks.isInstalled(in: try read()?.text) }
 
     public func install(now: Date = Date()) throws -> Change {
         let before = try read()
-        return try write(hooks.installing(into: before), replacing: before, now: now)
+        return try write(hooks.installing(into: before?.text), replacing: before, now: now)
     }
 
     public func uninstall(now: Date = Date()) throws -> Change {
         guard let before = try read() else { return .unchanged }
-        return try write(hooks.removing(from: before), replacing: before, now: now)
+        return try write(hooks.removing(from: before.text), replacing: before, now: now)
     }
 
-    private func write(_ text: String, replacing before: String?, now: Date) throws -> Change {
-        guard text != before else { return .unchanged }
+    private func write(_ text: String, replacing before: (text: String, bytes: Data)?, now: Date) throws -> Change {
+        guard text != before?.text else { return .unchanged }
         let manager = FileManager.default
         let path = target.path(percentEncoded: false)
         var backup: URL?
@@ -327,9 +339,16 @@ public struct AgentSettingsFile: Sendable {
             let formatter = DateFormatter()
             formatter.locale = Locale(identifier: "en_US_POSIX")
             formatter.dateFormat = "yyyy-MM-dd-HHmmss"
-            let copy = target.deletingLastPathComponent()
-                .appending(path: "\(target.lastPathComponent).before-spacetap-\(formatter.string(from: now))")
-            try Data(before.utf8).write(to: copy, options: .withoutOverwriting)
+            // Two edits in one second get their own copies.
+            let stem = "\(target.lastPathComponent).before-spacetap-\(formatter.string(from: now))"
+            var copy = target.deletingLastPathComponent().appending(path: stem)
+            var number = 2
+            while manager.fileExists(atPath: copy.path(percentEncoded: false)) {
+                copy = target.deletingLastPathComponent().appending(path: "\(stem)-\(number)")
+                number += 1
+            }
+            // The copy is the file's own bytes, exactly.
+            try before.bytes.write(to: copy, options: .withoutOverwriting)
             if let permissions { try? manager.setAttributes([.posixPermissions: permissions], ofItemAtPath: copy.path(percentEncoded: false)) }
             backup = copy
         } else {

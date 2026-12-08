@@ -103,13 +103,47 @@ struct AgentHookSettingsTests {
         #expect(throws: AgentHookSettings.Failure.unreadable) { try hooks.installing(into: "[]") }
     }
 
-    @Test("Space Tap's commands are recognised by the command's name and verb")
+    @Test("Space Tap's commands are only the exact lines it installs, for their own events")
     func recognisesOurs() {
-        #expect(AgentHookSettings.isOurs("/x/spacetap ask"))
-        #expect(AgentHookSettings.isOurs("'/Applications/Space Tap/spacetap' signal --hook"))
-        #expect(!AgentHookSettings.isOurs("spacetap hooks status"))
-        #expect(!AgentHookSettings.isOurs("/x/notspacetap ask"))
-        #expect(!AgentHookSettings.isOurs("echo spacetap ask"))
+        #expect(AgentHookSettings.isOurs("/x/spacetap ask", event: "PermissionRequest"))
+        #expect(AgentHookSettings.isOurs("'/Applications/Space Tap/spacetap' signal --hook", event: "Stop"))
+        #expect(!AgentHookSettings.isOurs("/x/spacetap ask", event: "Stop"))
+        #expect(!AgentHookSettings.isOurs("spacetap signal --group web --name checkout --state waiting", event: "Stop"))
+        #expect(!AgentHookSettings.isOurs("spacetap hooks status", event: "Stop"))
+        #expect(!AgentHookSettings.isOurs("/x/notspacetap ask", event: "PermissionRequest"))
+        #expect(!AgentHookSettings.isOurs("echo spacetap ask", event: "PermissionRequest"))
+    }
+
+    @Test("an owner's own spacetap signal hooks survive install and uninstall byte for byte")
+    func ownersSignalsStay() throws {
+        let owners = """
+        {
+          "hooks": {
+            "Notification": [
+              { "hooks": [ { "type": "command", "command": "spacetap signal --group web --name checkout --state waiting" } ] }
+            ],
+            "Stop": [
+              { "hooks": [ { "type": "command", "command": "/opt/bin/spacetap signal --state done --group web --name checkout" } ] }
+            ]
+          }
+        }
+
+        """
+        let installed = try hooks.installing(into: owners)
+        #expect(try hooks.isInstalled(in: installed))
+        #expect(installed.contains("spacetap signal --group web --name checkout --state waiting"))
+        #expect(installed.contains("/opt/bin/spacetap signal --state done --group web --name checkout"))
+        #expect(try hooks.removing(from: installed) == owners)
+    }
+
+    @Test("a file with hooks given twice is refused: readers take the last, an edit would change the first")
+    func duplicateKeys() {
+        #expect(throws: AgentHookSettings.Failure.unreadable) {
+            try hooks.installing(into: #"{"hooks": {}, "model": "x", "hooks": {"Stop": []}}"#)
+        }
+        #expect(throws: AgentHookSettings.Failure.unreadable) {
+            try hooks.installing(into: #"{"hooks": {"Stop": [], "Stop": []}}"#)
+        }
     }
 }
 
@@ -143,6 +177,32 @@ struct AgentSettingsFileTests {
         let permissions = try FileManager.default.attributesOfItem(atPath: real.path(percentEncoded: false))[.posixPermissions] as? Int
         #expect(permissions == 0o600)
         #expect(try file.install(now: date) == .unchanged)
+    }
+
+    @Test("a file that is not valid UTF-8 is refused and left exactly as it was")
+    func notUTF8() throws {
+        let settings = folder.appending(path: "latin1.json")
+        let bytes = Data("{\"name\": \"caf".utf8) + Data([0xE9]) + Data("\"}".utf8)
+        try bytes.write(to: settings)
+        let file = AgentSettingsFile(url: settings, commandPath: command)
+        #expect(throws: AgentHookSettings.Failure.unreadable) { try file.install() }
+        #expect(try Data(contentsOf: settings) == bytes)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path(percentEncoded: false)) == ["latin1.json"])
+    }
+
+    @Test("two edits in the same second each keep their own copy")
+    func sameSecondCopies() throws {
+        let settings = folder.appending(path: "settings.json")
+        try Data(ownersFile.utf8).write(to: settings)
+        let file = AgentSettingsFile(url: settings, commandPath: command)
+        let date = Date(timeIntervalSince1970: 1_765_166_400)
+        guard case let .written(first?) = try file.install(now: date), case let .written(second?) = try file.uninstall(now: date) else {
+            Issue.record("expected two writes with copies")
+            return
+        }
+        #expect(first != second)
+        #expect(String(decoding: try Data(contentsOf: first), as: UTF8.self) == ownersFile)
+        #expect(try Data(contentsOf: settings) == Data(ownersFile.utf8))
     }
 
     @Test("Claude Code's default settings follow CLAUDE_CONFIG_DIR")
