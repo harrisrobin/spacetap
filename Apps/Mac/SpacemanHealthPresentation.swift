@@ -150,6 +150,32 @@ final class SpacemanHealthPresentation {
     /// The windows behind each map version's tiles, kept 10 seconds after a
     /// newer version replaces it.
     var rememberedWindows: [UInt64: RememberedWindows] = [:]
+    /// The last read's map as Spaceman gave it. What the iPad is sent adds
+    /// agent marks to it.
+    var baseMap: WorkspaceMap?
+    let agentSource: (any AgentSource)?
+    /// What the source reported, and whether it is fresh. Memory only.
+    var agentRoster = AgentRoster()
+    var agentFollowTask: Task<Void, Never>?
+    var agentStaleTask: Task<Void, Never>?
+    /// The agent list as it was last versioned.
+    var publishedAgents: PublishedAgentList?
+    var agentRevision: UInt64 = 0
+    /// Says how long ago an agent's state changed.
+    let wallClock: @Sendable () -> Date
+    private let sessionChanges: (any SessionChangeWatching)?
+    let workspaceNames: WorkspaceNames
+    let titleReader: (any WindowTitleReading)?
+    /// Each window's title as last read, raw. Memory only, never logged.
+    var windowTitles: [PhysicalWindowIdentity: String] = [:]
+    var titleReadTask: Task<Void, Never>?
+    var titleReadQueued = false
+    /// Bumped when titles are turned on or off, so a read already in flight
+    /// cannot bring back titles the owner just turned off.
+    var titleGeneration = 0
+    /// The publish a change of the titles setting starts; tests await it.
+    var titleSettingPublish: Task<Void, Never>?
+    private var sessionWatchTask: Task<Void, Never>?
 
     private(set) var status: SpacemanHealthStatus = .checking {
         didSet { statusDidChange?(status) }
@@ -169,8 +195,18 @@ final class SpacemanHealthPresentation {
         iconRenderer: any AppIconRendering = WorkspaceAppIconRenderer(),
         tapCommands: (any SpacemanTapCommanding)? = nil,
         tapObserver: (any TapObserving)? = nil,
-        stateWatch: (any SpacemanChangeWatching)? = nil
+        stateWatch: (any SpacemanChangeWatching)? = nil,
+        agentSource: (any AgentSource)? = nil,
+        sessionChanges: (any SessionChangeWatching)? = nil,
+        wallClock: @escaping @Sendable () -> Date = { Date() },
+        workspaceNames: WorkspaceNames = WorkspaceNames(file: nil),
+        titleReader: (any WindowTitleReading)? = nil
     ) {
+        self.workspaceNames = workspaceNames
+        self.titleReader = titleReader
+        self.agentSource = agentSource
+        self.sessionChanges = sessionChanges
+        self.wallClock = wallClock
         self.stateWatch = stateWatch
         self.tapCommands = tapCommands
         self.tapObserver = tapObserver
@@ -188,6 +224,9 @@ final class SpacemanHealthPresentation {
     deinit {
         pollingTask?.cancel()
         stateWatchTask?.cancel()
+        agentFollowTask?.cancel()
+        agentStaleTask?.cancel()
+        sessionWatchTask?.cancel()
         workspaceDeadlineTask?.cancel()
         modeExpiryTask?.cancel()
         remoteExpiryTasks.values.forEach { $0.cancel() }
@@ -217,7 +256,8 @@ final class SpacemanHealthPresentation {
         requestID: UInt64,
         observerID: String,
         heldMap: SnapshotVersion? = nil,
-        hold: HealthHold? = nil
+        hold: HealthHold? = nil,
+        agents: AgentListAsk? = nil
     ) async -> RemoteHealthReply {
         let now = await clock.now()
         // The same lock and console-session check that masks the Mac's map window.
@@ -227,11 +267,13 @@ final class SpacemanHealthPresentation {
         // that, or a reply the Mac remembers sending under its ID, it is
         // answered at once like a request from a panel before held requests.
         if let hold, let shown = shownReplies[observerID], shown.reply.requestID == hold.shownReply {
-            let reply = await heldReply(requestID: requestID, heldMap: heldMap, arrivedAt: now, until: now + hold.wait, shown: shown)
+            let reply = await heldReply(
+                requestID: requestID, heldMap: heldMap, agents: agents, arrivedAt: now, until: now + hold.wait, shown: shown
+            )
             return sent(reply, to: observerID, at: await clock.now())
         }
         if macLocked {
-            return sent(remoteReply(requestID: requestID, heldMap: heldMap, at: now), to: observerID, at: now)
+            return sent(remoteReply(requestID: requestID, heldMap: heldMap, agents: agents, at: now), to: observerID, at: now)
         }
         if let observedAt = workspaceObservedAt {
             let age = now - observedAt
@@ -241,7 +283,7 @@ final class SpacemanHealthPresentation {
         }
         // The iPad anchors these durations at request send. Keep that reference
         // even when a scheduled observation completes during this exchange.
-        return sent(remoteReply(requestID: requestID, heldMap: heldMap, at: now), to: observerID, at: now)
+        return sent(remoteReply(requestID: requestID, heldMap: heldMap, agents: agents, at: now), to: observerID, at: now)
     }
 
     /// Holds a reply until it would change what the panel shows from `shown`,
@@ -250,6 +292,7 @@ final class SpacemanHealthPresentation {
     private func heldReply(
         requestID: UInt64,
         heldMap: SnapshotVersion?,
+        agents: AgentListAsk?,
         arrivedAt: Duration,
         until holdEnd: Duration,
         shown: (reply: RemoteHealthReply, sentAt: Duration)
@@ -258,7 +301,7 @@ final class SpacemanHealthPresentation {
             let now = await clock.now()
             // Compared as it would leave the Mac: a map too large to send is
             // not something the iPad can be given, so it wakes nothing.
-            let candidate = replyBound(remoteReply(requestID: requestID, heldMap: heldMap, at: now), nil)
+            let candidate = replyBound(remoteReply(requestID: requestID, heldMap: heldMap, agents: agents, at: now), nil)
             if now >= holdEnd || candidate.changesPanel(from: shown.reply, shownAge: now - shown.sentAt) { break }
             // Fresh evidence coming within a second of running out on either
             // side can change the comparison with nothing else happening.
@@ -270,11 +313,11 @@ final class SpacemanHealthPresentation {
         // A lock during the hold hides the map in this very reply.
         let sentAt = await clock.now()
         await checkSession(at: sentAt)
-        let reply = remoteReply(requestID: requestID, heldMap: heldMap, at: sentAt)
+        let reply = remoteReply(requestID: requestID, heldMap: heldMap, agents: agents, at: sentAt)
         return reply.held(for: sentAt - arrivedAt)
     }
 
-    private func checkSession(at now: Duration) async {
+    func checkSession(at now: Duration) async {
         if await session.isAvailable() {
             if macLocked { sessionUnlocked(at: now) }
         } else {
@@ -308,7 +351,7 @@ final class SpacemanHealthPresentation {
     }
 
     /// Something a reply carries may have changed: held requests look again.
-    private func heldReplyStateChanged() {
+    func heldReplyStateChanged() {
         for waiter in heldReplyWaiters.values { waiter.yield() }
     }
 
@@ -342,6 +385,10 @@ final class SpacemanHealthPresentation {
             mapReadQueued = false
             stateWatchTask?.cancel()
             stateWatchTask = nil
+            sessionWatchTask?.cancel()
+            sessionWatchTask = nil
+            // Agents are followed only while an iPad watches.
+            stopFollowingAgents()
         }
     }
 
@@ -354,6 +401,22 @@ final class SpacemanHealthPresentation {
             for await _ in changes {
                 guard let self, !Task.isCancelled else { return }
                 self.startMapRead(sharing: nil)
+            }
+        }
+    }
+
+    /// While an iPad watches, a lock or unlock reaches a held reply as it
+    /// happens rather than at the next request or check.
+    private func startSessionWatch() {
+        guard let sessionChanges, sessionWatchTask == nil else { return }
+        let changes = sessionChanges.changes()
+        sessionWatchTask = Task { [weak self, clock] in
+            for await change in changes {
+                guard let self, !Task.isCancelled else { return }
+                switch change {
+                case .locked: self.sessionLocked()
+                case .changed: await self.checkSession(at: await clock.now())
+                }
             }
         }
     }
@@ -371,6 +434,8 @@ final class SpacemanHealthPresentation {
             }
             openSurfaces.insert(surface)
             startStateWatch()
+            startSessionWatch()
+            startFollowingAgents()
             if shouldStartPolling { probe() }
             // A new watch reads the map right away rather than waiting for the
             // next scheduled health check to share its live state.
@@ -395,7 +460,9 @@ final class SpacemanHealthPresentation {
         remoteWatcherLeft(observerID)
     }
 
-    func remoteReply(requestID: UInt64, heldMap: SnapshotVersion?, at now: Duration) -> RemoteHealthReply {
+    func remoteReply(
+        requestID: UInt64, heldMap: SnapshotVersion?, agents ask: AgentListAsk? = nil, at now: Duration
+    ) -> RemoteHealthReply {
         let workspace: RemoteHealthReply.WorkspaceEvidence
         if let observedAt = workspaceObservedAt {
             workspace = .observed(remainingMilliseconds: milliseconds(until: observedAt + workspaceFreshness, from: now))
@@ -434,6 +501,16 @@ final class SpacemanHealthPresentation {
         } else {
             map = .unavailable
         }
+        // Only a panel that shows agents is told about them.
+        var agents: RemoteHealthReply.AgentEvidence?
+        var agentUpdate: AgentListUpdate?
+        if let ask, !macLocked, let publishedAgents {
+            agents = .verified(
+                version: publishedAgents.version,
+                remainingMilliseconds: milliseconds(until: now + agentRoster.remaining(at: now), from: now)
+            )
+            if publishedAgents.version != ask.held { agentUpdate = wireAgents(publishedAgents) }
+        }
         return .init(
             requestID: requestID,
             sessionID: sessionID,
@@ -442,7 +519,9 @@ final class SpacemanHealthPresentation {
             map: map,
             mapUpdate: mapUpdate,
             macLocked: macLocked,
-            holdsRequests: true
+            holdsRequests: true,
+            agents: agents,
+            agentUpdate: agentUpdate
         )
     }
 
@@ -454,6 +533,8 @@ final class SpacemanHealthPresentation {
         mapReadQueued = false
         mapLockGeneration += 1
         currentMap = nil
+        baseMap = nil
+        windowTitles = [:]
         currentEvidence = LiveMapEvidence()
         rememberedWindows = [:]
         currentIconSources = [:]
@@ -555,25 +636,33 @@ final class SpacemanHealthPresentation {
         currentIconSources = result.iconSources
         // A new window behind an unchanged tile is a new version too, so a
         // tap names exactly the windows the iPad was shown.
-        if result.map != currentMap?.map || result.evidence.windows != currentEvidence.windows {
-            if let replaced = currentMap?.version.revision {
-                rememberedWindows[replaced]?.replacedAt = finishedAt
-            }
-            mapRevision += 1
-            currentMap = LiveMapUpdate(
-                version: SnapshotVersion(sessionID: sessionID, revision: mapRevision),
-                map: result.map
-            )
-            rememberedWindows[mapRevision] = RememberedWindows(windows: result.evidence.windows)
-        }
+        let windowsChanged = result.evidence.windows != currentEvidence.windows
+        baseMap = result.map
         currentEvidence = result.evidence
+        publishMap(at: finishedAt, windowsChanged: windowsChanged)
+        readWindowTitles()
         rememberedWindows = rememberedWindows.filter { _, remembered in
             remembered.replacedAt.map { finishedAt < $0 + .seconds(10) } ?? true
         }
         heldReplyStateChanged()
     }
 
-    private func milliseconds(until deadline: Duration, from now: Duration) -> Int64 {
+    /// Versions the map the iPad is sent: the last read with its agent marks.
+    /// A change in either, or a new window behind a tile, is a new revision.
+    func publishMap(at now: Duration, windowsChanged: Bool = false) {
+        publishAgents(at: now)
+        guard let baseMap else { return }
+        let map = decorated(baseMap, at: now)
+        guard map != currentMap?.map || windowsChanged || currentMap == nil else { return }
+        if let replaced = currentMap?.version.revision {
+            rememberedWindows[replaced]?.replacedAt = now
+        }
+        mapRevision += 1
+        currentMap = LiveMapUpdate(version: SnapshotVersion(sessionID: sessionID, revision: mapRevision), map: map)
+        rememberedWindows[mapRevision] = RememberedWindows(windows: currentEvidence.windows)
+    }
+
+    func milliseconds(until deadline: Duration, from now: Duration) -> Int64 {
         let components = max(.zero, deadline - now).components
         return components.seconds * 1_000 + components.attoseconds / 1_000_000_000_000_000
     }

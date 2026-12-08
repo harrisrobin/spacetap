@@ -70,6 +70,10 @@ public struct WorkspaceMapWorkspace: Codable, Equatable, Sendable {
     /// False for a **view only** row: Spaceman offers no command that names
     /// this workspace, so the Mac accepts no tap on it.
     public let acceptsTaps: Bool
+    /// The **workspace name** the owner gave it, shown beside the label. Never
+    /// its identity: taps and moves still name the label. Nil without one, and
+    /// in maps from a companion before names.
+    public let name: String?
 
     public init(
         label: String,
@@ -77,7 +81,8 @@ public struct WorkspaceMapWorkspace: Codable, Equatable, Sendable {
         tiles: [WorkspaceMapTile],
         isOnScreen: Bool,
         isFullscreenLayout: Bool,
-        acceptsTaps: Bool = true
+        acceptsTaps: Bool = true,
+        name: String? = nil
     ) {
         self.label = label
         self.tileDetailsAvailable = tileDetailsAvailable
@@ -85,6 +90,19 @@ public struct WorkspaceMapWorkspace: Codable, Equatable, Sendable {
         self.isOnScreen = isOnScreen
         self.isFullscreenLayout = isFullscreenLayout
         self.acceptsTaps = acceptsTaps
+        self.name = name.flatMap(WorkspaceName.clean)
+    }
+}
+
+/// The rule for a **workspace name**: trimmed, one line, at most 24 characters.
+public enum WorkspaceName {
+    public static let limit = 24
+
+    /// The name as kept and shown, or nil when nothing is left.
+    public static func clean(_ text: String) -> String? {
+        let flat = text.split(whereSeparator: \.isNewline).joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !flat.isEmpty else { return nil }
+        return String(flat.prefix(limit)).trimmingCharacters(in: .whitespaces)
     }
 }
 
@@ -99,12 +117,56 @@ public struct WorkspaceMapTile: Codable, Equatable, Sendable {
     public let frame: WorkspaceMapFrame
     /// True only when the Mac matched its focused window to this tile.
     public let isFocused: Bool
+    /// The most urgent state among the **agents** this tile's window shows,
+    /// and how many are in it. Nil when none waits, failed or is done, and
+    /// in maps from a companion before agents.
+    public let agentMark: AgentMark?
+    /// The **window title**, only for an app with two or more windows on the
+    /// map and only while the owner has turned titles on. Never stored.
+    public let title: String?
 
-    public init(slotID: UInt64?, app: WorkspaceMapApp?, frame: WorkspaceMapFrame, isFocused: Bool) {
+    public init(
+        slotID: UInt64?,
+        app: WorkspaceMapApp?,
+        frame: WorkspaceMapFrame,
+        isFocused: Bool,
+        agentMark: AgentMark? = nil,
+        title: String? = nil
+    ) {
         self.slotID = slotID
         self.app = app
         self.frame = frame
         self.isFocused = isFocused
+        self.agentMark = agentMark
+        self.title = title
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case slotID, app, frame, isFocused, agentMark, title
+    }
+
+    /// A mark this panel cannot read, from a newer Mac, is left off rather
+    /// than failing the map.
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            slotID: try container.decodeIfPresent(UInt64.self, forKey: .slotID),
+            app: try container.decodeIfPresent(WorkspaceMapApp.self, forKey: .app),
+            frame: try container.decode(WorkspaceMapFrame.self, forKey: .frame),
+            isFocused: try container.decode(Bool.self, forKey: .isFocused),
+            agentMark: (try? container.decodeIfPresent(AgentMark.self, forKey: .agentMark)) ?? nil,
+            title: try container.decodeIfPresent(String.self, forKey: .title)
+        )
+    }
+
+    /// The same tile with another mark.
+    public func marked(_ mark: AgentMark?) -> Self {
+        .init(slotID: slotID, app: app, frame: frame, isFocused: isFocused, agentMark: mark, title: title)
+    }
+
+    /// The same tile with another title.
+    public func titled(_ title: String?) -> Self {
+        .init(slotID: slotID, app: app, frame: frame, isFocused: isFocused, agentMark: agentMark, title: title)
     }
 
     public var appName: String { app?.name ?? Self.windowUnavailableName }
@@ -154,7 +216,39 @@ public struct LiveMapUpdate: Codable, Equatable, Sendable {
     }
 }
 
+public extension WorkspaceMap {
+    /// The same map with every tile's agent mark taken off: stale agent data
+    /// marks nothing.
+    var withoutAgentMarks: WorkspaceMap {
+        WorkspaceMap(displays: displays.map { display in
+            WorkspaceMapDisplay(id: display.id, name: display.name, size: display.size, workspaces: display.workspaces.map { workspace in
+                workspace.withTiles(workspace.tiles.map { $0.marked(nil) })
+            })
+        })
+    }
+
+    var hasAgentMarks: Bool {
+        displays.contains { $0.workspaces.contains { $0.tiles.contains { $0.agentMark != nil } } }
+    }
+}
+
 public extension WorkspaceMapWorkspace {
+    /// The same workspace with other tiles.
+    func withTiles(_ tiles: [WorkspaceMapTile]) -> WorkspaceMapWorkspace {
+        WorkspaceMapWorkspace(
+            label: label, tileDetailsAvailable: tileDetailsAvailable, tiles: tiles,
+            isOnScreen: isOnScreen, isFullscreenLayout: isFullscreenLayout, acceptsTaps: acceptsTaps, name: name
+        )
+    }
+
+    /// The same workspace with another name.
+    func named(_ name: String?) -> WorkspaceMapWorkspace {
+        WorkspaceMapWorkspace(
+            label: label, tileDetailsAvailable: tileDetailsAvailable, tiles: tiles,
+            isOnScreen: isOnScreen, isFullscreenLayout: isFullscreenLayout, acceptsTaps: acceptsTaps, name: name
+        )
+    }
+
     /// Tiles top to bottom, then left to right. Tiles whose top edges sit
     /// within a hair of each other share a row, so window gaps cannot reorder them.
     var tilesInReadingOrder: [WorkspaceMapTile] {
@@ -179,5 +273,23 @@ public extension WorkspaceMapWorkspace {
                     : left.element.frame.x < right.element.frame.x
             }.map(\.element)
         }
+    }
+}
+
+/// The rule for a **window title** on the map: trimmed, without a trailing
+/// “ - App name”, at most 80 characters.
+public enum WindowTitle {
+    public static let limit = 80
+
+    public static func clean(_ title: String, appName: String?) -> String? {
+        var text = title.split(whereSeparator: \.isNewline).joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+        if let appName, !appName.isEmpty {
+            for separator in [" - ", " — ", " – "] where text.hasSuffix(separator + appName) {
+                text = String(text.dropLast(separator.count + appName.count)).trimmingCharacters(in: .whitespaces)
+            }
+        }
+        guard !text.isEmpty else { return nil }
+        guard text.count > limit else { return text }
+        return String(text.prefix(limit - 1)).trimmingCharacters(in: .whitespaces) + "…"
     }
 }

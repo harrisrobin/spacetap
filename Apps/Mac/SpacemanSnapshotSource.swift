@@ -97,17 +97,10 @@ nonisolated struct InstalledSpacemanMapReader: LiveMapReading {
         }
         let live = if let liveState { liveState.debugJSON } else { try await control.query(.debug) }
         let stateData = try? Data(contentsOf: stateFile)
-        let running = await MainActor.run {
-            NSWorkspace.shared.runningApplications.compactMap { application -> (SpacemanApplication, URL?)? in
-                guard application.processIdentifier > 0 else { return nil }
-                return (SpacemanApplication(
-                    pid: Int(application.processIdentifier),
-                    launchedAt: launchMilliseconds(application),
-                    name: application.localizedName ?? application.bundleIdentifier ?? "Application",
-                    bundleIdentifier: application.bundleIdentifier
-                ), application.bundleURL)
-            }
-        }
+        // NSRunningApplication is thread-safe and returns its properties
+        // atomically, so the running apps are read here, off the main actor:
+        // with many apps, reading them there held up every reply waiting for it.
+        let running = runningApplications()
         // Keys read each bundle's Info.plist date, so work them out off the main thread.
         var iconSources: [String: URL] = [:]
         let applications = running.map { application, bundle -> SpacemanApplication in
@@ -133,8 +126,20 @@ nonisolated struct InstalledSpacemanMapReader: LiveMapReading {
     }
 }
 
-@MainActor
-private func launchMilliseconds(_ application: NSRunningApplication) -> UInt64? {
+/// Every running app with a process, as Spaceman's identities name them.
+nonisolated private func runningApplications() -> [(SpacemanApplication, URL?)] {
+    NSWorkspace.shared.runningApplications.compactMap { application -> (SpacemanApplication, URL?)? in
+        guard application.processIdentifier > 0 else { return nil }
+        return (SpacemanApplication(
+            pid: Int(application.processIdentifier),
+            launchedAt: launchMilliseconds(application),
+            name: application.localizedName ?? application.bundleIdentifier ?? "Application",
+            bundleIdentifier: application.bundleIdentifier
+        ), application.bundleURL)
+    }
+}
+
+nonisolated private func launchMilliseconds(_ application: NSRunningApplication) -> UInt64? {
     if let date = application.launchDate {
         let milliseconds = (date.timeIntervalSince1970 * 1_000).rounded()
         guard milliseconds.isFinite, milliseconds >= 0, milliseconds <= Double(UInt64.max) else { return nil }

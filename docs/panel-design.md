@@ -174,7 +174,7 @@ The console lists the Mac's **agents**. It is absent when there are none, and th
 - **Wide** (the panel is 900 points or wider, with any number of displays): a card pinned to the bottom, inset by the margin and 16 points above the bottom edge. The map ends 12 points above it. The card has 6 points of padding at its sides and bottom, and its header and rows have 10 points inside them.
 - **Header:** 44 points. “Agents” at 14 point semibold in secondary text. Opposite it the summary at 12 point semibold: the counts that are not zero, in the order waiting, failed, done, each in its state's colour, with a middle dot between them (“1 waiting · 1 done”). When all three are zero, the number of agents in tertiary text (“5 agents”).
 - **Rows:** 46 points tall with a 12 point radius, 2 points apart, in two equal columns 8 points apart. Rows fill the first column and then the second. Each column holds half the agents, rounded up, and at most 5. With more than 10 agents the rows scroll.
-- **A row:** an 8 point dot, 10 points, then the group at 14 point semibold in the text colour, a middle dot and the name at 14 point medium in tertiary text, the message at 12.5 points on one line cut at the end, and the age at 12 points with tabular digits in tertiary text: “now” under a minute, then “4m”, “2h”, “3d”.
+- **A row:** an 8 point dot, 10 points, then the group at 14 point semibold in the text colour, a middle dot and the name at 14 point medium in tertiary text, the message at 12.5 points on one line cut at the end, and the age at 12 points with tabular digits in tertiary text: “now” under a minute, then “4m”, “2h”, “3d”. A waiting, failed or done row puts its state's word ahead of the message (“Waiting · Wants to run a command”), and a row with no message shows its state's word alone, so colour is never the only signal. The reference pictures predate this.
 - **Narrow** (under 900 points, and at accessibility text sizes at any width): one bar 52 points tall with a 16 point radius, inset by the margin and 12 points above the bottom edge. It shows the most urgent state's dot and count in that state's colour, the number of agents in secondary text, and an up chevron. It opens a system sheet with the same rows in one column. The picture shows the sheet with an **ask**, which arrives with answers.
 - **A row is a button** when its agent has a tile that takes taps. A tap is a **jump**, with the press feedback and the pending look of a tile.
 
@@ -191,7 +191,7 @@ The console lists the Mac's **agents**. It is absent when there are none, and th
 - Under the tile's name, a 6 point dot and the count and state at 10.5 point semibold in the state's colour: “1 waiting”, “2 failed”, “1 done”.
 - A tile that shows no name gets an 8 point dot instead, 7 points in from its top trailing corner.
 
-**Not updating.** When the Mac has heard nothing from a source for 6 seconds, the console fades to 45%, its summary reads “Not updating” in amber, its rows stop being buttons and the marks leave the tiles.
+**Not updating.** When the Mac has heard nothing from a source for 6 seconds, the console fades to 45%, its summary reads “Not updating” in amber, its rows stop being buttons and the marks leave the tiles. When the source has stayed silent for 30 seconds, every restart failing, the Mac counts it as gone and the console leaves the panel, as with no source. It comes back when the source answers again.
 
 **Motion.** A state change cross-fades its dot, message and mark in 200 ms. Rows never reorder. A new row fades in over 200 ms and a row that leaves fades out. Nothing travels.
 
@@ -257,9 +257,24 @@ Drawn by the hosted tests from a fixture desk like the one in the reference pict
 
 <img src="design/built/panel-state-slow-tap.png" alt="A slow tap: the pending tile lit, the rest dimmed" width="200"> <img src="design/built/panel-state-switch-failed.png" alt="Switch failed" width="200"> <img src="design/built/panel-state-paused.png" alt="Spaceman paused" width="200"> <img src="design/built/panel-state-locked.png" alt="Mac locked" width="200">
 
+The agent console, names and titles, drawn from the same fixture desk with five invented agents:
+
+![The built console at 1194 points: two columns under the map, the terminal tile marked 1 waiting](design/built/console-1194.png)
+
+<img src="design/built/console-375.png" alt="The console as one bar at 375 points" width="240"> <img src="design/built/console-375-sheet.png" alt="The sheet the bar opens" width="240"> <img src="design/built/names-375.png" alt="Named workspaces at 375 points" width="240">
+
+![The console dimmed, its summary reading Not updating](design/built/console-1194-stale.png)
+
+![Named workspaces at 1194 points](design/built/names-1194.png)
+
+![Window titles at 1194 points](design/built/titles-1194.png)
+
 Where the built panel differs from the reference pictures:
 
 - **Empty line:** capsule buttons where the pictures show bare numbers, as the page says.
 - **Top margin:** the top bar sits below the iPad's status bar, so it starts lower than in the pictures.
 - **Icons:** the fixtures use stand-in icons and app names; the real panel shows each app's own icon.
+- **The terminal in the fixtures** has three windows on the map, so with titles on each of them shows its title; in the reference picture the one Rex window keeps its name. Its mark sits under the title either way.
+- **The sheet** has no header of its own, as in the picture; VoiceOver hears it as the group “Agents” with its summary.
+- **The empty line** keeps its capsules, as above, where the console pictures show bare numbers.
 

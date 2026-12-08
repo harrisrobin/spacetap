@@ -1,3 +1,4 @@
+import SpaceTapCore
 import UIKit
 
 /// The panel's colours, type, radii and timing, from docs/panel-design.md.
@@ -55,6 +56,13 @@ enum PanelTheme {
         return UIFontMetrics(forTextStyle: style).scaledFont(for: font, compatibleWith: traits)
     }
 
+    /// A half-point size the design asks for, scaled with the owner's text
+    /// size. A scaled font would round it to a whole point, so the size is
+    /// scaled first; its labels set it again when the text size changes.
+    static func exactFont(_ size: CGFloat, _ weight: UIFont.Weight, style: UIFont.TextStyle, traits: UITraitCollection? = nil) -> UIFont {
+        UIFont.systemFont(ofSize: UIFontMetrics(forTextStyle: style).scaledValue(for: size, compatibleWith: traits), weight: weight)
+    }
+
     static func markerFont(_ traits: UITraitCollection? = nil) -> UIFont { font(12, .semibold, style: .caption1, traits: traits) }
     static func tileNameFont(_ traits: UITraitCollection? = nil) -> UIFont { font(11, .medium, style: .caption2, traits: traits) }
     static func displayNameFont(_ traits: UITraitCollection? = nil) -> UIFont { font(14, .semibold, style: .subheadline, traits: traits) }
@@ -63,6 +71,32 @@ enum PanelTheme {
     static func emptyWordFont(_ traits: UITraitCollection? = nil) -> UIFont { font(13, .regular, style: .footnote, traits: traits) }
     static func emptyLabelFont(_ traits: UITraitCollection? = nil) -> UIFont { font(13, .semibold, style: .footnote, rounded: true, traits: traits) }
     static func initialFont(_ traits: UITraitCollection? = nil) -> UIFont { font(17, .semibold, style: .headline, traits: traits) }
+    /// A workspace name beside its label: 13 point semibold, 12 at compact widths.
+    static func workspaceNameFont(compact: Bool, _ traits: UITraitCollection? = nil) -> UIFont {
+        font(compact ? 12 : 13, .semibold, style: .footnote, traits: traits)
+    }
+    /// A window title in place of the app's name: 11.5 point semibold.
+    static func windowTitleFont(_ traits: UITraitCollection? = nil) -> UIFont { exactFont(11.5, .semibold, style: .caption2, traits: traits) }
+    static func markWordsFont(_ traits: UITraitCollection? = nil) -> UIFont { exactFont(10.5, .semibold, style: .caption2, traits: traits) }
+
+    /// An agent state's colour: amber for waiting, red for failed, the text
+    /// colour for done, and the text colour at 20% for working or none.
+    static func agentColor(_ state: Agent.State?) -> UIColor {
+        switch state {
+        case .waiting: amber
+        case .failed: red
+        case .done: text
+        case .working, nil: text.withAlphaComponent(0.2)
+        }
+    }
+
+    static func agentColor(_ state: AgentMark.State) -> UIColor {
+        switch state {
+        case .waiting: amber
+        case .failed: red
+        case .done: text
+        }
+    }
 
     // Motion. Provisional until the owner's desk check.
     enum Duration {
@@ -78,6 +112,8 @@ enum PanelTheme {
         static let entrance: TimeInterval = 0.3
         static let entranceStagger: TimeInterval = 0.035
         static let entranceTotal: TimeInterval = 0.45
+        /// An agent's state change: its dot, message and mark cross-fade.
+        static let agentState: TimeInterval = 0.2
     }
 
     static let pressedScale: CGFloat = 0.97

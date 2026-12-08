@@ -100,6 +100,16 @@ final class WorkspaceCardCell: UICollectionViewCell {
     var isWaiting = false { didSet { targetControls.forEach { $0.isWaiting = isWaiting } } }
     /// Opens the window list of a crowded card; set by the map.
     var windowListMenu: ((LiveMapCards.Card) -> UIMenu?)?
+    /// Holding the header for half a second asks to rename the workspace; set by the map.
+    var renameRequested: ((LiveMapCards.Card) -> Void)? {
+        didSet { headerControl.onRename = renameRequested }
+    }
+    private lazy var renameHold: UILongPressGestureRecognizer = {
+        let hold = UILongPressGestureRecognizer(target: self, action: #selector(headerHeld(_:)))
+        hold.minimumPressDuration = 0.5
+        hold.delegate = self
+        return hold
+    }()
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -120,6 +130,8 @@ final class WorkspaceCardCell: UICollectionViewCell {
         windowListButton.isHidden = true
         windowListButton.addAction(UIAction { [weak self] _ in self?.windowListTouched() }, for: .touchDown)
         diagram.addSubview(windowListButton)
+        // On the card, not the header control, so a view-only header can be named too.
+        contentView.addGestureRecognizer(renameHold)
         registerForTraitChanges([UITraitAccessibilityContrast.self]) { (cell: WorkspaceCardCell, _) in
             cell.updateCardAppearance()
         }
@@ -245,7 +257,7 @@ final class WorkspaceCardCell: UICollectionViewCell {
         contentView.layer.cornerRadius = cornerRadius
         contentView.layer.borderWidth = card.isOnScreen ? PanelTheme.onScreenOutlineWidth(traitCollection) : 1
         contentView.layer.borderColor = (card.isOnScreen ? PanelTheme.mint : PanelTheme.hairline).resolvedColor(with: traitCollection).cgColor
-        headerControl.configure(card, slim: cardLayout?.isSlim ?? false, cornerRadius: max(4, cornerRadius - 4))
+        headerControl.configure(card, slim: cardLayout?.isSlim ?? false, compact: widthClass == .compact, cornerRadius: max(4, cornerRadius - 4))
         detailBorder.strokeColor = PanelTheme.glyph.cgColor
         detailBorder.isHidden = card.content != .tileDetailsUnavailable
         // At compact widths the dashed outline carries the meaning alone; VoiceOver still says it.
@@ -284,6 +296,25 @@ final class WorkspaceCardCell: UICollectionViewCell {
 
     /// Ends any press on this card without sending.
     func cancelPresses() { targetControls.forEach { $0.cancelPress() } }
+
+    @objc private func headerHeld(_ hold: UILongPressGestureRecognizer) {
+        guard hold.state == .began, let card else { return }
+        // A hold is not a tap: the header's press ends without sending.
+        headerControl.cancelPress()
+        renameRequested?(card)
+    }
+}
+
+extension WorkspaceCardCell: UIGestureRecognizerDelegate {
+    /// Only a hold on the header names the workspace.
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        guard gestureRecognizer === renameHold, renameRequested != nil else { return true }
+        return headerControl.frame.contains(touch.location(in: contentView))
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
+        true
+    }
 }
 
 /// A display's **empty line**: the word “Empty”, then its other workspaces'

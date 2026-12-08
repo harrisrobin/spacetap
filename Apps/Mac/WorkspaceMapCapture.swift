@@ -95,6 +95,11 @@ nonisolated struct LiveMapEvidence: Equatable, Sendable {
     /// Rows missing here are **view only**.
     var rowNames: [LiveMapRowKey: LiveMapRowName] = [:]
     var focusedWindow: PhysicalWindowIdentity?
+    /// Each display's identity as Spaceman gives it, which outlives a
+    /// restart, by the opaque identity the map uses. It never leaves the Mac.
+    var durableDisplays: [String: String] = [:]
+    /// Whether every display has its own workspaces 1 to 10.
+    var perDisplayWorkspaces = false
 }
 
 /// Opaque display identities, stable for the life of one companion process.
@@ -214,6 +219,8 @@ public nonisolated struct WorkspaceMapCapture: Sendable {
         let displays = displayOrder.map { display in
             WorkspaceMapDisplay(id: opaque(display), name: display.name, size: display.size, workspaces: rows(display))
         }
+        for display in displayOrder { evidence.durableDisplays[opaque(display)] = display.identity }
+        evidence.perDisplayWorkspaces = perDisplay
         return (WorkspaceMapSnapshot(capturedAt: date, displays: displays), evidence)
     }
 

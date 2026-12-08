@@ -4,9 +4,11 @@ import Darwin
 import SystemConfiguration
 
 actor MacPairingService {
-    typealias HealthProvider = @MainActor @Sendable (UInt64, String, SnapshotVersion?, HealthHold?) async -> RemoteHealthReply
+    /// Request ID, device, the map version the iPad holds, its hold, and what it holds of the agent list.
+    typealias HealthProvider = @MainActor @Sendable (UInt64, String, SnapshotVersion?, HealthHold?, AgentListAsk?) async -> RemoteHealthReply
     typealias IconProvider = @MainActor @Sendable (String) async -> Data?
     typealias TapProvider = @MainActor @Sendable (TapRequest, String) async -> (TapOutcome, RemoteHealthReply)
+    typealias NameProvider = @MainActor @Sendable (WorkspaceNameRequest, String) async -> (Bool, RemoteHealthReply)
     struct Started: Sendable {
         let invitation: PairingInvitation
         let pairedDevices: [PairingDevice]
@@ -25,12 +27,14 @@ actor MacPairingService {
     private let healthProvider: HealthProvider
     private let iconProvider: IconProvider
     private let tapProvider: TapProvider
+    private let nameProvider: NameProvider
     private let accessRevoked: @MainActor @Sendable (String) -> Void
 
     init(
         healthProvider: @escaping HealthProvider,
         iconProvider: @escaping IconProvider,
         tapProvider: @escaping TapProvider,
+        nameProvider: @escaping NameProvider,
         accessRevoked: @escaping @MainActor @Sendable (String) -> Void
     ) throws {
         identity = try MacTLSIdentityStore().loadOrCreate()
@@ -43,6 +47,7 @@ actor MacPairingService {
         self.healthProvider = healthProvider
         self.iconProvider = iconProvider
         self.tapProvider = tapProvider
+        self.nameProvider = nameProvider
         self.accessRevoked = accessRevoked
     }
 
@@ -79,6 +84,7 @@ actor MacPairingService {
         let healthProvider = healthProvider
         let iconProvider = iconProvider
         let tapProvider = tapProvider
+        let nameProvider = nameProvider
         let listener = try PairingTLSListener(
             identity: identity.identity,
             port: stablePort,
@@ -86,7 +92,7 @@ actor MacPairingService {
         ) { request in
             await Self.respond(
                 to: request, authority: authority, macID: identity.macID, macName: macName,
-                health: healthProvider, icon: iconProvider, tap: tapProvider
+                health: healthProvider, icon: iconProvider, tap: tapProvider, name: nameProvider
             )
         }
         let startedPort = try await listener.start()
@@ -104,7 +110,10 @@ actor MacPairingService {
         macName: String,
         health healthProvider: HealthProvider,
         icon iconProvider: IconProvider,
-        tap tapProvider: TapProvider
+        tap tapProvider: TapProvider,
+        name nameProvider: NameProvider = { request, _ in
+            (false, .init(requestID: request.requestID, sessionID: UUID(), workspace: .checking, mode: .unknown))
+        }
     ) async -> PairingWireResponse {
         switch request {
         case let .redeem(device, invitationSecret, recoveryCredential):
@@ -128,14 +137,14 @@ actor MacPairingService {
             return await authority.authenticate(deviceID: deviceID, credential: credential)
                 ? .authenticated(macID: macID, macName: macName)
                 : .rejected(.credentialRejected)
-        case let .health(deviceID, credential, requestID, heldMap, hold):
+        case let .health(deviceID, credential, requestID, heldMap, hold, agents):
             guard deviceID.utf8.count <= 128, credential.value.utf8.count <= 128 else {
                 return .rejected(.invalidRequest)
             }
             guard await authority.authenticate(deviceID: deviceID, credential: credential) else {
                 return .rejected(.credentialRejected)
             }
-            let reply = await healthProvider(requestID, deviceID, heldMap, hold)
+            let reply = await healthProvider(requestID, deviceID, heldMap, hold, agents)
             guard await authority.authenticate(deviceID: deviceID, credential: credential) else {
                 return .rejected(.credentialRejected)
             }
@@ -166,6 +175,18 @@ actor MacPairingService {
                 return .rejected(.credentialRejected)
             }
             return Self.bounded(.tap(macID: macID, macName: macName, outcome: outcome, reply: reply))
+        case let .nameWorkspace(deviceID, credential, request):
+            guard deviceID.utf8.count <= 128, credential.value.utf8.count <= 128, request.isWellFormed else {
+                return .rejected(.invalidRequest)
+            }
+            guard await authority.authenticate(deviceID: deviceID, credential: credential) else {
+                return .rejected(.credentialRejected)
+            }
+            let (named, reply) = await nameProvider(request, deviceID)
+            guard await authority.authenticate(deviceID: deviceID, credential: credential) else {
+                return .rejected(.credentialRejected)
+            }
+            return Self.bounded(.workspaceNamed(macID: macID, macName: macName, named: named, reply: reply))
         }
     }
 
@@ -208,6 +229,9 @@ actor MacPairingService {
             .health(macID: macID, macName: macName, reply: bounded(reply, macID: macID, macName: macName, outcome: nil))
         case let .tap(macID, macName, outcome, reply):
             .tap(macID: macID, macName: macName, outcome: outcome, reply: bounded(reply, macID: macID, macName: macName, outcome: outcome))
+        case let .workspaceNamed(macID, macName, named, reply):
+            // A naming reply is no larger than a tap reply with the same evidence.
+            .workspaceNamed(macID: macID, macName: macName, named: named, reply: bounded(reply, macID: macID, macName: macName, outcome: .confirmed))
         default:
             response
         }
@@ -220,14 +244,20 @@ actor MacPairingService {
     static func bounded(
         _ reply: RemoteHealthReply, macID: String, macName: String, outcome: TapOutcome?
     ) -> RemoteHealthReply {
-        guard reply.mapUpdate != nil else { return reply }
-        let response: PairingWireResponse = if let outcome {
-            .tap(macID: macID, macName: macName, outcome: outcome, reply: reply)
-        } else {
-            .health(macID: macID, macName: macName, reply: reply)
+        guard reply.mapUpdate != nil || reply.agentUpdate != nil else { return reply }
+        func fits(_ reply: RemoteHealthReply) -> Bool {
+            let response: PairingWireResponse = if let outcome {
+                .tap(macID: macID, macName: macName, outcome: outcome, reply: reply)
+            } else {
+                .health(macID: macID, macName: macName, reply: reply)
+            }
+            guard let size = try? JSONEncoder().encode(response).count else { return true }
+            return size <= PairingWireLimits.reply
         }
-        guard let size = try? JSONEncoder().encode(response).count, size > PairingWireLimits.reply else { return reply }
-        return reply.withoutMapUpdate()
+        if fits(reply) { return reply }
+        let withoutMap = reply.mapUpdate == nil ? reply : reply.withoutMapUpdate()
+        // An agent list too large even alone is left out, and the reply says nothing of agents.
+        return fits(withoutMap) ? withoutMap : withoutMap.withoutAgents()
     }
 
     private static func valid(device: PairingDevice, secret: String) -> Bool {

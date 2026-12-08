@@ -25,6 +25,15 @@ final class WorkspaceViewController: UIViewController {
     private var sceneIsForegroundActive = false
     private var awaitingLocalNetworkPermission = false
     let liveMap = LiveMapView()
+    let agentConsole = AgentConsoleView()
+    /// The map runs to the panel's bottom, or ends 12 points above the console.
+    private var mapToBottom: NSLayoutConstraint!
+    private var mapToConsole: NSLayoutConstraint!
+    private var consoleMargins: [NSLayoutConstraint] = []
+    private var consoleBottom: NSLayoutConstraint!
+    private var consoleHeight: NSLayoutConstraint!
+    /// What the Mac last said about its agents.
+    private var agentState: AgentConsoleState = .absent
     let statusControl = StatusControl()
     let previousWorkspace = PreviousWorkspaceButton()
     private let topBar = UIView()
@@ -99,8 +108,32 @@ final class WorkspaceViewController: UIViewController {
         liveMap.onTap = { [weak self] target in self?.remoteHealth?.tap(target) }
         liveMap.onRefusedPress = { [weak self] in self?.statusControl.pulse() }
         liveMap.waitingDidChange = { [weak self] waiting in self?.previousWorkspace.isWaiting = waiting }
+        liveMap.onRename = { [weak self] card in self?.rename(card) }
         view.addSubview(liveMap)
+        agentConsole.translatesAutoresizingMaskIntoConstraints = false
+        agentConsole.motion = liveMap.motion
+        agentConsole.onTap = { [weak self] target in self?.remoteHealth?.tap(target) }
+        agentConsole.onRefusedPress = { [weak self] in self?.statusControl.pulse() }
+        agentConsole.presentSheet = { [weak self] sheet in self?.present(sheet, animated: true) }
+        agentConsole.heightDidChange = { [weak self] in self?.view.setNeedsLayout() }
+        agentConsole.now = { [weak self] in self?.remoteHealth?.clockNow ?? .zero }
+        agentConsole.sleepFor = { [weak self] duration in try await self?.liveMap.sleepFor(duration) }
+        view.addSubview(agentConsole)
         let safeArea = view.safeAreaLayoutGuide
+        mapToBottom = liveMap.bottomAnchor.constraint(equalTo: view.bottomAnchor)
+        mapToConsole = liveMap.bottomAnchor.constraint(equalTo: agentConsole.topAnchor, constant: -AgentConsoleMetrics.mapGap)
+        consoleMargins = [
+            agentConsole.leadingAnchor.constraint(equalTo: safeArea.leadingAnchor, constant: 24),
+            safeArea.trailingAnchor.constraint(equalTo: agentConsole.trailingAnchor, constant: 24),
+        ]
+        // Above the bottom edge, and never under the home indicator.
+        consoleBottom = view.bottomAnchor.constraint(equalTo: agentConsole.bottomAnchor, constant: AgentConsoleMetrics.cardBottom)
+        consoleBottom.priority = .init(999)
+        consoleHeight = agentConsole.heightAnchor.constraint(equalToConstant: 0)
+        NSLayoutConstraint.activate(consoleMargins + [
+            consoleBottom, consoleHeight, mapToBottom,
+            agentConsole.bottomAnchor.constraint(lessThanOrEqualTo: safeArea.bottomAnchor),
+        ])
         topBarMargins = [
             topBar.leadingAnchor.constraint(equalTo: safeArea.leadingAnchor, constant: 24),
             safeArea.trailingAnchor.constraint(equalTo: topBar.trailingAnchor, constant: 24),
@@ -117,7 +150,6 @@ final class WorkspaceViewController: UIViewController {
             liveMap.leadingAnchor.constraint(equalTo: safeArea.leadingAnchor),
             liveMap.trailingAnchor.constraint(equalTo: safeArea.trailingAnchor),
             liveMap.topAnchor.constraint(equalTo: topBar.bottomAnchor, constant: 10),
-            liveMap.bottomAnchor.constraint(equalTo: view.bottomAnchor),
             centre.centerXAnchor.constraint(equalTo: safeArea.centerXAnchor),
             centre.centerYAnchor.constraint(equalTo: safeArea.centerYAnchor),
             centre.leadingAnchor.constraint(greaterThanOrEqualTo: safeArea.leadingAnchor, constant: 24),
@@ -148,6 +180,70 @@ final class WorkspaceViewController: UIViewController {
         if topBarMargins.first?.constant != margin { topBarMargins.forEach { $0.constant = margin } }
         statusControl.isCompact = compact
         previousWorkspace.isCompact = compact
+        layOutConsole()
+    }
+
+    /// A card at 900 points and wider, one bar otherwise and at accessibility
+    /// text sizes. The map ends where the console begins.
+    private func layOutConsole() {
+        let width = view.safeAreaLayoutGuide.layoutFrame.width
+        let margin: CGFloat = width < 500 ? 16 : 24
+        if consoleMargins.first?.constant != margin { consoleMargins.forEach { $0.constant = margin } }
+        let card = AgentConsole.isCard(
+            width: width, accessibilityText: traitCollection.preferredContentSizeCategory.isAccessibilityCategory
+        )
+        agentConsole.setCard(card)
+        let bottom = card ? AgentConsoleMetrics.cardBottom : AgentConsoleMetrics.barBottom
+        if consoleBottom.constant != bottom { consoleBottom.constant = bottom }
+        let height = agentConsole.preferredHeight
+        if consoleHeight.constant != height { consoleHeight.constant = height }
+        let shows = !agentConsole.isHidden
+        if mapToConsole.isActive != shows {
+            mapToBottom.isActive = !shows
+            mapToConsole.isActive = shows
+        }
+    }
+
+    /// The system alert that names a workspace: a field holding its name,
+    /// Save, Cancel, and Remove Name when it has one.
+    func rename(_ card: LiveMapCards.Card) {
+        guard presentedViewController == nil else { return }
+        present(renameAlert(for: card), animated: true)
+    }
+
+    func renameAlert(for card: LiveMapCards.Card) -> UIAlertController {
+        let alert = UIAlertController(title: card.title, message: nil, preferredStyle: .alert)
+        alert.addTextField { field in
+            field.text = card.name
+            field.placeholder = "Name"
+            field.autocapitalizationType = .words
+            field.clearButtonMode = .whileEditing
+            field.returnKeyType = .done
+            // At most 24 characters, as the Mac keeps it.
+            field.addAction(UIAction { action in
+                guard let field = action.sender as? UITextField, let text = field.text, text.count > WorkspaceName.limit else { return }
+                field.text = String(text.prefix(WorkspaceName.limit))
+            }, for: .editingChanged)
+        }
+        alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+        if card.name != nil {
+            alert.addAction(UIAlertAction(title: "Remove Name", style: .destructive) { [weak self] _ in
+                self?.remoteHealth?.nameWorkspace(display: card.displayID, label: card.label, name: nil)
+            })
+        }
+        let save = UIAlertAction(title: "Save", style: .default) { [weak self, weak alert] _ in
+            let text = alert?.textFields?.first?.text
+            self?.remoteHealth?.nameWorkspace(display: card.displayID, label: card.label, name: text)
+        }
+        alert.addAction(save)
+        alert.preferredAction = save
+        return alert
+    }
+
+    /// Shows the agents under the map, or takes the console away.
+    func showAgents(_ state: AgentConsoleState) {
+        agentState = state
+        updateScreens()
     }
 
     private func buildLockedView() {
@@ -295,6 +391,7 @@ final class WorkspaceViewController: UIViewController {
         remoteHealth?.mapDidChange = { [weak self] map in self?.showMap(map) }
         remoteHealth?.iconsDidArrive = { [weak self] keys in self?.liveMap.iconsArrived(keys) }
         remoteHealth?.tapsDidChange = { [weak self] taps in self?.showTaps(taps) }
+        remoteHealth?.agentsDidChange = { [weak self] agents in self?.showAgents(agents) }
         if panelIsActive { remoteHealth?.start() }
     }
 
@@ -331,6 +428,9 @@ final class WorkspaceViewController: UIViewController {
         previousWorkspace.isHidden = !mapShows
         lockedView.isHidden = !locked
         centre.isHidden = mapShows || locked
+        // The console belongs to a map: no map, no console.
+        agentConsole.show(mapShows ? agentState : .absent)
+        view.setNeedsLayout()
     }
 
     /// The iPad does not auto-lock while the panel is the active scene and
@@ -343,6 +443,7 @@ final class WorkspaceViewController: UIViewController {
 
     func showTaps(_ taps: TapAvailability) {
         liveMap.showTaps(taps)
+        agentConsole.showTaps(taps)
         previousWorkspace.show(taps)
     }
 

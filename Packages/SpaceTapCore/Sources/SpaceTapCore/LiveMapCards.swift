@@ -35,6 +35,8 @@ public struct LiveMapCards: Equatable, Sendable {
         public let content: Content
         /// What a press on the header asks for; nil for a **view only** card.
         public let target: TapTarget?
+        /// The **workspace name** beside the label, if it has one.
+        public let name: String?
 
         public var tiles: [Tile] {
             if case let .tiles(tiles) = content { tiles } else { [] }
@@ -49,8 +51,8 @@ public struct LiveMapCards: Equatable, Sendable {
             return markers
         }
 
-        /// What VoiceOver says for the header: “Workspace 4, On screen”.
-        public var spokenHeader: String { ([title] + markers).joined(separator: ", ") }
+        /// What VoiceOver says for the header: “Workspace 2, Research, On screen”.
+        public var spokenHeader: String { ([title] + [name].compactMap { $0 } + markers).joined(separator: ", ") }
 
         /// Tiles a person can pick, in reading order: every identified window
         /// that is a target. A crowded card lists these in its window list.
@@ -74,6 +76,10 @@ public struct LiveMapCards: Equatable, Sendable {
         /// What a press asks for; nil for a **Window unavailable** tile, a tile
         /// with no slot, or a tile on a **view only** card.
         public let target: TapTarget?
+        /// The most urgent state among the agents this window shows.
+        public let mark: AgentMark?
+        /// The window's title, shown in place of the app's name when there is one.
+        public let title: String?
 
         public var isWindowUnavailable: Bool { initial == nil }
     }
@@ -163,7 +169,7 @@ public struct LiveMapCards: Equatable, Sendable {
         return Card(
             id: id, displayID: displayID, label: workspace.label, title: "Workspace \(workspace.label)",
             isOnScreen: workspace.isOnScreen, isFullscreenLayout: workspace.isFullscreenLayout,
-            acceptsTaps: workspace.acceptsTaps, content: content, target: target
+            acceptsTaps: workspace.acceptsTaps, content: content, target: target, name: workspace.name
         )
     }
 
@@ -175,8 +181,10 @@ public struct LiveMapCards: Equatable, Sendable {
         displayID: String
     ) -> Tile {
         let position = region(of: tile.frame)
-        var spoken = ["Workspace \(workspace.label)", tile.appName, "\(index + 1) of \(count)", position]
+        var spoken = ["Workspace \(workspace.label)", tile.appName] + [tile.title].compactMap { $0 }
+            + ["\(index + 1) of \(count)", position]
         if tile.isFocused { spoken.append("focused") }
+        if let mark = tile.agentMark { spoken.append(mark.spoken) }
         return Tile(
             id: tile.slotID.map { "slot \($0)" } ?? "place \(index)",
             initial: tile.app.map { initial(of: $0.name) },
@@ -188,7 +196,9 @@ public struct LiveMapCards: Equatable, Sendable {
             accessibilityLabel: spoken.joined(separator: ", "),
             target: workspace.acceptsTaps && tile.app != nil
                 ? tile.slotID.map { .tile(display: displayID, label: workspace.label, slotID: $0) }
-                : nil
+                : nil,
+            mark: tile.agentMark,
+            title: tile.app == nil ? nil : tile.title
         )
     }
 

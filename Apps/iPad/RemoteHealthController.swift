@@ -26,11 +26,16 @@ final class RemoteHealthController {
     private let sleepUntil: @Sendable (Duration) async throws -> Void
     private var explicitStatus: RemoteStatus?
     private var publishedMap: LiveMapPresentation = .hidden
+    private var publishedAgents: AgentConsoleState = .absent
     private let icons: AppIconCache?
     private var iconsAskedThisActivation: Set<String> = []
     private var iconQueue: [String] = []
     private var iconTask: Task<Void, Never>?
     private var tapTask: Task<Void, Never>?
+    private var nameTask: Task<Void, Never>?
+    private var nameTimeoutTask: Task<Void, Never>?
+    /// The newest naming request: only its answer is taken in.
+    private var latestNameRequest: UInt64?
     private var tapTimeoutTask: Task<Void, Never>?
     private var publishedTaps = TapAvailability()
     /// How long the iPad waits for a tap's answer before calling it unconfirmed.
@@ -41,6 +46,8 @@ final class RemoteHealthController {
     /// Speaks an outcome label to VoiceOver when it appears.
     var announce: (String) -> Void = { UIAccessibility.post(notification: .announcement, argument: $0) }
     var mapDidChange: (LiveMapPresentation) -> Void = { _ in }
+    /// The agent console: absent, or the list and whether it is stale.
+    var agentsDidChange: (AgentConsoleState) -> Void = { _ in }
     var iconsDidArrive: (Set<String>) -> Void = { _ in }
     var credentialWasRejected: () -> Void
     var identityChanged: () -> Void
@@ -130,6 +137,10 @@ final class RemoteHealthController {
         if state.pendingTap != nil { state.tapDropped() }
         tapTask?.cancel()
         tapTimeoutTask?.cancel()
+        nameTask?.cancel()
+        nameTask = nil
+        nameTimeoutTask?.cancel()
+        nameTimeoutTask = nil
         tapTask = nil
         tapTimeoutTask = nil
         publishTaps()
@@ -169,7 +180,8 @@ final class RemoteHealthController {
                 credential: pairing.credential,
                 requestID: requestID,
                 heldMap: self.state.heldMapVersion,
-                hold: hold
+                hold: hold,
+                agents: self.state.agentAsk
             )
             do {
                 let result = try await self.recovery.requestResolved(
@@ -212,7 +224,7 @@ final class RemoteHealthController {
     func tap(_ target: TapTarget) {
         guard tapTask == nil, state.tapsEnabled(at: now) else { return }
         let currentGeneration = generation
-        let request = TapRequest(requestID: nextRequestID, heldMap: state.heldMapVersion, target: target)
+        let request = TapRequest(requestID: nextRequestID, heldMap: state.heldMapVersion, target: target, agents: state.agentAsk)
         nextRequestID += 1
         state.tapBegan(target)
         publishAndScheduleDeadline(generation: currentGeneration)
@@ -237,6 +249,62 @@ final class RemoteHealthController {
             do { try await self.sleepUntil(deadline) }
             catch { return }
             self.tapUnanswered(generation: currentGeneration)
+        }
+    }
+
+    /// Names a workspace, or takes its name away. It is no tap: it works
+    /// whenever the panel shows a map, and its reply carries the new map.
+    func nameWorkspace(display: String, label: String, name: String?) {
+        guard state.heldMap != nil else { return }
+        let currentGeneration = generation
+        let request = WorkspaceNameRequest(
+            requestID: nextRequestID, heldMap: state.heldMapVersion, display: display, label: label,
+            name: name.flatMap(WorkspaceName.clean), agents: state.agentAsk
+        )
+        nextRequestID += 1
+        latestNameRequest = request.requestID
+        let endpoint = resolvedEndpoint
+        // A newer name replaces an older one still out: cancelling reaches its exchange.
+        nameTask?.cancel()
+        nameTimeoutTask?.cancel()
+        nameTask = Task { [weak self, pairing, sender] in
+            let response = try? await sender.exchange(
+                .nameWorkspace(deviceID: pairing.deviceID, credential: pairing.credential, request: request),
+                endpoint: endpoint, pinnedFingerprint: pairing.fingerprint, now: { .zero }
+            ).response
+            guard !Task.isCancelled else { return }
+            self?.nameAnswered(response, requestID: request.requestID, generation: currentGeneration)
+        }
+        // An answer that takes longer than a tap's is given up on; health shows what happened.
+        let deadline = now + tapWait
+        nameTimeoutTask = Task { [weak self] in
+            guard let self else { return }
+            do { try await self.sleepUntil(deadline) } catch { return }
+            guard self.latestNameRequest == request.requestID, self.nameTask != nil else { return }
+            self.nameTask?.cancel()
+            self.nameAnswered(nil, requestID: request.requestID, generation: currentGeneration)
+        }
+    }
+
+    private func nameAnswered(_ response: PairingWireResponse?, requestID: UInt64, generation: Int) {
+        // Only the newest naming request's answer is taken in; an older one
+        // arriving late would show a name the owner has since replaced.
+        guard self.generation == generation, requestID == latestNameRequest else { return }
+        nameTask = nil
+        nameTimeoutTask?.cancel()
+        nameTimeoutTask = nil
+        switch response {
+        case let .workspaceNamed(macID, _, _, reply)? where macID == pairing.macID:
+            explicitStatus = nil
+            // Built after the name was kept, so no older than a health reply in flight.
+            state.received(reply, requestStartedAt: nil, isTapReply: true, at: now)
+            publishAndScheduleDeadline(generation: generation)
+        case .rejected(.credentialRejected)?:
+            stop()
+            forgetMap()
+            credentialWasRejected()
+        default:
+            requestHealth(generation: generation, atOnce: true)
         }
     }
 
@@ -343,6 +411,11 @@ final class RemoteHealthController {
             publishedMap = map
             mapDidChange(map)
         }
+        let agents = state.agents(at: instant)
+        if agents != publishedAgents {
+            publishedAgents = agents
+            agentsDidChange(agents)
+        }
         publishTaps()
         requestMissingIcons(generation: generation)
         deadlineTask?.cancel()
@@ -363,6 +436,8 @@ final class RemoteHealthController {
         publishedMap = .hidden
         icons?.removeAll()
         mapDidChange(.hidden)
+        publishedAgents = .absent
+        agentsDidChange(.absent)
     }
 
     /// Icons travel on their own requests, one at a time, beside the health
@@ -397,4 +472,7 @@ final class RemoteHealthController {
     }
 
     private var now: Duration { nowProvider() }
+
+    /// The clock the panel's evidence runs on, for the agents' ages.
+    var clockNow: Duration { nowProvider() }
 }

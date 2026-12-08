@@ -23,7 +23,7 @@ private func holdingResponse(
 private extension ControlledHealthSender {
     /// The hold the health request at `index` carried, or nil without one.
     func hold(inRequest index: Int) -> HealthHold? {
-        guard index <= requests.count, case let .health(_, _, _, _, hold) = requests[index - 1] else { return nil }
+        guard index <= requests.count, case let .health(_, _, _, _, hold, _) = requests[index - 1] else { return nil }
         return hold
     }
 }
