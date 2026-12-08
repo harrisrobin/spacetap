@@ -62,7 +62,8 @@ extension SpacemanHealthPresentation {
             // A newer request from the same agent replaces an older one.
             if let older = asks.ask(forAgent: key) { withdrawAsk(older.id) }
             let id = "ask-" + UUID().uuidString.prefix(18).lowercased()
-            let (text, complete) = AskWording.bounded(request.text)
+            // What the owner reads is what Allow approves: nothing hidden in it.
+            let (text, complete) = AskWording.bounded(AskWording.visible(request.text))
             var pending = AgentAskBook.Pending(
                 id: id, agentKey: key,
                 ask: AgentAsk(id: id, label: AskWording.label(forTool: request.toolName), text: text, complete: complete && request.complete),
@@ -154,6 +155,9 @@ extension SpacemanHealthPresentation {
         let outcome: AskAnswerOutcome
         if macLocked || !readyForTaps(at: now) {
             outcome = .notReady
+        } else if request.answer == .allow, let pending = asks.pending[request.askID], !pending.ask.complete {
+            // The Mac holds the rule too: Allow never covers what the owner could not read in full.
+            outcome = .refused
         } else if consoleSettings().answers, let ask = asks.take(request.askID) {
             ask.connection.reply(CommandReply(decision: request.answer == .allow ? .allow : .deny))
             signalSource?.askEnded(agentKey: ask.agentKey)

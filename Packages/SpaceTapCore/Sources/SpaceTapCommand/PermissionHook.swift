@@ -51,11 +51,16 @@ public enum AskWording {
         }
     }
 
+    /// What a shell tool's input may carry besides its command and still show
+    /// as the command alone. Anything else, such as a sandbox switch, shows too.
+    static let plainShellKeys: Set<String> = ["command", "description", "timeout"]
+
     /// The request's text: the command for a shell tool, else the tool's
     /// input as text, keys sorted.
     public static func text(tool: String, input: Any?) -> String {
         guard let input, !(input is NSNull) else { return "" }
-        if label(forTool: tool) == "Run a command", let command = (input as? [String: Any])?["command"] as? String {
+        if label(forTool: tool) == "Run a command", let fields = input as? [String: Any],
+           let command = fields["command"] as? String, Set(fields.keys).isSubset(of: plainShellKeys) {
             return command
         }
         if let text = input as? String { return text }
@@ -63,6 +68,24 @@ public enum AskWording {
               let data = try? JSONSerialization.data(withJSONObject: input, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
         else { return String(describing: input) }
         return String(decoding: data, as: UTF8.self)
+    }
+
+    /// The text with every character that does not show for itself written
+    /// out, such as `\u{202E}`: controls, escape sequences, bidi overrides and
+    /// invisible marks can make a request read as something it is not.
+    /// Newlines and tabs stay.
+    public static func visible(_ text: String) -> String {
+        var result = ""
+        for scalar in text.unicodeScalars {
+            switch scalar.properties.generalCategory {
+            case .control where scalar != "\n" && scalar != "\t", .format, .lineSeparator, .paragraphSeparator,
+                 .privateUse, .surrogate, .unassigned:
+                result += "\\u{" + String(scalar.value, radix: 16, uppercase: true) + "}"
+            default:
+                result.unicodeScalars.append(scalar)
+            }
+        }
+        return result
     }
 
     /// The text cut to `limit` characters, and whether that was all of it.

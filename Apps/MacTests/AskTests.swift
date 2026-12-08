@@ -259,6 +259,21 @@ struct AskTests {
         await desk.waitForAsk()
         let ask = try #require(await desk.shownAsk()).ask
         #expect(ask.text.count == 2_000 && !ask.complete)
+        // Allow for it is refused by the Mac too, whatever a panel sends; Deny still works.
+        #expect(await desk.answer(ask.id, .allow) == .refused)
+        #expect(desk.desk.health.asks.pending.count == 1)
+        #expect(await desk.answer(ask.id, .deny) == .passed)
+        #expect(await desk.finished(hook) == #"{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"deny"}}}"#)
+    }
+
+    @Test("hidden characters in a request reach the panel written out")
+    func hiddenCharacters() async throws {
+        var desk = try await AskDesk.make()
+        defer { desk.close() }
+        let hook = try desk.ask(hookInput("cat notes\u{202E}txt.sh"))
+        await desk.waitForAsk()
+        let ask = try #require(await desk.shownAsk()).ask
+        #expect(ask.text == "cat notes\\u{202E}txt.sh")
         desk.desk.health.withdrawAsk(ask.id)
         #expect(await desk.finished(hook).isEmpty)
     }

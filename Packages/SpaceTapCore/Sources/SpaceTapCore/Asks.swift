@@ -78,4 +78,7 @@ public enum AskAnswerOutcome: String, Codable, Sendable {
     case alreadyAnswered
     /// Nothing was passed on: the Mac is locked or not good enough for **Ready**.
     case notReady
+    /// Allow for a request the Mac could not send whole. Nothing was passed
+    /// on and the ask stays, whatever the panel offered.
+    case refused
 }

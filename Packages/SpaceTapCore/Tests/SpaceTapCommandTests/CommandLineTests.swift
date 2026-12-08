@@ -223,6 +223,22 @@ struct AskWordingTests {
         #expect(bash.folderName == "api")
     }
 
+    @Test("a shell tool with anything beyond its command shows its whole input")
+    func shellExtras() throws {
+        let sandbox = try #require(HookInput(json: Data(#"{"tool_name":"Bash","tool_input":{"command":"ls","description":"List","dangerouslyDisableSandbox":true}}"#.utf8)))
+        #expect(sandbox.requestText.contains("\"dangerouslyDisableSandbox\" : true"))
+        #expect(sandbox.requestText.contains("\"command\" : \"ls\""))
+        let plain = try #require(HookInput(json: Data(#"{"tool_name":"Bash","tool_input":{"command":"ls","description":"List","timeout":60000}}"#.utf8)))
+        #expect(plain.requestText == "ls")
+    }
+
+    @Test("characters that do not show for themselves are written out, so the request reads as it runs")
+    func visibleText() {
+        #expect(AskWording.visible("rm -rf ~/x\u{202E}gpj.exe") == "rm -rf ~/x\\u{202E}gpj.exe")
+        #expect(AskWording.visible("a\u{200B}b\u{1B}[31mc\u{2066}") == "a\\u{200B}b\\u{1B}[31mc\\u{2066}")
+        #expect(AskWording.visible("line 1\n\tline 2 é 中") == "line 1\n\tline 2 é 中")
+    }
+
     @Test("a hook's owner is the nearest process above it that is not a shell")
     func hookOwner() {
         let parents: [Int32: Int32] = [10: 9, 9: 8, 8: 1]
