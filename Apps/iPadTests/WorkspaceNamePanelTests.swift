@@ -6,7 +6,7 @@ import UIKit
 
 /// The marked fixture desk with the names of the reference pictures.
 @MainActor
-func namedDesk(_ map: WorkspaceMap = markedDesk(smallMark: nil), names: [String: String] = ["main 1": "Code", "main 2": "Research", "main 4": "Comms", "side 1": "Chat"]) -> WorkspaceMap {
+func namedDesk(_ map: WorkspaceMap = consoleDesk(), names: [String: String] = ["main 1": "Code", "main 2": "Research", "main 4": "Comms", "side 1": "Chat"]) -> WorkspaceMap {
     WorkspaceMap(displays: map.displays.map { display in
         let side = display.id == "display-side" ? "side" : "main"
         return WorkspaceMapDisplay(id: display.id, name: display.name, size: display.size, workspaces: display.workspaces.map { workspace in

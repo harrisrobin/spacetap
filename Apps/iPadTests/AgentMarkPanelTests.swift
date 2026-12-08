@@ -22,6 +22,21 @@ func markedDesk(mainMark: AgentMark? = .init(state: .waiting, count: 1), smallMa
     })
 }
 
+/// The fixture desk marked as the Mac would for the five fixture agents with
+/// titles off: every tile of the terminal's process carries the most urgent
+/// state among them, one waiting.
+@MainActor
+func consoleDesk() -> WorkspaceMap {
+    let desk = PanelFixture.desk()
+    return WorkspaceMap(displays: desk.displays.map { display in
+        WorkspaceMapDisplay(id: display.id, name: display.name, size: display.size, workspaces: display.workspaces.map { workspace in
+            workspace.withTiles(workspace.tiles.map { tile in
+                tile.app?.name == "Terminal" ? tile.marked(.init(state: .waiting, count: 1)) : tile
+            })
+        })
+    })
+}
+
 private let ready = RemoteStatus(macName: "MacBook", words: "Ready", tone: .ready)
 
 @MainActor

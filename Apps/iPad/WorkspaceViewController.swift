@@ -117,6 +117,7 @@ final class WorkspaceViewController: UIViewController {
         agentConsole.presentSheet = { [weak self] sheet in self?.present(sheet, animated: true) }
         agentConsole.heightDidChange = { [weak self] in self?.view.setNeedsLayout() }
         agentConsole.now = { [weak self] in self?.remoteHealth?.clockNow ?? .zero }
+        agentConsole.sleepFor = { [weak self] duration in try await self?.liveMap.sleepFor(duration) }
         view.addSubview(agentConsole)
         let safeArea = view.safeAreaLayoutGuide
         mapToBottom = liveMap.bottomAnchor.constraint(equalTo: view.bottomAnchor)

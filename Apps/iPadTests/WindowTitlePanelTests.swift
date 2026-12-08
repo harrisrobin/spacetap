@@ -4,8 +4,9 @@ import Testing
 import UIKit
 @testable import SpaceTap
 
-/// The named, marked desk with titles on the windows of apps that have two
-/// or more on the map, as in the reference picture.
+/// The named desk with titles on the windows of apps that have two or more on
+/// the map, as in the reference picture. Each terminal window is marked as the
+/// Mac would mark it with titles on: for the session its title names.
 @MainActor
 func titledDesk() -> WorkspaceMap {
     let titles: [UInt64: String] = [
@@ -18,7 +19,11 @@ func titledDesk() -> WorkspaceMap {
     let desk = namedDesk()
     return WorkspaceMap(displays: desk.displays.map { display in
         WorkspaceMapDisplay(id: display.id, name: display.name, size: display.size, workspaces: display.workspaces.map { workspace in
-            workspace.withTiles(workspace.tiles.map { tile in tile.titled(tile.slotID.flatMap { titles[$0] }) })
+            workspace.withTiles(workspace.tiles.map { tile in
+                let marks: [UInt64: AgentMark] = [12: .init(state: .waiting, count: 1), 22: .init(state: .done, count: 1)]
+                let titled = tile.titled(tile.slotID.flatMap { titles[$0] })
+                return tile.app?.name == "Terminal" ? titled.marked(tile.slotID.flatMap { marks[$0] }) : titled
+            })
         })
     })
 }

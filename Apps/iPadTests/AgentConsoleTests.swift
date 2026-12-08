@@ -33,7 +33,7 @@ private let ready = RemoteStatus(macName: "MacBook", words: "Ready", tone: .read
 @MainActor
 private func hostedConsole(width: CGFloat, agents: AgentConsoleState = AgentFixture.listed(), map: WorkspaceMap? = nil) throws -> HostedPanel {
     let hosted = try HostedPanel(width: width)
-    hosted.show(ready, map: .shown(map ?? markedDesk(smallMark: nil)), taps: .init(enabled: true))
+    hosted.show(ready, map: .shown(map ?? consoleDesk()), taps: .init(enabled: true))
     hosted.panel.showAgents(agents)
     hosted.window.layoutIfNeeded()
     return hosted
@@ -227,4 +227,19 @@ func consoleSheetPicture() async throws {
     while sheet.view.window == nil, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(20)) }
     try await narrow.picture(named: "console-375-sheet")
     sheet.dismiss(animated: false)
+}
+
+@MainActor
+@Test("a row says its state in words too: a failed agent with no message reads Failed")
+func rowsSayTheirState() async throws {
+    var agents = AgentFixture.five()
+    agents.append(Agent(id: "agent-silent", group: "ops", name: "deploy", state: .failed, message: nil, stateAgeSeconds: 0, jumps: true))
+    let hosted = try hostedConsole(width: 1194, agents: AgentFixture.listed(agents))
+    defer { hosted.close() }
+    let console = hosted.panel.agentConsole
+    #expect(console.row(forAgent: "agent-silent")?.messageText == "Failed")
+    #expect(console.row(forAgent: "agent-auth")?.messageText == "Waiting · Wants to run a command")
+    #expect(console.row(forAgent: "agent-checkout")?.messageText == "Done · Opened pull request 212")
+    // Working shows no colour and needs no word beside its message.
+    #expect(console.row(forAgent: "agent-panel")?.messageText == "Editing LiveMapView.swift")
 }

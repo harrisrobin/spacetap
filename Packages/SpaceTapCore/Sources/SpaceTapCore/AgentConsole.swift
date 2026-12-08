@@ -9,6 +9,8 @@ public struct AgentConsole: Equatable, Sendable {
         public let name: String
         public let state: Agent.State?
         public let message: String?
+        /// The state in words, as the row draws it: so colour is never the only signal.
+        public let stateWord: String?
         /// “now”, “4m”, “2h”, “3d”.
         public let age: String
         /// What VoiceOver reads: “api, auth. Waiting. Wants to run a command. 1 minute ago”.
@@ -48,7 +50,7 @@ public struct AgentConsole: Equatable, Sendable {
                 .compactMap { $0 }.joined(separator: ". ")
             return Row(
                 id: agent.id, group: agent.group, name: agent.name, state: agent.state, message: agent.message,
-                age: AgentAge.short(age), spoken: spoken, jumps: agent.jumps
+                stateWord: state, age: AgentAge.short(age), spoken: spoken, jumps: agent.jumps
             )
         }
     }
@@ -66,6 +68,18 @@ public struct AgentConsole: Equatable, Sendable {
 
     /// The summary as one line, as VoiceOver reads it.
     public var spokenSummary: String { summary.map(\.text).joined(separator: ", ") }
+
+    /// What a row's message line says: the state's word ahead of the message
+    /// for waiting, failed and done (“Waiting · Wants to run a command”), the
+    /// message alone while working, the state's word when there is no message.
+    public static func line(for row: Row) -> String? {
+        switch row.state {
+        case .waiting, .failed, .done:
+            return [row.stateWord, row.message].compactMap { $0 }.joined(separator: " · ")
+        case .working, nil:
+            return row.message ?? row.stateWord
+        }
+    }
 
     /// “5 agents”.
     public var agentCount: String { "\(rows.count) \(rows.count == 1 ? "agent" : "agents")" }

@@ -79,7 +79,8 @@ final class AgentRowControl: LiveMapTargetControl {
         self.row = row
         groupLabel.text = row.group
         nameLabel.text = row.name
-        messageLabel.text = row.message
+        // The state in words as well as colour.
+        messageLabel.text = AgentConsole.line(for: row)
         ageLabel.text = row.age
         let color = PanelTheme.agentColor(row.state)
         dot.backgroundColor = color
@@ -252,6 +253,8 @@ final class AgentConsoleView: UIView {
     var heightDidChange: () -> Void = {}
     /// The panel's clock, for the rows' ages.
     var now: () -> Duration = { .zero }
+    /// Waits while a leaving row fades out. Tests control the clock.
+    var sleepFor: (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
     weak var motion: PanelMotion?
 
     private(set) var state: AgentConsoleState = .absent
@@ -386,8 +389,8 @@ final class AgentConsoleView: UIView {
             control.cancelPress()
             if window != nil, let motion {
                 motion.fade(duration: PanelTheme.Duration.agentState) { control.alpha = 0 }
-                Task { @MainActor [weak control] in
-                    try? await Task.sleep(for: .milliseconds(Int(PanelTheme.Duration.agentState * 1_000)))
+                Task { @MainActor [weak control, sleepFor] in
+                    try? await sleepFor(.milliseconds(Int(PanelTheme.Duration.agentState * 1_000)))
                     if control?.alpha == 0 { control?.removeFromSuperview() }
                 }
             } else {
