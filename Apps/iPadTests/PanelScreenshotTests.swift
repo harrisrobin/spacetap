@@ -183,3 +183,70 @@ func statePictures() async throws {
     #expect(!locked.panel.lockedView.isHidden)
     #expect(locked.panel.previousWorkspace.isHidden)
 }
+
+/// Draws one card on the panel's background, without a whole panel: a card
+/// cell laid out the way the map lays it out at a width.
+@MainActor
+private func cardPicture(named name: String, width: CGFloat, workspace: String, taps: TapAvailability) async throws -> WorkspaceCardCell {
+    let cards = LiveMapCards(map: PanelFixture.desk())
+    let layout = LiveMapLayout(width: width, cards: cards)
+    let card = try #require(cards.groups[0].cards.first { $0.label == workspace })
+    let cardLayout = try #require(layout.cards[card.id])
+    let margin = layout.metrics.margin
+    let scene = try #require(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+    let window = UIWindow(windowScene: scene)
+    defer { window.isHidden = true }
+    window.frame = CGRect(x: 0, y: 0, width: cardLayout.frame.width + 2 * margin, height: cardLayout.frame.height + 2 * margin)
+    window.overrideUserInterfaceStyle = .dark
+    window.backgroundColor = PanelTheme.background
+    let cell = WorkspaceCardCell(frame: CGRect(origin: CGPoint(x: margin, y: margin), size: cardLayout.frame.size))
+    window.addSubview(cell)
+    window.isHidden = false
+    let attributes = LiveMapLayoutAttributes(forCellWith: IndexPath(item: 0, section: 0))
+    attributes.frame = cell.frame
+    attributes.card = cardLayout
+    attributes.widthClass = layout.widthClass
+    attributes.cornerRadius = layout.metrics.cornerRadius
+    attributes.tileCornerRadius = layout.metrics.tileCornerRadius
+    cell.apply(attributes)
+    cell.configure(card, icon: { PanelFixture.icon(for: $0) }, taps: taps, presses: nil, motion: PanelMotion())
+    window.layoutIfNeeded()
+    let format = UIGraphicsImageRendererFormat()
+    format.scale = 2
+    let image = UIGraphicsImageRenderer(bounds: window.bounds, format: format).image { _ in
+        window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
+    }
+    let folder = URL(fileURLWithPath: #filePath)
+        .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        .appending(path: "build/panel-screenshots")
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    try #require(image.pngData()).write(to: folder.appending(path: "\(name).png"))
+    return cell
+}
+
+@MainActor
+@Test("a picture of a card whose header's tap is pending, at 1194 points")
+func pendingHeaderPicture() async throws {
+    let pending = TapAvailability(enabled: false, pending: .workspace(display: "display-main", label: "2"))
+    let cell = try await cardPicture(named: "card-pending-header-1194", width: 1194, workspace: "2", taps: pending)
+    let header = cell.headerControl
+    let layout = try #require(cell.cardLayout)
+    let inHeader = layout.headerTintFrame.offsetBy(dx: -layout.headerFrame.minX, dy: -layout.headerFrame.minY)
+    // The target keeps its whole frame; only the inset tint shows the colour.
+    #expect(header.frame == layout.headerFrame)
+    #expect(header.backgroundColor == nil)
+    #expect(header.tintFrame == inHeader)
+    #expect(header.tintCornerRadius == layout.headerTintCornerRadius)
+    #expect(header.tintFill == PanelTheme.pendingHeader)
+
+    // Pressed wears the same shape, and nothing at rest.
+    let card = try #require(cell.card)
+    cell.configure(card, icon: { _ in nil }, taps: .init(enabled: true), presses: nil, motion: PanelMotion())
+    #expect(header.tintFill == nil)
+    header.sendActions(for: .touchDown)
+    #expect(header.isPressed)
+    #expect(header.tintFill == PanelTheme.headerPressed)
+    #expect(header.tintFrame == inHeader)
+    #expect(header.backgroundColor == nil)
+    header.cancelPress()
+}

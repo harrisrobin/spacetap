@@ -148,6 +148,9 @@ final class LiveMapHeadingControl: LiveMapTargetControl {
     let label = UILabel()
     /// The **workspace name** beside the label.
     let nameLabel = UILabel()
+    /// The pressed and pending tint: a shape inset inside the header, not
+    /// the whole target, so it keeps the card's gaps; see `placeTint`.
+    private let tint = UIView()
     private let fullscreen = UIImageView(image: UIImage(systemName: "arrow.up.left.and.arrow.down.right"))
     private let marker = UILabel()
     private let dot = UIView()
@@ -161,7 +164,9 @@ final class LiveMapHeadingControl: LiveMapTargetControl {
 
     override init(frame: CGRect) {
         super.init(frame: frame)
-        layer.cornerCurve = .continuous
+        tint.isUserInteractionEnabled = false
+        tint.layer.cornerCurve = .continuous
+        addSubview(tint)
         nameLabel.textColor = PanelTheme.secondaryText
         nameLabel.adjustsFontForContentSizeCategory = true
         nameLabel.lineBreakMode = .byTruncatingTail
@@ -193,14 +198,13 @@ final class LiveMapHeadingControl: LiveMapTargetControl {
         setNeedsLayout()
     }
 
-    func configure(_ card: LiveMapCards.Card, slim: Bool, compact: Bool = false, cornerRadius: CGFloat) {
+    func configure(_ card: LiveMapCards.Card, slim: Bool, compact: Bool = false) {
         self.card = card
         self.slim = slim
         if compact != self.compact {
             self.compact = compact
             updateFonts()
         }
-        layer.cornerRadius = cornerRadius
         label.text = card.label
         nameLabel.text = card.name
         nameLabel.isHidden = card.name == nil
@@ -231,9 +235,25 @@ final class LiveMapHeadingControl: LiveMapTargetControl {
     var showsOnScreenDot: Bool { !dot.isHidden }
     var showsViewOnlyWords: Bool { !marker.isHidden && card?.isOnScreen == false && !showsMoveHere }
 
+    /// Puts the tint in a rectangle of the header's bounds, with its corners.
+    func placeTint(in rect: CGRect, cornerRadius: CGFloat) {
+        tint.frame = rect
+        tint.layer.cornerRadius = cornerRadius
+    }
+
+    var tintFrame: CGRect { tint.frame }
+    var tintCornerRadius: CGFloat { tint.layer.cornerRadius }
+    var tintFill: UIColor? { tint.backgroundColor }
+
+    // The tint carries the colours; the target around it stays clear.
     override var restingColor: UIColor? { nil }
-    override var pressedColor: UIColor? { PanelTheme.headerPressed }
-    override var pendingColor: UIColor? { PanelTheme.pendingHeader }
+    override var pressedColor: UIColor? { nil }
+    override var pendingColor: UIColor? { nil }
+
+    override func updateAppearance() {
+        super.updateAppearance()
+        tint.backgroundColor = isPending ? PanelTheme.pendingHeader : (isPressed ? PanelTheme.headerPressed : nil)
+    }
 
     override func layoutSubviews() {
         super.layoutSubviews()
