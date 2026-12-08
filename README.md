@@ -115,6 +115,8 @@ spacetap hooks status --settings ~/.claude-work/settings.json
 spacetap hooks uninstall --settings ~/.claude-work/settings.json
 ```
 
+An agent reads its settings when it starts, so only an agent started after answering is turned on shows asks: start a new one rather than using one already running. Some setups give each session its own copy of `settings.json` through `CLAUDE_CONFIG_DIR`, copied from `~/.claude` when the session starts. There, `spacetap hooks install` run from inside such a session writes that session's copy, not `~/.claude/settings.json`, so turn answering on from the companion's menu or pass `--settings`.
+
 Before last lines and answers merge, run the [answers desk checklist](docs/physical-ipad-answers-checklist.md) on the physical iPad.
 
 ![The built console with a detail pane: last lines and an ask](docs/design/built/console-detail-1194.png)

@@ -79,7 +79,10 @@ Note these on the pull request with the results:
    to exist, a copy of the settings file named `settings.json.before-spacetap-<date>`
    beside it, and `diff` between the copy and the file to show only Space Tap's
    entries added. If your settings file is a link, *expect* it to still be a link.
-2. **Allow.** Make an agent ask to run a harmless command, such as `ls`.
+2. **Allow.** Start a new Claude Code agent in a Rex pane, after step 1: an
+   agent reads its settings when it starts, so the two from set-up have no hook
+   and show no asks. Use this agent for the steps below. Make it ask to run a
+   harmless command, such as `ls`.
    *Expect*, within a second, the ask at the foot of the detail pane: “RUN A
    COMMAND” in amber, the whole command, Deny and Allow. *Expect* both buttons at
    40% for a moment before they brighten. Tap **Allow**.
