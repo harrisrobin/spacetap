@@ -5,7 +5,8 @@ import UIKit
 @testable import SpaceTap
 
 /// The fixture desk with marks: the terminal beside the browser on screen
-/// waits, and the small terminal in Workspace 5 has failed.
+/// waits, the small browser in Workspace 5 (slot 52) has failed, and the
+/// small Safari below it (slot 53) carries `safariMark`, none by default.
 @MainActor
 func markedDesk(
     mainMark: AgentMark? = .init(state: .waiting, count: 1), smallMark: AgentMark? = .init(state: .failed, count: 2), safariMark: AgentMark? = nil

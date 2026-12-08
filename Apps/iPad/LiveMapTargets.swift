@@ -477,7 +477,7 @@ final class LiveMapTileView: LiveMapTargetControl {
         }
         // Without words, colour alone would tell failed from waiting: both
         // ring the tile. Failed's mark is a 6 point square turned 45 degrees,
-        // as wide as the dot, on the dot's centre.
+        // about 8.5 points across, on the dot's centre.
         let diamond = tile.mark?.state == .failed
         cornerDot.transform = .identity
         cornerDot.bounds = CGRect(x: 0, y: 0, width: diamond ? 6 : 8, height: diamond ? 6 : 8)

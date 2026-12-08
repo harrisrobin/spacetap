@@ -599,6 +599,11 @@ func moveReplyIsRecordedAsItLeaves() async throws {
     // What the Mac keeps as this iPad's last reply is what it sends: no map.
     #expect(recorded.mapUpdate == nil)
     #expect(recorded.map == .unavailable)
+    // The iPad watches, so the Mac keeps this reply as the one it showed.
+    let kept = try #require(desk.health.shownReplies["ipad"]?.reply)
+    #expect(kept.requestID == 3)
+    #expect(kept.mapUpdate == nil)
+    #expect(kept.map == .unavailable)
     let leaving = try JSONEncoder().encode(PairingWireResponse.moved(
         macID: "mac", macName: "MacBook", outcome: outcome, undo: nil, reply: recorded
     ))
