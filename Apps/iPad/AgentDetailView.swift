@@ -489,6 +489,8 @@ final class AgentAskCard: UIView {
         guard ask != self.ask else { return }
         let isNew = ask?.id != self.ask?.id
         self.ask = ask
+        // Allow waits for the next layout to measure this request.
+        offersAllow = false
         guard let ask else {
             wake?.cancel()
             isAwake = false
