@@ -189,7 +189,7 @@ The console lists the Mac's **agents**. It is absent when there are none, and th
 
 - Waiting and failed: a 1.5 point ring inside the tile in the state's colour at 75%. On the focused tile it takes the place of the focus ring, and the focused colour and white name still show focus. Done has no ring.
 - Under the tile's name, a 6 point dot and the count and state at 10.5 point semibold in the state's colour: “1 waiting”, “2 failed”, “1 done”.
-- A tile that shows no name gets an 8 point dot instead, 7 points in from its top trailing corner.
+- A tile that shows no name gets an 8 point dot instead, 7 points in from its top trailing corner. Failed's is a diamond, a 6 point square turned 45 degrees on the dot's centre, about 8.5 points across, because waiting and failed both ring the tile and a dot alone would tell them apart only by colour. Done's dot has no ring of its own, so it reads apart from waiting, except on a focused or pending tile, whose focus or pending ring it shares. The reference pictures predate the diamond.
 
 **Not updating.** When the Mac has heard nothing from a source for 6 seconds, the console fades to 45%, its summary reads “Not updating” in amber, its rows stop being buttons and the marks leave the tiles. When the source has stayed silent for 30 seconds, every restart failing, the Mac counts it as gone and the console leaves the panel, as with no source. It comes back when the source answers again.
 
@@ -217,7 +217,7 @@ These two pictures show the console with a detail pane, which comes later than m
 - **Under the finger:** a card takes `#0F211C`, a 2 point mint ring, “Move here” in mint where “On screen” sits, and its own tiles at 80%. An empty-line chip takes mint at 20% and a mint label. The tile's own card shows nothing. A drop anywhere else puts the tile back.
 - **Scrolling:** the map scrolls while the finger is within 60 points of its top or bottom edge.
 - **After the drop:** the tile shows the pending tile colour in its old place until the Mac answers. Nothing is drawn in the new place until the Mac has seen the window there.
-- **Moved:** a capsule in the middle of the top bar, 44 points tall on the tile colour: “Moved Safari to 4” at 14 point medium, with the app and the workspace semibold, then Undo in mint semibold. Undo's target is the capsule's full height and at least 44 points wide. The capsule leaves after 8 seconds or when Undo is pressed. Under 500 points it sits 8 points below the top bar, centred, which no picture shows.
+- **Moved:** a capsule in the middle of the top bar, at least 44 points tall on the tile colour, growing with the text at the largest sizes so nothing is clipped: “Moved Safari to 4” at 14 point medium, with the app and the workspace semibold, then Undo in mint semibold. Undo's target is the capsule's full height and at least 44 points wide. The capsule leaves after 8 seconds or when Undo is pressed. Under 500 points it sits 8 points below the top bar, centred, which no picture shows.
 - **Any other outcome:** its words show in the status control for 5 seconds, in the tones a tap's outcomes use: “Move unconfirmed” and “Target changed” in amber, “Move failed” in red.
 - **Move to:** holding a tile without dragging shows a system menu with “Move to” and the workspaces by display, a named one as “2 Research”, the tile's own workspace disabled. A crowded card offers “Move to” on each row of its window list.
 - **Reduce Motion:** the lifted tile keeps its size.
@@ -255,7 +255,7 @@ As built, where the build adds to the above:
 - **Colour is never the only signal:** on screen is also a thicker outline and words or a dot, and every status has words.
 - **Agents:** the console reads as a group named “Agents” with its summary. A row reads its group and name, state, message and age (“api, auth. Waiting. Wants to run a command. 1 minute ago”). A marked tile adds its count (“1 agent waiting”). An ask reads its label and the whole request before its buttons.
 - **Names, titles and moves:** a named card's header reads “Workspace 2, Research” and offers Rename as an action. A tile with a title reads its app, then the title. Every tile that can move offers “Move to” as an action, so no move needs a drag.
-- **Agent states have words too:** in the row, in the summary, and under a marked tile's name. The corner dot on a small tile is backed by the bar's count.
+- **Agent states have words too:** in the row, in the summary, and under a marked tile's name. A small tile has no room for them: its state is in its accessibility label, and on screen its corner mark's shape and the tile's ring carry it, a ringed dot for waiting, a ringed diamond for failed and a dot with no ring of its own for done.
 
 ## The built panel
 

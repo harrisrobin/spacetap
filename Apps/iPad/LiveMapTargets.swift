@@ -300,7 +300,8 @@ final class LiveMapTileView: LiveMapTargetControl {
     /// Under the name: a 6 point dot and “1 waiting”.
     private let markDot = UIView()
     private let markWords = UILabel()
-    /// On a tile too small for a name: an 8 point dot in the top trailing corner.
+    /// On a tile too small for a name: an 8 point dot in the top trailing
+    /// corner, or for failed a diamond, so its shape says failed too.
     private let cornerDot = UIView()
     private var isOnScreen = false
     private var showsName = false
@@ -325,6 +326,8 @@ final class LiveMapTileView: LiveMapTargetControl {
     var markText: String? { markWords.isHidden ? nil : markWords.text }
     var showsCornerDot: Bool { !cornerDot.isHidden }
     var cornerDotFrame: CGRect { cornerDot.frame }
+    /// The corner mark is failed's diamond rather than a dot.
+    var cornerMarkIsDiamond: Bool { cornerDot.transform != .identity }
     var markColor: UIColor? { tile.mark.map { PanelTheme.agentColor($0.state) } }
 
     init(_ tile: LiveMapCards.Tile, icon: UIImage? = nil) {
@@ -342,7 +345,6 @@ final class LiveMapTileView: LiveMapTargetControl {
         markWords.adjustsFontForContentSizeCategory = false
         markWords.lineBreakMode = .byTruncatingTail
         markDot.layer.cornerRadius = 3
-        cornerDot.layer.cornerRadius = 4
         for view in [initial, iconView, name, markDot, markWords, cornerDot] as [UIView] {
             view.isUserInteractionEnabled = false
             addSubview(view)
@@ -473,7 +475,15 @@ final class LiveMapTileView: LiveMapTargetControl {
             markDot.frame = CGRect(x: x, y: name.frame.maxY + markGap + (markHeight - 6) / 2, width: 6, height: 6)
             markWords.frame = CGRect(x: markDot.frame.maxX + 4, y: name.frame.maxY + markGap, width: words, height: markHeight)
         }
-        cornerDot.frame = CGRect(x: bounds.width - 7 - 8, y: 7, width: 8, height: 8)
+        // Without words, colour alone would tell failed from waiting: both
+        // ring the tile. Failed's mark is a 6 point square turned 45 degrees,
+        // about 8.5 points across, on the dot's centre.
+        let diamond = tile.mark?.state == .failed
+        cornerDot.transform = .identity
+        cornerDot.bounds = CGRect(x: 0, y: 0, width: diamond ? 6 : 8, height: diamond ? 6 : 8)
+        cornerDot.center = CGPoint(x: bounds.width - 7 - 4, y: 7 + 4)
+        cornerDot.layer.cornerRadius = diamond ? 1 : 4
+        cornerDot.transform = diamond ? CGAffineTransform(rotationAngle: .pi / 4) : .identity
     }
 }
 

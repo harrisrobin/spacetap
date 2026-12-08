@@ -5,9 +5,12 @@ import UIKit
 @testable import SpaceTap
 
 /// The fixture desk with marks: the terminal beside the browser on screen
-/// waits, and the small terminal in Workspace 5 has failed.
+/// waits, the small browser in Workspace 5 (slot 52) has failed, and the
+/// small Safari below it (slot 53) carries `safariMark`, none by default.
 @MainActor
-func markedDesk(mainMark: AgentMark? = .init(state: .waiting, count: 1), smallMark: AgentMark? = .init(state: .failed, count: 2)) -> WorkspaceMap {
+func markedDesk(
+    mainMark: AgentMark? = .init(state: .waiting, count: 1), smallMark: AgentMark? = .init(state: .failed, count: 2), safariMark: AgentMark? = nil
+) -> WorkspaceMap {
     let desk = PanelFixture.desk()
     return WorkspaceMap(displays: desk.displays.map { display in
         WorkspaceMapDisplay(id: display.id, name: display.name, size: display.size, workspaces: display.workspaces.map { workspace in
@@ -15,6 +18,7 @@ func markedDesk(mainMark: AgentMark? = .init(state: .waiting, count: 1), smallMa
                 switch (display.id, workspace.label, tile.slotID) {
                 case ("display-main", "1", 12?): tile.marked(mainMark)
                 case ("display-main", "5", 52?): tile.marked(smallMark)
+                case ("display-main", "5", 53?): tile.marked(safariMark)
                 default: tile
                 }
             })
@@ -58,18 +62,31 @@ func markOnALargeTile() async throws {
 }
 
 @MainActor
-@Test("a tile too small for a name shows an 8 point dot in its top trailing corner")
+@Test("a tile too small for a name shows an 8 point dot in its top trailing corner, and failed a diamond, on a wide panel with no bar")
 func markOnASmallTile() async throws {
-    let hosted = try HostedPanel(width: 375)
+    let hosted = try HostedPanel(width: 1194)
     defer { hosted.close() }
-    hosted.show(ready, map: .shown(markedDesk()), taps: .init(enabled: true))
-    let small = try #require(hosted.panel.liveMap.card(forWorkspace: "5", onDisplay: "display-main")?.tileViews.first { $0.tile.id == "slot 52" })
-    small.layoutIfNeeded()
-    #expect(small.markText == nil)
-    #expect(small.showsCornerDot)
-    #expect(small.cornerDotFrame == CGRect(x: small.bounds.width - 15, y: 7, width: 8, height: 8))
-    #expect(small.markColor == PanelTheme.red)
-    #expect(small.accessibilityLabel?.hasSuffix("2 agents failed") == true)
+    // Both small tiles in Workspace 5: the browser failed, Safari waiting.
+    hosted.show(ready, map: .shown(markedDesk(safariMark: .init(state: .waiting, count: 1))), taps: .init(enabled: true))
+    let card = try #require(hosted.panel.liveMap.card(forWorkspace: "5", onDisplay: "display-main"))
+    let failed = try #require(card.tileViews.first { $0.tile.id == "slot 52" })
+    let waiting = try #require(card.tileViews.first { $0.tile.id == "slot 53" })
+    failed.layoutIfNeeded()
+    waiting.layoutIfNeeded()
+
+    #expect(waiting.markText == nil)
+    #expect(waiting.showsCornerDot && !waiting.cornerMarkIsDiamond)
+    #expect(waiting.cornerDotFrame == CGRect(x: waiting.bounds.width - 15, y: 7, width: 8, height: 8))
+
+    // Both ring their tiles: the mark's shape tells them apart, not only its colour.
+    #expect(failed.markText == nil)
+    #expect(failed.showsCornerDot && failed.cornerMarkIsDiamond)
+    #expect(abs(failed.cornerDotFrame.midX - (failed.bounds.width - 11)) < 0.01)
+    #expect(abs(failed.cornerDotFrame.midY - 11) < 0.01)
+    #expect(abs(failed.cornerDotFrame.width - 6 * 2.squareRoot()) < 0.01)
+    #expect(failed.layer.borderWidth == 1.5 && waiting.layer.borderWidth == 1.5)
+    #expect(failed.markColor == PanelTheme.red)
+    #expect(failed.accessibilityLabel?.hasSuffix("2 agents failed") == true)
 }
 
 @MainActor

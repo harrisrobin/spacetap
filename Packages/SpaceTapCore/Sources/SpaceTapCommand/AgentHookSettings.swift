@@ -31,6 +31,10 @@ public struct AgentHookSettings: Sendable {
         Entry(event: "PostToolUse", arguments: "signal --hook", timeout: 5),
     ]
 
+    /// The order every build has inserted its events in, each after the
+    /// members already there.
+    static let insertionOrder = ["PermissionRequest", "PostToolUse", "Stop"]
+
     /// The command's path, quoted for the shell the agent runs hooks with.
     public let command: String
 
@@ -101,12 +105,24 @@ public struct AgentHookSettings: Sendable {
                 let element = spans.text(elements[index].start, elements[index].end)
                 // An event list or hooks object goes only when install made it,
                 // which it would have written exactly so; one the owner had,
-                // even empty, keeps every byte it had.
-                let freshArray = "[\n" + String(repeating: unit, count: 3) + element + "\n" + String(repeating: unit, count: 2) + "]"
-                let freshHooks = "{\n" + String(repeating: unit, count: 2) + Self.quoted(event.key) + ": " + freshArray + "\n" + unit + "}"
+                // even empty, keeps every byte it had. An owner's empty list
+                // filled by install reads as a fresh list, so the member is
+                // compared as install inserts one: after every member already
+                // there, so that of the events holding Space Tap's entries only
+                // later ones it inserted follow it. An event holding none of
+                // them, even one an earlier build wrote to, says nothing either
+                // way: after ours, the owner added it later.
+                let freshHooks = "{\n" + String(repeating: unit, count: 2) + Self.quoted(event.key) + ": "
+                    + Self.freshArray(element, unit: unit) + "\n" + unit + "}"
+                let order = Self.insertionOrder.firstIndex(of: event.key) ?? Self.insertionOrder.count
+                let laterOnly = events.indices.dropFirst(eventIndex + 1).allSatisfy { later in
+                    guard holdsOurs(events[later], text: text) else { return true }
+                    guard let laterOrder = Self.insertionOrder.firstIndex(of: events[later].key) else { return false }
+                    return laterOrder > order && isInsertedMember(later, of: events, in: hooks.value, unit: unit, text: text)
+                }
                 if elements.count > 1 {
                     text = Self.removeElement(at: index, of: elements, text: text)
-                } else if spans.text(event.value.start, event.value.end) != freshArray {
+                } else if !isInsertedMember(eventIndex, of: events, in: hooks.value, unit: unit, text: text) || !laterOnly {
                     text = Self.splice(text, event.value.start + 1, elements[0].end, "")
                 } else if events.count > 1 || spans.text(hooks.value.start, hooks.value.end) != freshHooks {
                     text = Self.removeMember(at: eventIndex, of: events, in: hooks.value, text: text)
@@ -118,6 +134,35 @@ public struct AgentHookSettings: Sendable {
             }
             if !edited { return text }
         }
+    }
+
+    /// A list as install writes it around one element.
+    private static func freshArray(_ element: String, unit: String) -> String {
+        "[\n" + String(repeating: unit, count: 3) + element + "\n" + String(repeating: unit, count: 2) + "]"
+    }
+
+    /// Whether any entry of the event is wholly Space Tap's.
+    private func holdsOurs(_ event: JSONSpans.Member, text: String) -> Bool {
+        (event.value.elements ?? []).contains { element in
+            let found = commands(in: element, text: text)
+            return !found.isEmpty && found.allSatisfy { Self.isOurs($0, event: event.key) }
+        }
+    }
+
+    /// Whether the event at `index` reads exactly as install inserts a
+    /// member: its separator, key and a fresh list of one Space Tap entry.
+    private func isInsertedMember(
+        _ index: Int, of events: [JSONSpans.Member], in hooks: JSONSpans.Value, unit: String, text: String
+    ) -> Bool {
+        let event = events[index]
+        guard let elements = event.value.elements, elements.count == 1 else { return false }
+        let found = commands(in: elements[0], text: text)
+        guard !found.isEmpty, found.allSatisfy({ Self.isOurs($0, event: event.key) }) else { return false }
+        let spans = JSONSpans(text)
+        let start = index > 0 ? events[index - 1].value.end : hooks.start + 1
+        let inserted = (index > 0 ? ",\n" : "\n") + String(repeating: unit, count: 2) + Self.quoted(event.key) + ": "
+            + Self.freshArray(spans.text(elements[0].start, elements[0].end), unit: unit)
+        return spans.text(start, event.value.end) == inserted
     }
 
     /// Each event's Space Tap commands in the file, by event.

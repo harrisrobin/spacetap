@@ -298,9 +298,7 @@ actor MacPairingService {
             // A naming reply is no larger than a tap reply with the same evidence.
             .workspaceNamed(macID: macID, macName: macName, named: named, reply: bounded(reply, macID: macID, macName: macName, outcome: .confirmed))
         case let .moved(macID, macName, outcome, undo, reply):
-            .moved(macID: macID, macName: macName, outcome: outcome, undo: undo, reply: fitting(reply) {
-                .moved(macID: macID, macName: macName, outcome: outcome, undo: undo, reply: $0)
-            })
+            .moved(macID: macID, macName: macName, outcome: outcome, undo: undo, reply: bounded(reply, macID: macID, macName: macName, move: outcome, undo: undo))
         default:
             response
         }
@@ -327,6 +325,13 @@ actor MacPairingService {
         let withoutMap = reply.mapUpdate == nil ? reply : reply.withoutMapUpdate()
         // An agent list too large even alone is left out, and the reply says nothing of agents.
         return fits(withoutMap) ? withoutMap : withoutMap.withoutAgents()
+    }
+
+    /// A move's reply as it will leave this Mac, in the `.moved` response.
+    static func bounded(
+        _ reply: RemoteHealthReply, macID: String, macName: String, move outcome: MoveOutcome, undo: UUID?
+    ) -> RemoteHealthReply {
+        fitting(reply) { .moved(macID: macID, macName: macName, outcome: outcome, undo: undo, reply: $0) }
     }
 
     /// The reply as it fits in `response`: without its map, then without its

@@ -547,3 +547,65 @@ func undoTokenIsUsedUp() async throws {
     #expect(paused.health.undoGrants[second] == nil)
     #expect(await paused.commands.sent.count == 2)
 }
+
+@MainActor
+@Test("a move's reply is recorded as it leaves: a map that fits a tap reply but not a move reply is left out of both", .timeLimit(.minutes(1)))
+func moveReplyIsRecordedAsItLeaves() async throws {
+    // One tile whose app name pads the map to any size.
+    func map(padding: Int) -> WorkspaceMap {
+        let tile = WorkspaceMapTile(
+            slotID: 1, app: .init(name: "Notes" + String(repeating: "x", count: padding), iconKey: nil),
+            frame: .init(x: 0, y: 0, width: 1, height: 1), isFocused: false
+        )
+        return WorkspaceMap(displays: [
+            .init(name: "Studio", workspaces: [
+                .init(label: "1", tileDetailsAvailable: true, tiles: [tile], isOnScreen: true, isFullscreenLayout: false),
+                .init(label: "2", tileDetailsAvailable: true, tiles: [], isOnScreen: false, isFullscreenLayout: false),
+            ]),
+        ])
+    }
+    func sizes(_ reply: RemoteHealthReply) throws -> (tap: Int, moved: Int) {
+        let tap = try JSONEncoder().encode(PairingWireResponse.tap(macID: "mac", macName: "MacBook", outcome: .confirmed, reply: reply))
+        let moved = try JSONEncoder().encode(PairingWireResponse.moved(
+            macID: "mac", macName: "MacBook", outcome: .targetChanged, undo: nil, reply: reply
+        ))
+        return (tap.count, moved.count)
+    }
+
+    // Pad the map so its reply fits as a tap reply, with room to spare, and not as a move reply.
+    let probe = try await TapDesk.ready(with: map(padding: 0))
+    let unpadded = try sizes(probe.health.remoteReply(requestID: 3, heldMap: nil, at: await probe.clock.now()))
+    probe.finish()
+    let gap = unpadded.moved - unpadded.tap
+    try #require(gap > 1)
+    let desk = try await TapDesk.ready(with: map(padding: PairingWireLimits.reply - unpadded.tap - gap / 2))
+    defer { desk.finish() }
+    desk.health.replyBound = { reply, outcome in
+        MacPairingService.bounded(reply, macID: "mac", macName: "MacBook", outcome: outcome)
+    }
+    desk.health.moveReplyBound = { reply, outcome, undo in
+        MacPairingService.bounded(reply, macID: "mac", macName: "MacBook", move: outcome, undo: undo)
+    }
+    let padded = try sizes(desk.health.remoteReply(requestID: 3, heldMap: nil, at: await desk.clock.now()))
+    try #require(padded.tap <= PairingWireLimits.reply && padded.moved > PairingWireLimits.reply)
+
+    // A move from an iPad that holds no map, of a tile that is not there.
+    let move = MoveRequest(
+        requestID: 3, heldMap: nil,
+        subject: .tile(MoveTile(display: "Studio", label: "1", slotID: 99), to: MoveDestination(display: "Studio", label: "2"))
+    )
+    let (outcome, _, recorded) = await desk.health.remoteMoveRequested(move, observerID: "ipad")
+    try #require(outcome == .targetChanged)
+    // What the Mac keeps as this iPad's last reply is what it sends: no map.
+    #expect(recorded.mapUpdate == nil)
+    #expect(recorded.map == .unavailable)
+    // The iPad watches, so the Mac keeps this reply as the one it showed.
+    let kept = try #require(desk.health.shownReplies["ipad"]?.reply)
+    #expect(kept.requestID == 3)
+    #expect(kept.mapUpdate == nil)
+    #expect(kept.map == .unavailable)
+    let leaving = try JSONEncoder().encode(PairingWireResponse.moved(
+        macID: "mac", macName: "MacBook", outcome: outcome, undo: nil, reply: recorded
+    ))
+    #expect(leaving.count <= PairingWireLimits.reply)
+}

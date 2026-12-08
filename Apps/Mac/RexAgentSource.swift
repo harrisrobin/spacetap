@@ -194,14 +194,16 @@ nonisolated struct RexDesk: Equatable, Sendable {
     var views: [String: View] = [:]
     /// Each pane's records by record ID; the root record's ID is empty.
     var records: [PaneKey: [String: Record]] = [:]
+    /// The Rex apps on this Mac: each one's client ID by its process.
+    var appClients: [Int: String] = [:]
     /// The processes of the Rex apps on this Mac.
-    var appProcessIDs: Set<Int> = []
+    var appProcessIDs: Set<Int> { Set(appClients.keys) }
     /// Each pane's state and when it last changed, to say how long ago.
     var stateSince: [PaneKey: (state: String, since: Date)] = [:]
 
     static func == (left: RexDesk, right: RexDesk) -> Bool {
         left.sessions == right.sessions && left.views == right.views && left.records == right.records
-            && left.appProcessIDs == right.appProcessIDs
+            && left.appClients == right.appClients
             && left.stateSince.mapValues(\.state) == right.stateSince.mapValues(\.state)
             && left.stateSince.mapValues(\.since) == right.stateSince.mapValues(\.since)
     }
@@ -218,29 +220,21 @@ nonisolated struct RexDesk: Equatable, Sendable {
         }
     }
 
-    /// `rex client ls --json`: the app clients connected from this Mac.
-    static func appProcessIDs(from data: Data) -> Set<Int>? {
+    /// `rex client ls --json`: the app clients connected from this Mac, each
+    /// one's client ID by its process.
+    static func appClients(from data: Data) -> [Int: String]? {
         guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let clients = object["clients"] as? [[String: Any]] else { return nil }
-        return Set(clients.compactMap { raw -> Int? in
+        var result: [Int: String] = [:]
+        for raw in clients {
             guard (raw["info"] as? [String: Any])?["kind"] as? String == "app",
                   let principal = raw["principal"] as? [String: Any],
                   principal["transport"] as? String == "unix",
-                  let pid = (principal["pid"] as? NSNumber)?.intValue, pid > 0 else { return nil }
-            return pid
-        })
-    }
-
-    /// `rex client ls --json`: the app client on this Mac whose process is `pid`.
-    static func appClient(from data: Data, pid: Int) -> String? {
-        guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let clients = object["clients"] as? [[String: Any]] else { return nil }
-        return clients.first { raw in
-            guard (raw["info"] as? [String: Any])?["kind"] as? String == "app",
-                  let principal = raw["principal"] as? [String: Any],
-                  principal["transport"] as? String == "unix" else { return false }
-            return (principal["pid"] as? NSNumber)?.intValue == pid
-        }?["client_id"] as? String
+                  let pid = (principal["pid"] as? NSNumber)?.intValue, pid > 0,
+                  let client = raw["client_id"] as? String else { continue }
+            if result[pid] == nil { result[pid] = client }
+        }
+        return result
     }
 
     /// `rex api call -s S session.view`.
@@ -534,16 +528,34 @@ nonisolated struct RexAgentSource: AgentSource {
 
     /// Shows the agent in the Rex app on this Mac: selects its session and
     /// tab in the app whose process is `pid`, then focuses its pane. Selecting
-    /// needs Rex's Remote Control setting; without it this throws.
+    /// needs Rex's Remote Control setting; without it this throws. The app's
+    /// client is the one the follower knows, so a jump makes two calls inside
+    /// its 2 seconds; only a process it does not know yet is looked up. A
+    /// known client that is refused may be stale, as when the app reconnected
+    /// before the follower heard: it is looked up once and, if it changed,
+    /// selected again, inside the same jump.
     @concurrent
     func show(agentKey: String, inProcess pid: Int) async throws {
-        guard let location = latest.desk?.location(ofAgent: agentKey) else { throw RexCLIError.commandFailed }
-        guard let client = RexDesk.appClient(from: try await runner.run(["client", "ls", "--json"]), pid: pid) else {
-            throw RexCLIError.commandFailed
+        guard let desk = latest.desk, let location = desk.location(ofAgent: agentKey) else { throw RexCLIError.commandFailed }
+        func lookUp() async throws -> String? {
+            RexDesk.appClients(from: try await runner.run(["client", "ls", "--json"]))?[pid]
         }
-        _ = try await runner.run([
-            "-C", client, "do", "session.select", "session_id=\(location.session)", "window_id=\(location.tab)",
-        ])
+        func select(in client: String) async throws {
+            _ = try await runner.run([
+                "-C", client, "do", "session.select", "session_id=\(location.session)", "window_id=\(location.tab)",
+            ])
+        }
+        if let known = desk.appClients[pid] {
+            do {
+                try await select(in: known)
+            } catch {
+                guard let fresh = try await lookUp(), fresh != known else { throw error }
+                try await select(in: fresh)
+            }
+        } else {
+            guard let fresh = try await lookUp() else { throw RexCLIError.commandFailed }
+            try await select(in: fresh)
+        }
         _ = try await runner.run(["focus", "-s", location.session, location.pane])
     }
 
@@ -631,7 +643,7 @@ nonisolated struct RexFollower {
             throw RexCLIError.commandFailed
         }
         desk.sessions = sessions
-        desk.appProcessIDs = RexDesk.appProcessIDs(from: try await runner.run(["client", "ls", "--json"])) ?? []
+        desk.appClients = RexDesk.appClients(from: try await runner.run(["client", "ls", "--json"])) ?? [:]
         for session in sessions { await review(session.id, in: &desk) }
         return desk
     }
@@ -689,8 +701,8 @@ nonisolated struct RexFollower {
             for session in sessions where !known.contains(session.id) { await review(session.id, in: &desk) }
             desk.prune()
         case .clientsChanged:
-            if let data = try? await runner.run(["client", "ls", "--json"]), let pids = RexDesk.appProcessIDs(from: data) {
-                desk.appProcessIDs = pids
+            if let data = try? await runner.run(["client", "ls", "--json"]), let clients = RexDesk.appClients(from: data) {
+                desk.appClients = clients
             }
         case .ignored:
             break

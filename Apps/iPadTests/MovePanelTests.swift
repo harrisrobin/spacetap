@@ -501,6 +501,44 @@ func movedCapsule() async throws {
     }
 }
 
+@MainActor
+@Test("at the largest accessibility size the capsule grows with its text and clips none of it", .timeLimit(.minutes(1)))
+func movedCapsuleAtTheLargestTextSize() async throws {
+    // The capsule alone in a small window: a whole panel at this size would
+    // starve the picture tests running beside it.
+    let scene = try #require(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+    let window = UIWindow(windowScene: scene)
+    window.frame = CGRect(x: 0, y: 0, width: 600, height: 200)
+    window.rootViewController = UIViewController()
+    window.traitOverrides.preferredContentSizeCategory = .accessibilityExtraExtraExtraLarge
+    window.isHidden = false
+    defer { window.isHidden = true }
+    let root = try #require(window.rootViewController?.view)
+    let capsule = MovedCapsule()
+    root.addSubview(capsule)
+    NSLayoutConstraint.activate([
+        capsule.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 16),
+        capsule.topAnchor.constraint(equalTo: root.topAnchor, constant: 16),
+    ])
+    capsule.show(MovedNotice(appName: "Safari", label: "4", undo: UUID(), until: .seconds(8)))
+    window.layoutIfNeeded()
+
+    let line = capsule.message.font.lineHeight
+    // The line alone is taller than the old fixed 44 points.
+    try #require(line > 44)
+    #expect(capsule.bounds.height >= line + 16)
+    #expect(capsule.layer.cornerRadius == capsule.bounds.height / 2)
+    let message = capsule.message.frame
+    #expect(message.minY >= 0 && message.maxY <= capsule.bounds.height)
+    #expect(message.height >= line)
+    // Undo's target is still the whole height, and its title fits inside it.
+    let undo = capsule.undoButton.frame
+    #expect(undo.height == capsule.bounds.height && undo.width >= 44)
+    let title = try #require(capsule.undoButton.titleLabel)
+    let titleFrame = title.convert(title.bounds, to: capsule)
+    #expect(titleFrame.minY >= 0 && titleFrame.maxY <= capsule.bounds.height)
+}
+
 // MARK: Pictures
 
 /// The fixture desk after Safari moved from Workspace 5 into Workspace 4.

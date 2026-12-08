@@ -64,6 +64,10 @@ Note these on the pull request with the results:
    different Rex session than the agent's. On the iPad, touch an agent's row.
    *Expect* the Mac to show Rex's workspace with Rex focused, the agent's session
    and tab selected and its pane focused, and the panel to stay at **Ready**.
+   Time five jumps, from the touch to the pane focused, and note the slowest on
+   the pull request. The Mac allows 2 seconds for the switch and Rex together:
+   *expect* each well inside that, and never **Switch unconfirmed** while
+   Remote Control is on.
    Then turn Rex's Remote Control off and jump again: *expect*
    **MacBook · Switch unconfirmed** for 5 seconds, with Rex's workspace on screen.
    Turn Remote Control back on.
