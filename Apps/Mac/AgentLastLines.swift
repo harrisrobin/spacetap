@@ -69,6 +69,8 @@ extension SpacemanHealthPresentation {
     /// A console setting changed in the menu: held requests answer with it.
     func consoleSettingsChanged() {
         if !consoleSettings().lastLines { screenReads = [:] }
-        heldReplyStateChanged()
+        // Turning answers off stops asks reaching the iPad at once.
+        if !consoleSettings().answers { withdrawAllAsks() }
+        Task { asksChanged(at: await clock.now()) }
     }
 }

@@ -1,0 +1,269 @@
+import Foundation
+import SpaceTapCore
+import Testing
+import UIKit
+@testable import SpaceTap
+
+enum AskFixture {
+    static let command = "rm -rf .cache/tokens && bun test auth --only integration"
+    static let ask = AgentAsk(id: "ask-1", label: "Run a command", text: command, complete: true)
+
+    /// The five agents with “api · auth” asking.
+    static func agents(_ ask: AgentAsk? = ask) -> [Agent] {
+        var agents = AgentFixture.five()
+        agents[1] = Agent(
+            id: "agent-auth", group: "api", name: "auth", state: .waiting, waitingFor: .permission,
+            message: "Wants to run a command", stateAgeSeconds: 70, jumps: true, ask: ask
+        )
+        return agents
+    }
+
+    /// An edit whose request runs to many lines.
+    static let longEdit = AgentAsk(
+        id: "ask-2", label: "Edit a file",
+        text: (1...14).map { "  \"line \($0)\" : \"replace the token cache with a rotating one\"" }.joined(separator: "\n"),
+        complete: true
+    )
+}
+
+/// Sleeps the test ends by hand: the buttons' 0.6 second wake.
+@MainActor
+final class HeldSleeps {
+    private(set) var waits: [Duration] = []
+    private var continuations: [CheckedContinuation<Void, Never>] = []
+
+    func sleep(_ duration: Duration) async {
+        waits.append(duration)
+        await withCheckedContinuation { continuations.append($0) }
+    }
+
+    func release() {
+        let waiting = continuations
+        continuations = []
+        waiting.forEach { $0.resume() }
+    }
+}
+
+/// Waits for the card's buttons to finish waking.
+@MainActor
+func waitUntilAwake(_ card: AgentAskCard) async {
+    let deadline = ContinuousClock.now + .seconds(5)
+    while !card.isAwake, ContinuousClock.now < deadline { try? await Task.sleep(for: .milliseconds(5)) }
+    #expect(card.isAwake)
+}
+
+@MainActor
+private func frame(of view: UIView, in hosted: HostedPanel) -> CGRect {
+    view.convert(view.bounds, to: hosted.window)
+}
+
+@MainActor
+@Suite("Asks on the panel")
+struct AskPanelTests {
+    @Test("an ask sits at the foot of the detail pane with its label, its whole request, Deny and Allow, as pictured")
+    func askInTheCard() async throws {
+        let hosted = try hostedDetail(width: 1194, features: .init(lastLines: true, answers: true), agents: AskFixture.agents())
+        defer { hosted.close() }
+        let detail = hosted.panel.agentConsole.detail
+        let card = detail.askCard
+        #expect(!card.isHidden)
+        #expect(card.titleLabel.text == "RUN A COMMAND" && card.titleLabel.textColor == PanelTheme.amber)
+        #expect(card.textLabel.text == AskFixture.command)
+        #expect(card.offersAllow && !card.allow.isHidden && card.tooLongLabel.isHidden)
+        let cardFrame = frame(of: card, in: hosted)
+        #expect(abs(cardFrame.maxY - (frame(of: detail, in: hosted).maxY - 14)) < 0.5)
+        #expect(frame(of: detail.linesView, in: hosted).maxY <= cardFrame.minY - 12)
+        for button in [card.deny, card.allow] {
+            let target = frame(of: button, in: hosted)
+            #expect(target.height == 44 && target.width >= 44)
+            #expect(button.layer.cornerRadius == 14)
+        }
+        #expect(card.allow.backgroundColor == PanelTheme.mint)
+        #expect(frame(of: card.deny, in: hosted).maxX < frame(of: card.allow, in: hosted).minX)
+        // VoiceOver hears the label and the whole request before the buttons.
+        #expect(card.spokenRequest == "Run a command. \(AskFixture.command)")
+        #expect((card.accessibilityElements?.count ?? 0) == 3)
+        // The selection follows the agent that asks.
+        #expect(hosted.panel.agentConsole.selectedID == "agent-auth")
+    }
+
+    @Test("Allow and Deny wake 0.6 seconds after the ask appears; before that a press does nothing")
+    func buttonsWake() async throws {
+        let hosted = try hostedDetail(width: 1194, features: .init(answers: true), agents: AgentFixture.five())
+        defer { hosted.close() }
+        let console = hosted.panel.agentConsole
+        let sleeps = HeldSleeps()
+        console.sleepFor = { await sleeps.sleep($0) }
+        var answers: [String] = []
+        console.onAnswer = { id, answer in answers.append("\(id) \(answer.rawValue)") }
+        hosted.panel.showAgents(AgentFixture.listed(AskFixture.agents()))
+        hosted.window.layoutIfNeeded()
+        let card = console.detail.askCard
+        #expect(!card.isAwake && card.offersAllow)
+        #expect(abs(card.allow.alpha - 0.4) < 0.001 && abs(card.deny.alpha - 0.4) < 0.001)
+        card.allow.sendActions(for: .touchUpInside)
+        card.deny.sendActions(for: .touchUpInside)
+        #expect(answers.isEmpty)
+        #expect(card.allow.accessibilityTraits.contains(.notEnabled))
+        await eventually { sleeps.waits == [.milliseconds(600)] }
+        sleeps.release()
+        await waitUntilAwake(card)
+        card.allow.sendActions(for: .touchUpInside)
+        #expect(answers == ["ask-1 allow"])
+    }
+
+    @Test("a request that does not fit in 8 lines, or that the Mac could not send whole, offers no Allow")
+    func tooLong() async throws {
+        let hosted = try hostedDetail(width: 1194, features: .init(answers: true), agents: AskFixture.agents(AskFixture.longEdit))
+        defer { hosted.close() }
+        let card = hosted.panel.agentConsole.detail.askCard
+        #expect(!card.offersAllow && card.allow.isHidden)
+        #expect(!card.tooLongLabel.isHidden && card.tooLongLabel.text == "Too long to answer here")
+        #expect(!card.deny.isHidden && !card.jump.isHidden)
+        await waitUntilAwake(card)
+        var answers: [AskAnswer] = []
+        hosted.panel.agentConsole.onAnswer = { _, answer in answers.append(answer) }
+        card.allow.sendActions(for: .touchUpInside)
+        #expect(answers.isEmpty)
+        card.deny.sendActions(for: .touchUpInside)
+        #expect(answers == [.deny])
+
+        let cut = AgentAsk(id: "ask-3", label: "Run a command", text: "ls", complete: false)
+        hosted.panel.showAgents(AgentFixture.listed(AskFixture.agents(cut)))
+        hosted.window.layoutIfNeeded()
+        #expect(!card.offersAllow && !card.tooLongLabel.isHidden)
+    }
+
+    @Test("an answer needs Ready: otherwise a press pulses the status and sends nothing")
+    func answerNeedsReady() async throws {
+        let hosted = try hostedDetail(width: 1194, features: .init(answers: true), agents: AskFixture.agents())
+        defer { hosted.close() }
+        let console = hosted.panel.agentConsole
+        await waitUntilAwake(console.detail.askCard)
+        var answers: [AskAnswer] = []
+        var refused = 0
+        console.onAnswer = { _, answer in answers.append(answer) }
+        console.onRefusedPress = { refused += 1 }
+        hosted.panel.showTaps(.init(enabled: false))
+        console.detail.askCard.allow.sendActions(for: .touchUpInside)
+        #expect(answers.isEmpty && refused == 1)
+        // While one answer is on its way, no other is sent.
+        hosted.panel.showTaps(.init(enabled: true))
+        console.showAnswering("ask-1")
+        console.detail.askCard.deny.sendActions(for: .touchUpInside)
+        #expect(answers.isEmpty)
+    }
+
+    @Test("in the sheet an opened row shows its ask with Deny, Jump to it and Allow in one row of equal buttons")
+    func askInTheSheet() async throws {
+        let hosted = try hostedDetail(width: 375, features: .init(lastLines: true, answers: true), agents: AskFixture.agents())
+        defer { hosted.close() }
+        let sheet = try openSheet(hosted)
+        defer { sheet.dismiss(animated: false) }
+        try #require(hosted.panel.agentConsole.row(forAgent: "agent-auth")).sendActions(for: .touchUpInside)
+        sheet.view.layoutIfNeeded()
+        let card = sheet.detail.askCard
+        #expect(!card.isHidden && card.offersAllow)
+        let frames = [card.deny, card.jump, card.allow].map(\.frame)
+        #expect(Set(frames.map(\.width)).count == 1 && Set(frames.map(\.minY)).count == 1)
+        #expect(frames[0].maxX < frames[1].minX && frames[1].maxX < frames[2].minX)
+        #expect(sheet.detail.jump.isHidden)
+        // Ten lines fit in the sheet where eight do not in the card.
+        let tenLines = AgentAsk(id: "ask-4", label: "Edit a file", text: (1...9).map { "line \($0)" }.joined(separator: "\n"), complete: true)
+        hosted.panel.showAgents(AgentFixture.listed(AskFixture.agents(tenLines)))
+        sheet.view.layoutIfNeeded()
+        #expect(card.offersAllow)
+    }
+
+    @Test("an ask that leaves fades out in 200 ms and the lines take its place")
+    func askLeaves() async throws {
+        let hosted = try hostedDetail(width: 1194, features: .init(lastLines: true, answers: true), agents: AskFixture.agents())
+        defer { hosted.close() }
+        let detail = hosted.panel.agentConsole.detail
+        hosted.panel.showAgents(AgentFixture.listed(AgentFixture.five()))
+        await eventually { detail.askCard.isHidden }
+        hosted.window.layoutIfNeeded()
+        #expect(abs(detail.linesView.frame.maxY - (detail.bounds.height - 14)) < 0.5)
+    }
+}
+
+/// Polls, in real time, for something the test expects to happen.
+@MainActor
+func eventually(_ condition: @MainActor () -> Bool) async {
+    let deadline = ContinuousClock.now + .seconds(5)
+    while !condition(), ContinuousClock.now < deadline { try? await Task.sleep(for: .milliseconds(5)) }
+    #expect(condition())
+}
+
+@MainActor
+@Suite("Answers from the panel", .timeLimit(.minutes(1)))
+struct AnswerControllerTests {
+    private func ready() async throws -> LinesPanel { try await LinesPanel.ready(.init(answers: true)) }
+
+    private func answered(_ panel: LinesPanel, requestID: UInt64, _ outcome: AskAnswerOutcome) -> PairingWireResponse {
+        guard case let .health(macID, macName, reply) = panel.health(requestID: requestID, .init(answers: true), sendingMap: false) else {
+            fatalError("health returns a health reply")
+        }
+        return .askAnswered(macID: macID, macName: macName, outcome: outcome, reply: reply)
+    }
+
+    @Test("an answer is sent once, naming the ask, and a gone ask says Already answered for 5 seconds")
+    func alreadyAnswered() async throws {
+        let panel = try await ready()
+        defer { panel.controller.stop() }
+        panel.controller.answer("ask-1", .allow)
+        panel.controller.answer("ask-1", .allow)
+        await panel.sender.waitForRequests(2)
+        guard case let .answerAsk(_, _, request)? = await panel.sender.requests.last else {
+            Issue.record("no answer was sent")
+            return
+        }
+        #expect(request.askID == "ask-1" && request.answer == .allow)
+        await panel.sender.succeedRequest(2, response: answered(panel, requestID: 2, .alreadyAnswered))
+        await panel.status.waitFor("MacBook · Already answered")
+        #expect(await panel.sender.requests.count { if case .answerAsk = $0 { true } else { false } } == 1)
+        await panel.clock.advance(to: .seconds(5))
+        await panel.status.waitFor("MacBook · Ready", count: 2)
+    }
+
+    @Test("an answer that arrives after the panel stopped waiting changes nothing")
+    func lateAnswer() async throws {
+        let panel = try await ready()
+        defer { panel.controller.stop() }
+        var answering: [String?] = []
+        panel.controller.answerDidChange = { answering.append($0) }
+        panel.controller.answer("ask-1", .deny)
+        await panel.sender.waitForRequests(2)
+        await panel.clock.advance(to: .seconds(4))
+        await panel.sender.waitForRequests(3)
+        #expect(answering == ["ask-1", nil])
+        await panel.sender.succeedRequest(2, response: answered(panel, requestID: 2, .alreadyAnswered))
+        #expect(!panel.status.values.contains("MacBook · Already answered"))
+        #expect(await panel.sender.requests.count { if case .answerAsk = $0 { true } else { false } } == 1)
+    }
+}
+
+@MainActor
+@Test("pictures of an ask in the detail pane, a request too long to answer, and an ask in the sheet")
+func askPictures() async throws {
+    let wide = try hostedDetail(width: 1194, features: .init(lastLines: true, answers: true), agents: AskFixture.agents())
+    defer { wide.close() }
+    await waitUntilAwake(wide.panel.agentConsole.detail.askCard)
+    try await wide.picture(named: "console-detail-1194")
+
+    let long = try hostedDetail(width: 1194, features: .init(lastLines: true, answers: true), agents: AskFixture.agents(AskFixture.longEdit))
+    defer { long.close() }
+    try await long.picture(named: "console-ask-too-long-1194")
+
+    let narrow = try hostedDetail(width: 375, features: .init(lastLines: true, answers: true), agents: AskFixture.agents())
+    defer { narrow.close() }
+    let console = narrow.panel.agentConsole
+    console.bar.sendActions(for: .touchUpInside)
+    let sheet = try #require(console.sheet)
+    let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+    while sheet.view.window == nil, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(20)) }
+    try #require(console.row(forAgent: "agent-auth")).sendActions(for: .touchUpInside)
+    await waitUntilAwake(sheet.detail.askCard)
+    try await narrow.picture(named: "console-detail-375-sheet")
+    sheet.dismiss(animated: false)
+}

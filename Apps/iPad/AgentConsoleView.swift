@@ -289,6 +289,10 @@ final class AgentConsoleView: UIView {
     weak var motion: PanelMotion?
     /// Asks for one agent's last lines, or for none.
     var followLines: (String?) -> Void = { _ in }
+    /// Receives the owner's answer to an ask.
+    var onAnswer: (String, AskAnswer) -> Void = { _, _ in }
+    /// The ask whose answer is on its way to the Mac.
+    private(set) var answering: String?
 
     /// What the owner turned on in the Mac companion.
     private(set) var features: ConsoleFeatures = .off
@@ -447,6 +451,7 @@ final class AgentConsoleView: UIView {
         let selected = selectedID
         for row in rows { row.isSelectedRow = isTwoPane && row.row.id == selected }
         let row = console?.rows.first { $0.id == selected }
+        configureAsk(detail.askCard, for: row)
         detail.show(row, lines: features.lastLines ? linesState.lines(for: selected) : nil)
         setJumpTarget(detail.jump, for: row)
         sheet?.updateDetail()
@@ -463,6 +468,28 @@ final class AgentConsoleView: UIView {
             followed = wanted
             followLines(wanted)
         }
+    }
+
+    /// An answer is on its way, or has ended: the ask's buttons follow.
+    func showAnswering(_ id: String?) {
+        guard id != answering else { return }
+        answering = id
+        updateTargets()
+        sheet?.updateTargets()
+    }
+
+    /// Wires an ask's card to the panel: its answers, its refusals, its Jump to it,
+    /// and whether a press can be answered now. An answer needs **Ready**, one at a time.
+    func configureAsk(_ card: AgentAskCard, for row: AgentConsole.Row?) {
+        card.motion = motion
+        card.sleepFor = sleepFor
+        card.onAnswer = { [weak self] id, answer in self?.onAnswer(id, answer) }
+        card.onRefused = { [weak self] in
+            guard self?.answering == nil else { return }
+            self?.onRefusedPress()
+        }
+        card.canAnswer = taps.enabled && taps.pending == nil && answering == nil && !(console?.isStale ?? true)
+        setJumpTarget(card.jump, for: row)
     }
 
     /// “Jump to it” is a jump to the agent when its window takes taps and the list is current.
@@ -548,7 +575,9 @@ final class AgentConsoleView: UIView {
     private func updateTargets() {
         for row in rows { setTarget(of: row) }
         card.accessibilityElements = rows
-        setJumpTarget(detail.jump, for: console?.rows.first { $0.id == selectedID })
+        let selected = console?.rows.first { $0.id == selectedID }
+        setJumpTarget(detail.jump, for: selected)
+        configureAsk(detail.askCard, for: selected)
     }
 
     /// A row is a button only when its agent has a tile that takes taps and
@@ -754,6 +783,7 @@ final class AgentSheetViewController: UIViewController {
         guard isViewLoaded, let console else { return }
         let row = openedRow
         detail.isHidden = row == nil
+        console.configureAsk(detail.askCard, for: row)
         detail.show(row, lines: console.features.lastLines ? console.linesState.lines(for: row?.id) : nil)
         console.setJumpTarget(detail.jump, for: row)
         var elements: [Any] = []

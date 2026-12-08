@@ -101,6 +101,24 @@ spacetap signal --group web --name checkout --state working
 
 `spacetap signal` reports an **agent** from anywhere: a group, a name, a state (`working`, `waiting`, `failed`, `done` or `none`), what a waiting agent needs (`permission`, `question` or `login`), a message and its process. It appears in the panel's list like a Rex agent. Given a process, it leaves when that process ends; without one, a working state older than 15 minutes shows no state. A signal from a pane Rex already reports changes nothing in the list. Nothing it says is stored or logged.
 
+## Last lines and answers
+
+Both are off until you turn them on in the companion's menu, and with either one on the wide console gains a detail pane beside the list.
+
+**Send agents’ last lines to the iPad** shows the selected agent's last 12 lines in the detail pane, read from its terminal once a second while the panel is on screen at **Ready** and the Mac is unlocked. Lines are never stored or logged, and the iPad forgets them when the panel leaves the screen.
+
+**Answer agents from the iPad** shows the hook entries it adds to `~/.claude/settings.json`, keeps a dated copy of the file, and adds only those entries. An agent's permission request then shows on the panel as an **ask** with Deny and Allow, while the terminal's own prompt keeps working; whichever answers first wins. Allow approves that one request, never a rule, and is offered only when the whole request is on screen. For another agent profile, or to remove the hooks:
+
+```sh
+spacetap hooks install --settings ~/.claude-work/settings.json
+spacetap hooks status --settings ~/.claude-work/settings.json
+spacetap hooks uninstall --settings ~/.claude-work/settings.json
+```
+
+Before last lines and answers merge, run the [answers desk checklist](docs/physical-ipad-answers-checklist.md) on the physical iPad.
+
+![The built console with a detail pane: last lines and an ask](docs/design/built/console-detail-1194.png)
+
 ## Build and test
 
 The project uses Swift 6 language mode with main-actor isolation in both app targets. The deployment floors are iPadOS 18 and macOS 15. The shared package requires Swift 6.2 or newer. For a physical iPad, choose your development team and an available bundle identifier in Signing & Capabilities.

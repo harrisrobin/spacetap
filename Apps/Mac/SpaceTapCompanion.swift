@@ -26,6 +26,7 @@ private final class CompanionDelegate: NSObject, NSApplicationDelegate, NSMenuDe
     private var titlesItem: NSMenuItem?
     private var titlesNoteItem: NSMenuItem?
     private var lastLinesItem: NSMenuItem?
+    private var answersItem: NSMenuItem?
     private let titleReader = AccessibilityWindowTitles()
     private static let signals = SignalAgentSource()
     private var commands: CommandSocketServer?
@@ -64,6 +65,8 @@ private final class CompanionDelegate: NSObject, NSApplicationDelegate, NSMenuDe
                 await health.remoteNameRequested(request, observerID: observerID)
             } linesProvider: { [health] request, observerID in
                 await health.remoteLastLinesRequested(request, observerID: observerID)
+            } answerProvider: { [health] request, observerID in
+                await health.remoteAnswerRequested(request, observerID: observerID)
             } accessRevoked: { [health] observerID in
                 health.remoteAccessRevoked(observerID: observerID)
             }
@@ -99,6 +102,9 @@ private final class CompanionDelegate: NSObject, NSApplicationDelegate, NSMenuDe
         let lines = menu.addItem(withTitle: "Send agents’ last lines to the iPad", action: #selector(toggleLastLines), keyEquivalent: "")
         lines.target = self
         lastLinesItem = lines
+        let answers = menu.addItem(withTitle: "Answer agents from the iPad", action: #selector(toggleAnswers), keyEquivalent: "")
+        answers.target = self
+        answersItem = answers
         updateConsoleItems()
         menu.addItem(.separator())
         let quit = menu.addItem(withTitle: "Quit Space Tap", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
@@ -183,6 +189,62 @@ private final class CompanionDelegate: NSObject, NSApplicationDelegate, NSMenuDe
 
     private func updateConsoleItems() {
         lastLinesItem?.state = ConsoleSettings.current.lastLines ? .on : .off
+        answersItem?.state = ConsoleSettings.current.answers ? .on : .off
+    }
+
+    /// Off by default. Turning it on shows the hook entries it adds to the
+    /// agent's settings file, keeps a dated copy of the file, and adds only
+    /// those entries. Turning it off stops asks at once and leaves the file:
+    /// with answering off the hook returns at once and prints nothing.
+    @objc private func toggleAnswers() {
+        if ConsoleSettings.current.answers {
+            ConsoleSettings.setAnswers(false)
+            health.consoleSettingsChanged()
+            updateConsoleItems()
+            return
+        }
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        let link = CommandLink.defaultLink(home: home)
+        let settings = AgentSettingsFile.defaultURL(environment: ProcessInfo.processInfo.environment, home: home)
+        let file = AgentSettingsFile(url: settings, commandPath: link.path(percentEncoded: false))
+        let alert = NSAlert()
+        alert.messageText = "Answer agents from the iPad?"
+        alert.informativeText = """
+        Space Tap adds these entries to \(settings.path(percentEncoded: false)) and changes nothing else in it. \
+        It keeps a dated copy of the file first. When an agent asks for permission, the request shows on your \
+        paired iPad while it watches at Ready and this Mac is unlocked, and the terminal's own prompt keeps \
+        working. Allow approves that one request, never a rule. Requests are never stored or logged.
+
+        For another agent profile, run: spacetap hooks install --settings PATH
+        """
+        let preview = NSTextView(frame: NSRect(x: 0, y: 0, width: 460, height: 220))
+        preview.string = file.hooks.preview
+        preview.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
+        preview.isEditable = false
+        let scroll = NSScrollView(frame: preview.frame)
+        scroll.documentView = preview
+        scroll.hasVerticalScroller = true
+        alert.accessoryView = scroll
+        alert.addButton(withTitle: "Add Hooks and Turn On")
+        alert.addButton(withTitle: "Cancel")
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        do {
+            guard let command = CompanionCommands.bundledCommand,
+                  try CommandLink.link(link, to: command) != .occupied else { throw AgentHookSettings.Failure.unreadable }
+            _ = try file.install()
+        } catch {
+            let failed = NSAlert()
+            failed.messageText = "Couldn’t add the hooks"
+            failed.informativeText = """
+            \(settings.path(percentEncoded: false)) was left as it was. It may not be plain JSON, or \
+            \(link.path(percentEncoded: false)) is taken. Answering stays off.
+            """
+            failed.runModal()
+            return
+        }
+        ConsoleSettings.setAnswers(true)
+        health.consoleSettingsChanged()
+        updateConsoleItems()
     }
 
     /// Off by default. Turning it on says what leaves the Mac first.

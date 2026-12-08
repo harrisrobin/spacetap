@@ -31,6 +31,8 @@ public enum PairingWireRequest: Codable, Sendable {
     /// One agent's **last lines**, held at the Mac until they change or the
     /// wait ends. It does not count as watching.
     case lastLines(deviceID: String, credential: PairingCredential, request: LastLinesRequest)
+    /// Allow or deny one **ask**. Its reply carries the evidence of a health reply.
+    case answerAsk(deviceID: String, credential: PairingCredential, request: AskAnswerRequest)
 }
 
 /// Bounds on one framed message. iPad requests stay small. Mac replies may
@@ -64,6 +66,7 @@ public enum PairingWireResponse: Codable, Sendable {
     /// `named` is false when the Mac could not name it: locked, or the workspace is gone.
     case workspaceNamed(macID: String, macName: String, named: Bool, reply: RemoteHealthReply)
     case lastLines(macID: String, reply: LastLinesReply)
+    case askAnswered(macID: String, macName: String, outcome: AskAnswerOutcome, reply: RemoteHealthReply)
     case rejected(PairingWireRejection)
 }
 
@@ -226,7 +229,8 @@ private extension PairingWireRequest {
         switch self {
         case .redeem: nil
         case let .authenticate(deviceID, _), let .health(deviceID, _, _, _, _, _), let .appIcon(deviceID, _, _),
-             let .tap(deviceID, _, _), let .nameWorkspace(deviceID, _, _), let .lastLines(deviceID, _, _): deviceID
+             let .tap(deviceID, _, _), let .nameWorkspace(deviceID, _, _), let .lastLines(deviceID, _, _),
+             let .answerAsk(deviceID, _, _): deviceID
         }
     }
 }

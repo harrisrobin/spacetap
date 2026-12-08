@@ -17,6 +17,7 @@ extension SpacemanHealthPresentation {
     /// A signal reaches the signal source. For a pane Rex already reports it
     /// changes nothing in the list.
     func signalArrived(_ signal: AgentSignal) {
+        signalWithdrawsAsks(signal)
         signalSource?.receive(signal)
     }
 }

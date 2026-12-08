@@ -14,6 +14,7 @@ nonisolated struct PublishedAgent: Equatable, Sendable {
     let message: String?
     let stateChangedAt: Date
     let jumps: Bool
+    var ask: AgentAsk? = nil
 }
 
 nonisolated struct PublishedAgentList: Equatable, Sendable {
@@ -92,6 +93,7 @@ extension SpacemanHealthPresentation {
 
     func agentEventArrived(_ event: AgentSourceEvent, at now: Duration) {
         agentRoster.received(event, at: now)
+        sourceWithdrawsAsks()
         publishMap(at: now)
         scheduleAgentStaleness()
         heldReplyStateChanged()
@@ -130,7 +132,8 @@ extension SpacemanHealthPresentation {
             PublishedAgent(
                 id: agentRoster.opaqueID(for: agent.key), key: agent.key, group: agent.group, name: agent.name,
                 state: agent.state, waitingFor: agent.waitingFor, message: agent.message,
-                stateChangedAt: agent.stateChangedAt, jumps: jumpTarget(forAgentKey: agent.key, shown: shown) != nil
+                stateChangedAt: agent.stateChangedAt, jumps: jumpTarget(forAgentKey: agent.key, shown: shown) != nil,
+                ask: wireAsk(forAgent: agent.key)
             )
         }
         guard agents != publishedAgents?.agents else { return }
@@ -145,7 +148,7 @@ extension SpacemanHealthPresentation {
             Agent(
                 id: agent.id, group: agent.group, name: agent.name, state: agent.state, waitingFor: agent.waitingFor,
                 message: agent.message, stateAgeSeconds: Int64(max(0, now.timeIntervalSince(agent.stateChangedAt))),
-                jumps: agent.jumps
+                jumps: agent.jumps, ask: agent.ask
             )
         })
     }

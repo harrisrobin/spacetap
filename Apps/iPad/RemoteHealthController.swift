@@ -57,6 +57,11 @@ final class RemoteHealthController {
     private var linesAgent: String?
     private var linesTask: Task<Void, Never>?
     private var shownLines: AgentLinesState = .none
+    /// The ask whose answer is out, with its exchange and its deadline.
+    var answerDidChange: (String?) -> Void = { _ in }
+    private var answering: String?
+    private var answerTask: Task<Void, Never>?
+    private var answerTimeoutTask: Task<Void, Never>?
     var iconsDidArrive: (Set<String>) -> Void = { _ in }
     var credentialWasRejected: () -> Void
     var identityChanged: () -> Void
@@ -152,6 +157,9 @@ final class RemoteHealthController {
         nameTimeoutTask = nil
         tapTask = nil
         tapTimeoutTask = nil
+        answerTask?.cancel()
+        answerTimeoutTask?.cancel()
+        finishAnswer()
         publishTaps()
         pollingTask?.cancel()
         deadlineTask?.cancel()
@@ -460,6 +468,69 @@ final class RemoteHealthController {
         publishedConsole = .off
         consoleDidChange(.off)
         publishLines(.none)
+    }
+
+    // MARK: Answers
+
+    /// Sends the owner's answer to one ask, once, to the endpoint the health
+    /// poll last reached. It needs **Ready** and goes one at a time. An ask
+    /// that is gone by then says “Already answered”.
+    func answer(_ askID: String, _ answer: AskAnswer) {
+        guard answering == nil, state.tapsEnabled(at: now) else { return }
+        let currentGeneration = generation
+        let request = AskAnswerRequest(
+            requestID: nextRequestID, askID: askID, answer: answer, heldMap: state.heldMapVersion, agents: state.agentAsk
+        )
+        nextRequestID += 1
+        answering = askID
+        answerDidChange(askID)
+        let endpoint = resolvedEndpoint
+        answerTask = Task { [weak self, pairing, sender] in
+            let response = try? await sender.exchange(
+                .answerAsk(deviceID: pairing.deviceID, credential: pairing.credential, request: request),
+                endpoint: endpoint, pinnedFingerprint: pairing.fingerprint, now: { .zero }
+            ).response
+            guard !Task.isCancelled else { return }
+            self?.answerArrived(response, askID: askID, generation: currentGeneration)
+        }
+        let deadline = now + tapWait
+        answerTimeoutTask = Task { [weak self] in
+            guard let self else { return }
+            do { try await self.sleepUntil(deadline) } catch { return }
+            guard self.answering == askID else { return }
+            self.answerTask?.cancel()
+            self.answerArrived(nil, askID: askID, generation: currentGeneration)
+        }
+    }
+
+    private func answerArrived(_ response: PairingWireResponse?, askID: String, generation: Int) {
+        guard self.generation == generation, answering == askID else { return }
+        finishAnswer()
+        switch response {
+        case let .askAnswered(macID, _, outcome, reply)? where macID == pairing.macID:
+            explicitStatus = nil
+            // Built after the answer was passed on, so no older than a health reply in flight.
+            state.received(reply, requestStartedAt: nil, isTapReply: true, at: now)
+            state.answerEnded(outcome, at: now)
+            publishAndScheduleDeadline(generation: generation)
+            announceOutcome()
+        case .rejected(.credentialRejected)?:
+            stop()
+            forgetMap()
+            credentialWasRejected()
+        default:
+            // Nothing is sent again: the next health reply shows whether the ask is still there.
+            requestHealth(generation: generation, atOnce: true)
+        }
+    }
+
+    private func finishAnswer() {
+        answerTask = nil
+        answerTimeoutTask?.cancel()
+        answerTimeoutTask = nil
+        guard answering != nil else { return }
+        answering = nil
+        answerDidChange(nil)
     }
 
     // MARK: Last lines

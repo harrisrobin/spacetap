@@ -119,6 +119,7 @@ final class WorkspaceViewController: UIViewController {
         agentConsole.now = { [weak self] in self?.remoteHealth?.clockNow ?? .zero }
         agentConsole.sleepFor = { [weak self] duration in try await self?.liveMap.sleepFor(duration) }
         agentConsole.followLines = { [weak self] agentID in self?.remoteHealth?.followLines(of: agentID) }
+        agentConsole.onAnswer = { [weak self] id, answer in self?.remoteHealth?.answer(id, answer) }
         view.addSubview(agentConsole)
         let safeArea = view.safeAreaLayoutGuide
         mapToBottom = liveMap.bottomAnchor.constraint(equalTo: view.bottomAnchor)
@@ -395,6 +396,7 @@ final class WorkspaceViewController: UIViewController {
         remoteHealth?.agentsDidChange = { [weak self] agents in self?.showAgents(agents) }
         remoteHealth?.consoleDidChange = { [weak self] features in self?.agentConsole.showFeatures(features) }
         remoteHealth?.linesDidChange = { [weak self] lines in self?.agentConsole.showLines(lines) }
+        remoteHealth?.answerDidChange = { [weak self] id in self?.agentConsole.showAnswering(id) }
         if panelIsActive { remoteHealth?.start() }
     }
 

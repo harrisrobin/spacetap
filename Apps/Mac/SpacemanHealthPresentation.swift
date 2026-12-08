@@ -184,6 +184,8 @@ final class SpacemanHealthPresentation {
     /// Each agent's last lines as last read, kept a second for another
     /// request. Memory only, never logged, and dropped when the Mac locks.
     var screenReads: [String: (lines: [String], readAt: Duration)] = [:]
+    /// The asks waiting for an answer from the iPad.
+    let asks = AgentAskBook()
 
     private(set) var status: SpacemanHealthStatus = .checking {
         didSet { statusDidChange?(status) }
@@ -397,8 +399,9 @@ final class SpacemanHealthPresentation {
             stateWatchTask = nil
             sessionWatchTask?.cancel()
             sessionWatchTask = nil
-            // Agents are followed only while an iPad watches.
+            // Agents are followed only while an iPad watches, and nobody is left to answer.
             stopFollowingAgents()
+            withdrawAllAsks()
         }
     }
 
@@ -551,6 +554,8 @@ final class SpacemanHealthPresentation {
         currentIconSources = [:]
         mapReadAt = nil
         screenReads = [:]
+        // A locked Mac sends no asks: the terminal's prompts carry on alone.
+        withdrawAllAsks()
         heldReplyStateChanged()
     }
 

@@ -354,6 +354,13 @@ public struct RemoteHealthState: Sendable {
         self.outcome = status.map { ($0, now + Self.outcomeLabelDuration) }
     }
 
+    /// An answer to an ask ended. One that found its ask gone says
+    /// “Already answered” in place of **Ready** for 5 seconds.
+    public mutating func answerEnded(_ outcome: AskAnswerOutcome, at now: Duration) {
+        guard outcome == .alreadyAnswered else { return }
+        self.outcome = (status("Already answered", .attention), now + Self.outcomeLabelDuration)
+    }
+
     /// The outcome label in place of **Ready** right now, if any.
     public func outcomeLabel(at now: Duration) -> String? {
         outcomeStatus(at: now)?.label

@@ -211,7 +211,7 @@ struct AgentDetailPanelTests {
     func detailPictures() async throws {
         let wide = try hostedDetail(width: 1194)
         defer { wide.close() }
-        try await wide.picture(named: "console-detail-1194")
+        try await wide.picture(named: "console-lines-1194")
 
         let narrow = try hostedDetail(width: 375)
         defer { narrow.close() }
@@ -221,7 +221,7 @@ struct AgentDetailPanelTests {
         let deadline = ContinuousClock.now.advanced(by: .seconds(5))
         while sheet.view.window == nil, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(20)) }
         try #require(console.row(forAgent: "agent-auth")).sendActions(for: .touchUpInside)
-        try await narrow.picture(named: "console-detail-375-sheet")
+        try await narrow.picture(named: "console-lines-375-sheet")
         sheet.dismiss(animated: false)
     }
 }

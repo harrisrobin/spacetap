@@ -17,6 +17,8 @@ public struct AgentConsole: Equatable, Sendable {
         public let spoken: String
         /// Whether the agent has a tile a **jump** can reach.
         public let jumps: Bool
+        /// Its permission request, when there is one.
+        public var ask: AgentAsk? = nil
     }
 
     /// One piece of the summary, in its state's colour; no state is tertiary text.
@@ -50,7 +52,7 @@ public struct AgentConsole: Equatable, Sendable {
                 .compactMap { $0 }.joined(separator: ". ")
             return Row(
                 id: agent.id, group: agent.group, name: agent.name, state: agent.state, message: agent.message,
-                stateWord: state, age: AgentAge.short(age), spoken: spoken, jumps: agent.jumps
+                stateWord: state, age: AgentAge.short(age), spoken: spoken, jumps: agent.jumps, ask: agent.ask
             )
         }
     }
@@ -82,8 +84,9 @@ public struct AgentConsole: Equatable, Sendable {
     }
 
     /// The row the detail pane follows until the owner picks one: the first
-    /// waiting, else failed, else done, else the first row.
+    /// with an ask, else waiting, else failed, else done, else the first row.
     public var mostUrgentRowID: String? {
+        if let row = rows.first(where: { $0.ask != nil }) { return row.id }
         for state in [Agent.State.waiting, .failed, .done] {
             if let row = rows.first(where: { $0.state == state }) { return row.id }
         }

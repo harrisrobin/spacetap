@@ -27,7 +27,12 @@ final class TestCompanionSocket: @unchecked Sendable {
         let thread = Thread { [listener, received, answer] in
             while true {
                 let connection = accept(listener, nil, nil)
-                guard connection >= 0 else { return }
+                guard connection >= 0 else {
+                    // Closed here, never in deinit, so its number cannot be
+                    // reused by another test's socket while this thread still accepts on it.
+                    close(listener)
+                    return
+                }
                 var line = Data()
                 var byte: UInt8 = 0
                 while recv(connection, &byte, 1, 0) == 1, byte != UInt8(ascii: "\n") { line.append(byte) }
@@ -55,7 +60,6 @@ final class TestCompanionSocket: @unchecked Sendable {
 
     deinit {
         shutdown(listener, SHUT_RDWR)
-        close(listener)
         unlink(path)
     }
 }
