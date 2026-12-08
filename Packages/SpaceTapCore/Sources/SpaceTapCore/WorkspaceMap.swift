@@ -5,9 +5,39 @@ import Foundation
 /// identifiers, so it can leave the Mac.
 public struct WorkspaceMap: Codable, Equatable, Sendable {
     public let displays: [WorkspaceMapDisplay]
+    /// The Mac's Spaceman can move a window by name (`ctl move-window`), so a
+    /// tile can lift for a **move**. False in maps from a companion before
+    /// moves, and with a Spaceman without the command: tiles do not lift.
+    public let movesWindows: Bool
 
-    public init(displays: [WorkspaceMapDisplay]) {
+    public init(displays: [WorkspaceMapDisplay], movesWindows: Bool = false) {
         self.displays = displays
+        self.movesWindows = movesWindows
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case displays, movesWindows
+    }
+
+    /// `movesWindows` is optional on the wire, and left out when false, so a
+    /// map from either side still reads on the other.
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            displays: try container.decode([WorkspaceMapDisplay].self, forKey: .displays),
+            movesWindows: try container.decodeIfPresent(Bool.self, forKey: .movesWindows) ?? false
+        )
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(displays, forKey: .displays)
+        if movesWindows { try container.encode(true, forKey: .movesWindows) }
+    }
+
+    /// The same map, saying whether Spaceman can move windows.
+    public func movingWindows(_ moves: Bool) -> WorkspaceMap {
+        WorkspaceMap(displays: displays, movesWindows: moves)
     }
 }
 
@@ -224,7 +254,7 @@ public extension WorkspaceMap {
             WorkspaceMapDisplay(id: display.id, name: display.name, size: display.size, workspaces: display.workspaces.map { workspace in
                 workspace.withTiles(workspace.tiles.map { $0.marked(nil) })
             })
-        })
+        }, movesWindows: movesWindows)
     }
 
     var hasAgentMarks: Bool {
@@ -238,6 +268,14 @@ public extension WorkspaceMapWorkspace {
         WorkspaceMapWorkspace(
             label: label, tileDetailsAvailable: tileDetailsAvailable, tiles: tiles,
             isOnScreen: isOnScreen, isFullscreenLayout: isFullscreenLayout, acceptsTaps: acceptsTaps, name: name
+        )
+    }
+
+    /// The same workspace, taking taps or **view only**.
+    func acceptingTaps(_ accepts: Bool) -> WorkspaceMapWorkspace {
+        WorkspaceMapWorkspace(
+            label: label, tileDetailsAvailable: tileDetailsAvailable, tiles: tiles,
+            isOnScreen: isOnScreen, isFullscreenLayout: isFullscreenLayout, acceptsTaps: accepts, name: name
         )
     }
 

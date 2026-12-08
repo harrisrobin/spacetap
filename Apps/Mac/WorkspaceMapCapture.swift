@@ -100,6 +100,9 @@ nonisolated struct LiveMapEvidence: Equatable, Sendable {
     var durableDisplays: [String: String] = [:]
     /// Whether every display has its own workspaces 1 to 10.
     var perDisplayWorkspaces = false
+    /// The workspace each identified window sits in, slot or no slot. A
+    /// **move** is confirmed by it, because a moved window gets a new slot.
+    var placements: [PhysicalWindowIdentity: LiveMapRowKey] = [:]
 }
 
 /// Opaque display identities, stable for the life of one companion process.
@@ -252,6 +255,7 @@ public nonisolated struct WorkspaceMapCapture: Sendable {
         }
         for (tile, window) in pairs ?? [] {
             if let slot = tile.slotID, let window { evidence.windows[.init(row: key, slotID: slot)] = window }
+            if let window { evidence.placements[window] = key }
         }
         let name = rowName(
             namedByLabel: namedByLabel, tiles: pairs ?? [],

@@ -162,7 +162,7 @@ extension SpacemanHealthPresentation {
                     return titled.marked(AgentMark.mostUrgent(among: states))
                 })
             })
-        })
+        }).movingWindows(movesWindows)
     }
 
     /// The agents each window of the source's processes shows. Without

@@ -76,7 +76,8 @@ actor TestTapObserver: TapObserving {
         _ map: WorkspaceMap,
         windows: [LiveMapTileKey: PhysicalWindowIdentity]? = nil,
         focused: PhysicalWindowIdentity? = nil,
-        lastError: String? = nil
+        lastError: String? = nil,
+        placements: [PhysicalWindowIdentity: LiveMapRowKey]? = nil
     ) {
         guard !pending.isEmpty else {
             Issue.record("No tap read is waiting")
@@ -88,6 +89,7 @@ actor TestTapObserver: TapObserving {
         case let .observation(continuation):
             var evidence = map.testEvidence(perDisplay: perDisplay)
             if let windows { evidence.windows = windows }
+            if let placements { evidence.placements = placements }
             evidence.focusedWindow = focused
             continuation.resume(returning: .init(read: LiveMapRead(map: map, evidence: evidence), lastError: lastError))
         }
@@ -132,6 +134,7 @@ nonisolated extension WorkspaceMap {
     /// otherwise by its label.
     func testEvidence(perDisplay: Bool = false) -> LiveMapEvidence {
         var evidence = LiveMapEvidence(windows: testWindows)
+        for (key, window) in testWindows { evidence.placements[window] = key.row }
         for display in displays {
             for workspace in display.workspaces where workspace.acceptsTaps {
                 let key = LiveMapRowKey(display: display.id, label: workspace.label)
@@ -179,20 +182,27 @@ struct TapDesk {
     let observer: TestTapObserver
     let held: SnapshotVersion
 
-    static func ready(with map: WorkspaceMap = testMap(onScreen: "1"), perDisplay: Bool = false) async throws -> TapDesk {
+    static func ready(
+        with map: WorkspaceMap = testMap(onScreen: "1"),
+        perDisplay: Bool = false,
+        evidence: LiveMapEvidence? = nil,
+        capabilities: Set<String> = [],
+        freshness: Duration = .seconds(6)
+    ) async throws -> TapDesk {
         let source = TestHealthSource()
+        await source.report(capabilities: capabilities)
         let clock = TestHealthClock()
         let reader = TestMapReader()
         let session = TestSessionSource()
         let commands = TestTapCommands()
         let observer = TestTapObserver(perDisplay: perDisplay)
         let health = SpacemanHealthPresentation(
-            source: source, clock: clock, mapReader: reader, session: session,
-            tapCommands: commands, tapObserver: observer
+            source: source, clock: clock, workspaceFreshness: freshness, modeFreshnessBudget: freshness, mapFreshness: freshness,
+            mapReader: reader, session: session, tapCommands: commands, tapObserver: observer
         )
         _ = await health.remoteHealthRequested(requestID: 1, observerID: "ipad")
         await reader.waitForRead(count: 1)
-        await reader.finishRead(with: map, evidence: map.testEvidence(perDisplay: perDisplay))
+        await reader.finishRead(with: map, evidence: evidence ?? map.testEvidence(perDisplay: perDisplay))
         await waitForFinishedMapReads(1, in: health)
         await source.waitForWorkspaceProbe(count: 1)
         await source.completeHealthProbe()
@@ -208,6 +218,13 @@ struct TapDesk {
     func tap(_ target: TapTarget, id: UUID = UUID(), requestID: UInt64 = 3, held: SnapshotVersion? = nil) -> Task<(TapOutcome, RemoteHealthReply), Never> {
         let request = TapRequest(tapID: id, requestID: requestID, heldMap: held ?? self.held, target: target)
         return Task { await health.remoteTapRequested(request, observerID: "ipad") }
+    }
+
+    func move(
+        _ subject: MoveSubject, id: UUID = UUID(), requestID: UInt64 = 3, held: SnapshotVersion? = nil, observerID: String = "ipad"
+    ) -> Task<(MoveOutcome, UUID?, RemoteHealthReply), Never> {
+        let request = MoveRequest(moveID: id, requestID: requestID, heldMap: held ?? self.held, subject: subject)
+        return Task { await health.remoteMoveRequested(request, observerID: observerID) }
     }
 
     func finish() { health.remoteAccessRevoked(observerID: "ipad") }

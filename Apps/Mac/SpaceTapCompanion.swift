@@ -59,6 +59,9 @@ private final class CompanionDelegate: NSObject, NSApplicationDelegate, NSMenuDe
                 await health.remoteNameRequested(request, observerID: observerID)
             } accessRevoked: { [health] observerID in
                 health.remoteAccessRevoked(observerID: observerID)
+            } moveProvider: { [health] move, observerID in
+                // Like a tap, a move never brings the companion forward.
+                await health.remoteMoveRequested(move, observerID: observerID)
             }
         } catch { pairing = nil }
         if let pairing {

@@ -56,6 +56,8 @@ public actor SavedPairingConnectionCoordinator {
                 return .pairAgain
             case .rejected, .paired, .health, .appIcon, .tap, .workspaceNamed:
                 return .retry
+            case .moved:
+                return .retry
             }
         } catch PairingTransportError.invalidPeerIdentity {
             return .identityChanged
@@ -166,6 +168,9 @@ public actor PairingRedemptionCoordinator {
         case let .rejected(reason):
             try persistence.removePending()
             return .rejected(reason)
+        case .moved:
+            try persistence.removePending()
+            return .invalidResponse
         case .authenticated, .health, .appIcon, .tap, .workspaceNamed:
             try persistence.removePending()
             return .invalidResponse

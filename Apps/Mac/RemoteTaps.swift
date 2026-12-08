@@ -12,12 +12,19 @@ nonisolated enum SpacemanTapCommand: Equatable, Sendable {
     case switchTargetWindow(workspace: String, window: UInt32)
     /// The **previous workspace**, by Spaceman's own focus history.
     case backAndForth
+    /// A **move**: this window into a workspace, switching nothing and
+    /// taking no focus. `display` is Spaceman's own id for the target's
+    /// display, given only when a number alone would mean another display's
+    /// workspace. Never `--follow`.
+    case moveWindow(window: UInt32, workspace: String, display: String?)
 
     var arguments: [String] {
         switch self {
         case .backAndForth: ["ctl", "back-and-forth"]
         case let .switchTarget(workspace): ["ctl", "switch-target", workspace]
         case let .switchTargetWindow(workspace, window): ["ctl", "switch-target", workspace, "--window", String(window)]
+        case let .moveWindow(window, workspace, display):
+            ["ctl", "move-window", "--window", String(window), workspace] + (display.map { ["--display", $0] } ?? [])
         }
     }
 }
@@ -291,7 +298,7 @@ extension SpacemanHealthPresentation {
     }
 
     /// The Mac's own view is good enough for **Ready**.
-    private func readyForTaps(at now: Duration) -> Bool {
+    func readyForTaps(at now: Duration) -> Bool {
         guard !macLocked,
               let workspaceObservedAt, now < workspaceObservedAt + workspaceFreshness,
               explicitMode == nil, automaticTilingObserved,
@@ -344,7 +351,7 @@ extension SpacemanHealthPresentation {
 
     /// One observation, numbered as a map read so it can update the live map,
     /// or nil when the deadline comes first.
-    private func observe(_ observer: any TapObserving, until deadline: Duration) async -> Result<TapObservation, Error>? {
+    func observe(_ observer: any TapObserving, until deadline: Duration) async -> Result<TapObservation, Error>? {
         let ticket = nextMapReadTicket()
         let lockGeneration = mapLockGeneration
         let result = await firstResult(until: deadline) { () -> Result<TapObservation, Error> in
