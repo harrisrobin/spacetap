@@ -84,7 +84,7 @@ func holdingMacIsAskedAgainAfterEachReply() async {
 }
 
 @MainActor
-@Test("a map change the Mac answers a held request with shows at once, anchored after the hold", .timeLimit(.minutes(1)))
+@Test("a map change the Mac answers a held request with shows at once, its evidence anchored at request plus hold", .timeLimit(.minutes(1)))
 func heldReplyShowsItsChangeAtOnce() async {
     let (clock, sender, status, maps, controller) = await holdingPanel()
     defer { controller.stop() }
@@ -92,13 +92,38 @@ func heldReplyShowsItsChangeAtOnce() async {
     await clock.waitForSleep(at: .milliseconds(100))
     await clock.advance(to: .milliseconds(100))
     await sender.waitForRequests(2)
-    await clock.advance(to: .milliseconds(1_600))
+    // The reply was sent 1.5 s into the hold and takes until 2.4 s to arrive.
+    await clock.advance(to: .milliseconds(2_400))
     await sender.succeedRequest(2, response: holdingResponse(requestID: 2, tapUpdate(2, onScreen: "2"), heldMilliseconds: 1_500))
     await maps.waitForCards(LiveMapCards(map: tapMap(onScreen: "2")).transcript)
 
-    // Sent 1.5 s into the hold, its evidence lasts until 7.6 s.
+    // Its evidence counts from 1.6 s, request plus hold, not from its arrival.
     await clock.advance(to: .milliseconds(7_599))
     #expect(status.last == "MacBook · Ready")
+    await clock.advance(to: .milliseconds(7_600))
+    await status.waitFor("MacBook · Mac connected · workspace state stale")
+}
+
+@MainActor
+@Test("a poll tick in the 100 ms after a reply leaves the next request to the follow-up", .timeLimit(.minutes(1)))
+func pollTickWaitsForTheFollowUp() async {
+    let (clock, sender, _, _, controller) = await holdingPanel()
+    defer { controller.stop() }
+
+    await clock.waitForSleep(at: .milliseconds(100))
+    await clock.advance(to: .milliseconds(100))
+    await sender.waitForRequests(2)
+    await clock.advance(to: .milliseconds(2_950))
+    await sender.succeedRequest(2, response: holdingResponse(requestID: 2, tapUpdate(1, onScreen: "1"), sending: false, heldMilliseconds: 2_000))
+    await clock.waitForSleep(at: .milliseconds(3_050))
+
+    // The poll's tick at 3 s finds a follow-up due and sends nothing.
+    await clock.advance(to: .seconds(3))
+    await clock.waitForSleep(at: .seconds(6))
+    #expect(await sender.requestCount == 2)
+    await clock.advance(to: .milliseconds(3_050))
+    await sender.waitForRequests(3)
+    #expect(await sender.hold(inRequest: 3)?.shownReply == 2)
 }
 
 @MainActor

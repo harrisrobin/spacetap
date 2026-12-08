@@ -117,7 +117,7 @@ final class RemoteHealthController {
         publishAndScheduleDeadline(generation: currentGeneration)
         pollingTask = Task { [weak self] in
             while let self, !Task.isCancelled, self.generation == currentGeneration {
-                self.requestHealth(generation: currentGeneration)
+                self.requestHealth(generation: currentGeneration, fromPoll: true)
                 do { try await self.sleepUntil(self.now + .seconds(3)) }
                 catch { return }
             }
@@ -150,10 +150,12 @@ final class RemoteHealthController {
     /// than one. The 3-second poll keeps calling this while a Mac holds
     /// requests too, so a broken chain of follow-ups cannot stop the link.
     /// `atOnce` leaves the hold off, for a question that needs its answer now.
-    private func requestHealth(generation: Int, atOnce: Bool = false) {
+    private func requestHealth(generation: Int, atOnce: Bool = false, fromPoll: Bool = false) {
         // The poll keeps going while a tap waits: a slow tap must never let
         // the link's 6-second deadline pass.
         guard requestTask == nil else { return }
+        // A follow-up already due keeps the 100 ms after a reply.
+        if fromPoll, followUpTask != nil { return }
         followUpTask?.cancel()
         followUpTask = nil
         let requestID = nextRequestID

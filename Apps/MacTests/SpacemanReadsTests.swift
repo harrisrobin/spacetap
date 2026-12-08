@@ -213,10 +213,13 @@ nonisolated final class ChangeCounter: Sendable {
     }
 }
 
-/// A state watch the test drives by hand.
+/// A state watch the test drives by hand. Like the real one, a change that
+/// arrives before the last one is taken in folds into it.
 nonisolated final class TestStateWatch: SpacemanChangeWatching {
     private struct State {
-        var continuations: [AsyncStream<Void>.Continuation] = []
+        var waiter: CheckedContinuation<Void?, Never>?
+        var pending = false
+        var takenIn = 0
         var started = 0
         var stopped = 0
     }
@@ -227,18 +230,52 @@ nonisolated final class TestStateWatch: SpacemanChangeWatching {
     var stopped: Int { state.withLock { $0.stopped } }
 
     func changes() -> AsyncStream<Void> {
-        let (stream, continuation) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
-        continuation.onTermination = { [self] _ in self.state.withLock { $0.stopped += 1 } }
-        state.withLock {
-            $0.started += 1
-            $0.continuations.append(continuation)
+        state.withLock { $0.started += 1 }
+        return AsyncStream(unfolding: { [self] in await nextChange() }, onCancel: { [self] in
+            let waiter = state.withLock { state in
+                state.stopped += 1
+                defer { state.waiter = nil }
+                return state.waiter
+            }
+            waiter?.resume(returning: nil)
+        })
+    }
+
+    private func nextChange() async -> Void? {
+        await withCheckedContinuation { continuation in
+            let ready = state.withLock { state in
+                guard state.pending else {
+                    state.waiter = continuation
+                    return false
+                }
+                state.pending = false
+                state.takenIn += 1
+                return true
+            }
+            if ready { continuation.resume(returning: ()) }
         }
-        return stream
     }
 
     /// Spaceman rewrote its state file.
     func change() {
-        state.withLock { $0.continuations.forEach { $0.yield() } }
+        let waiter = state.withLock { state in
+            guard let waiter = state.waiter else {
+                state.pending = true
+                return nil as CheckedContinuation<Void?, Never>?
+            }
+            state.waiter = nil
+            state.takenIn += 1
+            return waiter
+        }
+        waiter?.resume(returning: ())
+    }
+
+    /// Waits up to five seconds until the presentation has taken in this many changes.
+    func waitUntilTakenIn(_ count: Int) async {
+        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+        while state.withLock({ $0.takenIn }) < count, ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(5))
+        }
     }
 }
 
@@ -258,11 +295,12 @@ func stateChangesAreCoalesced() async throws {
     #expect(watch.started == 1)
     await reader.waitForRead(count: 1)
 
-    // A burst of changes during the read.
-    watch.change()
-    watch.change()
-    watch.change()
-    try await Task.sleep(for: .milliseconds(50))
+    // Three changes during the read, each taken in by the watch before the
+    // next arrives, so the presentation sees three reasons to read.
+    for count in 1...3 {
+        watch.change()
+        await watch.waitUntilTakenIn(count)
+    }
     await reader.finishRead(with: testMap(onScreen: "1"))
     await reader.waitForRead(count: 2)
     await reader.finishRead(with: testMap(onScreen: "2"))
