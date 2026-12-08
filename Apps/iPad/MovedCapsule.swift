@@ -1,9 +1,10 @@
 import SpaceTapCore
 import UIKit
 
-/// “Moved Safari to 4” with Undo, after the Mac saw a **move** land: 44
-/// points tall on the tile colour, in the middle of the top bar, or just
-/// below it under 500 points. It leaves after 8 seconds or when Undo is pressed.
+/// “Moved Safari to 4” with Undo, after the Mac saw a **move** land: at
+/// least 44 points tall and taller at large text sizes, on the tile colour,
+/// in the middle of the top bar, or just below it under 500 points. It
+/// leaves after 8 seconds or when Undo is pressed.
 final class MovedCapsule: UIView {
     let message = UILabel()
     let undoButton = UIButton(type: .system)
@@ -14,7 +15,6 @@ final class MovedCapsule: UIView {
         super.init(frame: frame)
         backgroundColor = PanelTheme.tile
         layer.cornerCurve = .continuous
-        layer.cornerRadius = 22
         translatesAutoresizingMaskIntoConstraints = false
         message.adjustsFontForContentSizeCategory = true
         message.lineBreakMode = .byTruncatingMiddle
@@ -42,9 +42,11 @@ final class MovedCapsule: UIView {
         addSubview(message)
         addSubview(undoButton)
         NSLayoutConstraint.activate([
-            heightAnchor.constraint(equalToConstant: 44),
+            heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
             message.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 20),
             message.centerYAnchor.constraint(equalTo: centerYAnchor),
+            // The largest text sizes make the line taller than 44 points: the capsule grows with it.
+            message.topAnchor.constraint(greaterThanOrEqualTo: topAnchor, constant: 8),
             undoButton.leadingAnchor.constraint(equalTo: message.trailingAnchor),
             undoButton.trailingAnchor.constraint(equalTo: trailingAnchor),
             // Undo's target is the capsule's full height and at least 44 points wide.
@@ -61,6 +63,11 @@ final class MovedCapsule: UIView {
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { nil }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        layer.cornerRadius = bounds.height / 2
+    }
 
     /// Shows a notice, or hides the capsule for nil.
     func show(_ notice: MovedNotice?) {
