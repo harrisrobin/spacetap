@@ -100,8 +100,10 @@ func undoAndItsExpiry() async throws {
     await panel.sender.succeedRequest(2, response: movedReply(requestID: 2, .moved, undo: token, moveUpdate(2, notesOn: "2")))
     await panelCondition { notices.last != nil }
 
-    panel.controller.undoMove()
+    #expect(panel.controller.undoMove())
     await panel.sender.waitForRequests(3)
+    // Pending: a second press sends nothing.
+    #expect(!panel.controller.undoMove())
     #expect(await panel.sender.moves.last?.subject == .undo(token: token))
     #expect(notices.values.last! == nil)
     await panel.sender.succeedRequest(3, response: movedReply(requestID: 3, .moved, moveUpdate(3)))

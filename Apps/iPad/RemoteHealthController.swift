@@ -509,9 +509,12 @@ extension RemoteHealthController {
     }
 
     /// Sends the Undo of the move the notice shows; the notice goes at once.
-    func undoMove() {
-        guard let notice = state.movedNotice(at: clockNow), state.tapsEnabled(at: clockNow) else { return }
+    /// False when it cannot go now: the panel is not **Ready**, or a tap or move is pending.
+    @discardableResult
+    func undoMove() -> Bool {
+        guard let notice = state.movedNotice(at: clockNow), state.tapsEnabled(at: clockNow), moveTask == nil else { return false }
         send(.undo(token: notice.undo), appName: notice.appName)
+        return true
     }
 
     private func send(_ subject: MoveSubject, appName: String) {

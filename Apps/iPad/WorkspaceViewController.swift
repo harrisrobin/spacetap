@@ -128,7 +128,11 @@ final class WorkspaceViewController: UIViewController {
             guard let self, self.presentedViewController == nil else { return }
             self.present(sheet, animated: true)
         }
-        movedCapsule.onUndo = { [weak self] in self?.remoteHealth?.undoMove() }
+        // Like any press that cannot work now, a refused Undo pulses the status.
+        movedCapsule.onUndo = { [weak self] in
+            guard let self, let remoteHealth = self.remoteHealth, !remoteHealth.undoMove() else { return }
+            self.statusControl.pulse()
+        }
         view.addSubview(movedCapsule)
         let safeArea = view.safeAreaLayoutGuide
         let capsuleCentre = movedCapsule.centerXAnchor.constraint(equalTo: safeArea.centerXAnchor)
