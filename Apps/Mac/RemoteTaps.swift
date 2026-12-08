@@ -17,6 +17,9 @@ nonisolated enum SpacemanTapCommand: Equatable, Sendable {
     /// display, given only when a number alone would mean another display's
     /// workspace. Never `--follow`.
     case moveWindow(window: UInt32, workspace: String, display: String?)
+    /// That workspace on this display, by Spaceman's own display id, for a
+    /// numbered workspace no window can name.
+    case switchTargetDisplay(workspace: String, display: String)
 
     var arguments: [String] {
         switch self {
@@ -25,6 +28,7 @@ nonisolated enum SpacemanTapCommand: Equatable, Sendable {
         case let .switchTargetWindow(workspace, window): ["ctl", "switch-target", workspace, "--window", String(window)]
         case let .moveWindow(window, workspace, display):
             ["ctl", "move-window", "--window", String(window), workspace] + (display.map { ["--display", $0] } ?? [])
+        case let .switchTargetDisplay(workspace, display): ["ctl", "switch-target", workspace, "--display", display]
         }
     }
 }
@@ -314,10 +318,11 @@ extension SpacemanHealthPresentation {
         switch tap.target {
         case let .workspace(display, label):
             guard current.workspace(display: display, label: label)?.acceptsTaps == true,
-                  let name = currentEvidence.rowNames[.init(display: display, label: label)] else { return nil }
+                  let name = rowName(for: .init(display: display, label: label)) else { return nil }
             let command: SpacemanTapCommand = switch name {
             case .label: .switchTarget(workspace: label)
             case let .window(window): .switchTargetWindow(workspace: label, window: window.windowID)
+            case let .display(id): .switchTargetDisplay(workspace: label, display: id)
             }
             return TapPlan(command: command, confirmation: .onScreen(display: display, label: label))
         case let .tile(display, label, slotID):

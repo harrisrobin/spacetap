@@ -25,14 +25,31 @@ private struct MovePlan {
     let undoTo: LiveMapRowKey?
 }
 
-/// Spaceman's capability for moving a window by name.
+/// What `ctl status` lists under `capabilities`.
 nonisolated enum SpacemanCapability {
+    /// `ctl move-window`.
     static let moveWindow = "move-window"
+    /// `switch-target N --display ID`.
+    static let switchTargetDisplay = "switch-target-display"
 }
 
 extension SpacemanHealthPresentation {
     /// Tiles lift only when the installed Spaceman can move a window by name.
     var movesWindows: Bool { spacemanCapabilities.contains(SpacemanCapability.moveWindow) }
+
+    /// How a row is named to Spaceman, or nil for **view only**. The capture
+    /// names rows through a label or a window. With **per-display
+    /// workspaces** and a Spaceman that can name a display, a numbered row no
+    /// window names is named by its display instead, so it is view only no more.
+    func rowName(for row: LiveMapRowKey) -> LiveMapRowName? {
+        if let name = currentEvidence.rowNames[row] { return name }
+        guard spacemanCapabilities.contains(SpacemanCapability.switchTargetDisplay),
+              currentEvidence.perDisplayWorkspaces,
+              let number = Int(row.label), (1...10).contains(number),
+              let display = currentEvidence.durableDisplays[row.display]
+        else { return nil }
+        return .display(display)
+    }
 
     /// Spaceman says what it can do with every `ctl status`, so a restart
     /// into another build is noticed at the next check. A change is a new map.

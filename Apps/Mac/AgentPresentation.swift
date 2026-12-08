@@ -152,7 +152,9 @@ extension SpacemanHealthPresentation {
                 let name = workspaceNames.name(
                     display: currentEvidence.durableDisplays[display.id], label: workspace.label, perDisplay: perDisplay
                 )
-                return workspace.named(name).withTiles(workspace.tiles.map { tile in
+                let named = workspace.named(name)
+                    .acceptingTaps(rowName(for: .init(display: display.id, label: workspace.label)) != nil || workspace.acceptsTaps)
+                return named.withTiles(workspace.tiles.map { tile in
                     guard let slot = tile.slotID,
                           let window = currentEvidence.windows[LiveMapTileKey(row: .init(display: display.id, label: workspace.label), slotID: slot)]
                     else { return tile.marked(nil).titled(nil) }

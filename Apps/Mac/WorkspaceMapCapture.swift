@@ -85,6 +85,10 @@ nonisolated enum LiveMapRowName: Hashable, Sendable {
     /// A number alone would mean the focused display's workspace, so a window
     /// on the row names it (anomalyco/spaceman#909).
     case window(PhysicalWindowIdentity)
+    /// A numbered row with no window to name it through, named by Spaceman's
+    /// own id for its display (`switch-target N --display ID`). Only with a
+    /// Spaceman that offers it; the id never leaves the Mac.
+    case display(String)
 }
 
 /// What the Mac knows about a map but never sends: the window behind each

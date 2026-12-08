@@ -8,4 +8,8 @@ With **per-display workspaces** on, Spaceman prints the same numbers 1 to 10 for
 - **`--slot`.** Slot numbers repeat across displays, and Spaceman prefers the focused display’s workspace for a slot.
 - **A `--display` argument.** Asked for in anomalyco/spaceman#908 and not part of #909. It is what would end view only.
 
+## Amended: a display names what no window can
+
+The owner's Spaceman fork gives `switch-target` a `--display` argument and says so in `ctl status` (`"capabilities": ["switch-target-display"]`). With per-display workspaces on and that capability, a numbered row with no identified window is named by its display's own Spaceman id, `switch-target N --display ID`, and stops being **view only**. A row a window can name is still named through that window, as above, so nothing that works today changes; with a Spaceman that lacks the capability every row is named exactly as before. The display id never leaves the Mac. A **move** to such a workspace uses the same id with `move-window --display` ([0006](0006-a-move-names-its-window-and-starts-in-the-owners-spaceman-fork.md)).
+
 *Row* here means one workspace on one display, as the map's data names it. The paired iPad now draws it as a **workspace card** or a label on the **empty line**.
