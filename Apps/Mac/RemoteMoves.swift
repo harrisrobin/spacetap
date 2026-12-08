@@ -78,7 +78,7 @@ extension SpacemanHealthPresentation {
         func answer(_ outcome: MoveOutcome, undo: UUID?, at instant: Duration) -> (MoveOutcome, UUID?, RemoteHealthReply) {
             (outcome, undo, sent(
                 remoteReply(requestID: move.requestID, heldMap: move.heldMap, agents: move.agents, at: instant),
-                to: observerID, at: instant, outcome: .confirmed
+                to: observerID, at: instant, move: outcome, undo: undo
             ))
         }
         // A repeated move never runs again, and gets the first one's outcome.

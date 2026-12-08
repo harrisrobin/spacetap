@@ -79,6 +79,9 @@ private final class CompanionDelegate: NSObject, NSApplicationDelegate, NSMenuDe
             health.replyBound = { reply, outcome in
                 MacPairingService.bounded(reply, macID: macID, macName: macName, outcome: outcome)
             }
+            health.moveReplyBound = { reply, outcome, undo in
+                MacPairingService.bounded(reply, macID: macID, macName: macName, move: outcome, undo: undo)
+            }
         }
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         item.button?.image = NSImage(systemSymbolName: "ipad", accessibilityDescription: "Space Tap")

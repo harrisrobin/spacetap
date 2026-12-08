@@ -117,6 +117,8 @@ final class SpacemanHealthPresentation {
     /// Leaves out a map too large to send, given the reply and, for a tap, its
     /// outcome. The pairing service sets it; it applies again on the wire.
     var replyBound: (RemoteHealthReply, TapOutcome?) -> RemoteHealthReply = { reply, _ in reply }
+    /// The same for a move's reply, which leaves as the larger `.moved` response.
+    var moveReplyBound: (RemoteHealthReply, MoveOutcome, UUID?) -> RemoteHealthReply = { reply, _, _ in reply }
     let sessionID = UUID()
     private let mapReader: (any LiveMapReading)?
     private var mapReadTask: Task<Void, Never>?
@@ -350,7 +352,17 @@ final class SpacemanHealthPresentation {
     func sent(
         _ reply: RemoteHealthReply, to observerID: String, at sentAt: Duration, outcome: TapOutcome? = nil
     ) -> RemoteHealthReply {
-        let bounded = replyBound(reply, outcome)
+        recorded(replyBound(reply, outcome), to: observerID, at: sentAt)
+    }
+
+    /// A move's reply, bounded and recorded as the `.moved` response it leaves in.
+    func sent(
+        _ reply: RemoteHealthReply, to observerID: String, at sentAt: Duration, move outcome: MoveOutcome, undo: UUID?
+    ) -> RemoteHealthReply {
+        recorded(moveReplyBound(reply, outcome, undo), to: observerID, at: sentAt)
+    }
+
+    private func recorded(_ bounded: RemoteHealthReply, to observerID: String, at sentAt: Duration) -> RemoteHealthReply {
         if hasRemoteWatcher(observerID) { shownReplies[observerID] = (bounded, sentAt) }
         return bounded
     }
