@@ -183,10 +183,14 @@ extension SpacemanHealthPresentation {
     /// if it can place no window of that process, every window shows them all.
     func agentsShownByWindow() -> [PhysicalWindowIdentity: Set<String>] {
         guard let report = agentRoster.report else { return [:] }
-        let everyone = Set(report.agents.map(\.key))
+        // An agent shows in its own processes' windows when it names them,
+        // else in the report's.
+        func shownBy(_ agent: SourceAgent) -> Set<Int> { agent.processIDs ?? report.processIDs }
+        let processes = report.agents.reduce(into: report.processIDs) { $0.formUnion(shownBy($1)) }
         var shown: [PhysicalWindowIdentity: Set<String>] = [:]
-        let windows = Set(currentEvidence.windows.values).filter { report.processIDs.contains($0.app.pid) }
-        for (_, appWindows) in Dictionary(grouping: windows, by: \.app) {
+        let windows = Set(currentEvidence.windows.values).filter { processes.contains($0.app.pid) }
+        for (app, appWindows) in Dictionary(grouping: windows, by: \.app) {
+            let everyone = Set(report.agents.filter { shownBy($0).contains(app.pid) }.map(\.key))
             let placed = appWindows.count >= 2
                 ? appWindows.map { ($0, windowTitles[$0].flatMap(report.agentKeys(shownByWindowTitled:))) }
                 : []

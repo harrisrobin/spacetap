@@ -15,6 +15,15 @@ nonisolated protocol RexCommandRunning: Sendable {
     /// Starts one long-lived command and yields each line it prints. Dropping
     /// the stream kills the process.
     func lines(_ arguments: [String]) -> AsyncThrowingStream<String, Error>
+    /// Runs one command and returns only the last `bytes` it printed, so a
+    /// long scrollback never sits in memory whole.
+    func tail(_ arguments: [String], bytes: Int) async throws -> Data
+}
+
+extension RexCommandRunning {
+    func tail(_ arguments: [String], bytes: Int) async throws -> Data {
+        Data(try await run(arguments).suffix(bytes))
+    }
 }
 
 nonisolated enum RexCLIError: Error, Equatable {
@@ -63,6 +72,28 @@ nonisolated struct RexCLI: RexCommandRunning {
         process.waitUntilExit()
         guard process.terminationStatus == 0 else { throw RexCLIError.commandFailed }
         return data
+    }
+
+    @concurrent
+    func tail(_ arguments: [String], bytes: Int) async throws -> Data {
+        guard let executable else { throw RexCLIError.notInstalled }
+        let process = Process()
+        process.executableURL = executable
+        process.arguments = [Self.autostartOff, Self.timeout] + arguments
+        let output = Pipe()
+        process.standardOutput = output
+        process.standardError = FileHandle.nullDevice
+        process.standardInput = FileHandle.nullDevice
+        try process.run()
+        var kept = Data()
+        let handle = output.fileHandleForReading
+        while let chunk = try handle.read(upToCount: 65_536), !chunk.isEmpty {
+            kept.append(chunk)
+            if kept.count > bytes * 2 { kept = Data(kept.suffix(bytes)) }
+        }
+        process.waitUntilExit()
+        guard process.terminationStatus == 0 else { throw RexCLIError.commandFailed }
+        return Data(kept.suffix(bytes))
     }
 
     func lines(_ arguments: [String]) -> AsyncThrowingStream<String, Error> {
@@ -368,7 +399,7 @@ nonisolated struct RexDesk: Equatable, Sendable {
                 .compactMap { $0.map(Agent.oneLine) }.first { !$0.isEmpty }
             return SourceAgent(
                 key: draft.key.agentKey, group: group(draft), name: name, state: state, waitingFor: waitingFor,
-                message: message, stateChangedAt: stateSince[draft.key]?.since ?? record.updatedAt
+                message: message, stateChangedAt: stateSince[draft.key]?.since ?? record.updatedAt, pane: draft.pane.id
             )
         }
         // Rex's one window shows the selected session's active tab and calls
@@ -514,6 +545,20 @@ nonisolated struct RexAgentSource: AgentSource {
             "-C", client, "do", "session.select", "session_id=\(location.session)", "window_id=\(location.tab)",
         ])
         _ = try await runner.run(["focus", "-s", location.session, location.pane])
+    }
+
+    /// The most a screen read keeps: the end of the scrollback, where the last lines are.
+    static let screenTail = 32_768
+
+    /// The agent's pane as text: `rex capture` with soft-wrapped lines joined
+    /// and trailing blank lines dropped. Read through a pipe, never kept.
+    @concurrent
+    func screenText(agentKey: String) async throws -> String {
+        guard let location = latest.desk?.location(ofAgent: agentKey) else { throw RexCLIError.commandFailed }
+        let data = try await runner.tail(
+            ["capture", "-s", location.session, "-b", location.pane, "--trim", "--unwrap"], bytes: Self.screenTail
+        )
+        return String(decoding: data, as: UTF8.self)
     }
 }
 

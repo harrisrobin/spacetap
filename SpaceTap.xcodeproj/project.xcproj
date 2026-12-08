@@ -21,6 +21,7 @@
     { "kind": "folder", "path": "Apps/iPadTests", "target-membership": [ "SpaceTapTests" ] },
     { "kind": "folder", "path": "Apps/Mac", "target-membership": [ "SpaceTapCompanion" ] },
     { "kind": "folder", "path": "Apps/MacTests", "target-membership": [ "SpaceTapCompanionTests" ] },
+    { "kind": "folder", "path": "Apps/Command", "target-membership": [ "spacetap" ] },
     {
       "kind": "group",
       "path": "Packages",
@@ -35,6 +36,7 @@
         { "path": "<PRODUCTS>/SpaceTapTests.xctest", "id": "A83F34DE0791A25E29F4DB10", "type": "wrapper.cfbundle", "index": false },
         { "path": "<PRODUCTS>/SpaceTapCompanion.app", "id": "C034CE7C01F20B25FF6DF252", "type": "wrapper.application", "index": false },
         { "path": "<PRODUCTS>/SpaceTapCompanionTests.xctest", "id": "381EC31398D148C58D2740B1", "type": "wrapper.cfbundle", "index": false },
+        { "path": "<PRODUCTS>/spacetap", "id": "5C1A7E0D2B9F4E6A8D3C1B70", "type": "compiled.mach-o.executable", "index": false, "target-membership": [ { "build-phase": "SpaceTapCompanion/copy/Copy Command", "code-sign-on-copy": true } ] },
       ],
     },
   ],
@@ -100,14 +102,23 @@
       "id": "7B693AE038532A2368C330C3",
       "product": "Products/SpaceTapCompanion.app",
       "product-type": "application",
+      "dependencies": [ "spacetap" ],
       "build-phases": [
         "compile-sources",
         "resources",
         "frameworks",
+        {
+          "kind": "copy",
+          "name": "Copy Command",
+          "bundle-base-path": "executables-directory",
+        },
       ],
       "package-product-members": [
         {
           "product-name": "SpaceTapCore",
+          "build-phase": { "build-phase": "frameworks" },
+        }, {
+          "product-name": "SpaceTapCommand",
           "build-phase": { "build-phase": "frameworks" },
         },
       ],
@@ -141,6 +152,27 @@
         "PRODUCT_BUNDLE_IDENTIFIER": "org.spacetap.companion-tests",
         "SDKROOT": "macosx",
         "TEST_HOST": "$(BUILT_PRODUCTS_DIR)/SpaceTapCompanion.app/Contents/MacOS/SpaceTapCompanion",
+      },
+    }, {
+      "name": "spacetap",
+      "id": "9E4B2C6F1A3D5E7F8B0C2D41",
+      "product": "Products/spacetap",
+      "product-type": "tool",
+      "build-phases": [
+        "compile-sources",
+        "frameworks",
+      ],
+      "package-product-members": [
+        {
+          "product-name": "SpaceTapCommand",
+          "build-phase": { "build-phase": "frameworks" },
+        },
+      ],
+      "build-settings": {
+        "ENABLE_HARDENED_RUNTIME": "YES",
+        "GENERATE_INFOPLIST_FILE": "NO",
+        "SDKROOT": "macosx",
+        "SWIFT_DEFAULT_ACTOR_ISOLATION": "nonisolated",
       },
     },
   ],

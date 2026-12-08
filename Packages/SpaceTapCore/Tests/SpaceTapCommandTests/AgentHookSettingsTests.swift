@@ -1,0 +1,154 @@
+import Foundation
+import Testing
+@testable import SpaceTapCommand
+
+private let command = "/Users/someone/.local/bin/spacetap"
+
+/// A settings file as an owner might keep it: their own hooks, permissions
+/// and odd spacing, none of which an edit may touch.
+private let ownersFile = """
+{
+    "model": "opus",
+    "permissions": {"allow": ["Bash(git status)"],   "deny": []},
+    "hooks": {
+        "PostToolUse": [
+            {
+                "matcher": "Write",
+                "hooks": [ { "type": "command", "command": "prettier --write" } ]
+            }
+        ]
+    },
+    "statusLine": { "type": "command", "command": "~/bin/status \\"quoted\\"" }
+}
+
+"""
+
+@Suite("Space Tap's hook entries in an agent settings file")
+struct AgentHookSettingsTests {
+    let hooks = AgentHookSettings(commandPath: command)
+
+    @Test("installing adds the three entries and leaves every other byte as it was")
+    func installKeepsTheRest() throws {
+        let installed = try hooks.installing(into: ownersFile)
+        #expect(try hooks.isInstalled(in: installed))
+        // Every byte of the owner's file is still there, in order.
+        var remainder = Substring(installed)
+        for character in ownersFile {
+            guard let index = remainder.firstIndex(of: character) else {
+                Issue.record("lost \(character)")
+                return
+            }
+            remainder = remainder[remainder.index(after: index)...]
+        }
+        // The owner's own hook is untouched and still first.
+        let object = try #require(try JSONSerialization.jsonObject(with: Data(installed.utf8)) as? [String: Any])
+        let post = try #require((object["hooks"] as? [String: Any])?["PostToolUse"] as? [[String: Any]])
+        #expect(post.count == 2)
+        #expect(post.first?["matcher"] as? String == "Write")
+        #expect(object["model"] as? String == "opus")
+    }
+
+    @Test("uninstalling after installing gives back the file byte for byte")
+    func uninstallIsTheInverse() throws {
+        let installed = try hooks.installing(into: ownersFile)
+        #expect(try hooks.removing(from: installed) == ownersFile)
+        let fresh = "{\n  \"model\": \"opus\"\n}\n"
+        #expect(try hooks.removing(from: try hooks.installing(into: fresh)) == fresh)
+    }
+
+    @Test("installing twice changes nothing, and a new path replaces the old entries")
+    func installIsIdempotent() throws {
+        let once = try hooks.installing(into: ownersFile)
+        #expect(try hooks.installing(into: once) == once)
+        let moved = AgentHookSettings(commandPath: "/Applications/Space Tap/spacetap")
+        let again = try moved.installing(into: once)
+        #expect(try moved.isInstalled(in: again))
+        #expect(!(try hooks.isInstalled(in: again)))
+        #expect(try moved.installed(in: again)["PermissionRequest"] == ["'/Applications/Space Tap/spacetap' ask"])
+        #expect(try moved.removing(from: again) == ownersFile)
+    }
+
+    @Test("a missing file gets only the hooks; an empty object gets them inside")
+    func missingFile() throws {
+        let created = try hooks.installing(into: nil)
+        let object = try #require(try JSONSerialization.jsonObject(with: Data(created.utf8)) as? [String: Any])
+        #expect(Array(object.keys) == ["hooks"])
+        #expect(try hooks.isInstalled(in: created))
+        #expect(try hooks.removing(from: created) == "{}\n")
+    }
+
+    @Test("the entries run the command, allow only that request, and wait past the ask")
+    func entryShape() throws {
+        let object = try #require(try JSONSerialization.jsonObject(with: Data(hooks.preview.utf8)) as? [String: Any])
+        let events = try #require(object["hooks"] as? [String: [[String: Any]]])
+        #expect(Set(events.keys) == ["PermissionRequest", "PostToolUse", "Stop"])
+        let ask = try #require(events["PermissionRequest"]?.first?["hooks"] as? [[String: Any]])
+        #expect(ask.first?["command"] as? String == "\(command) ask")
+        #expect(ask.first?["timeout"] as? Int == 130)
+        #expect(events["PermissionRequest"]?.first?["matcher"] == nil)
+    }
+
+    @Test("an owner's entry that mixes a Space Tap command with their own is left alone")
+    func mixedEntryStays() throws {
+        let mixed = """
+        {"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "spacetap signal --hook"}, {"type": "command", "command": "say done"}]}]}}
+        """
+        #expect(try hooks.removing(from: mixed) == mixed)
+    }
+
+    @Test("a file that is not plain JSON is refused, not guessed at")
+    func refusesComments() {
+        #expect(throws: AgentHookSettings.Failure.unreadable) { try hooks.installing(into: "{ // mine\n}") }
+        #expect(throws: AgentHookSettings.Failure.unreadable) { try hooks.installing(into: "{\"hooks\": [1]}") }
+        #expect(throws: AgentHookSettings.Failure.unreadable) { try hooks.installing(into: "[]") }
+    }
+
+    @Test("Space Tap's commands are recognised by the command's name and verb")
+    func recognisesOurs() {
+        #expect(AgentHookSettings.isOurs("/x/spacetap ask"))
+        #expect(AgentHookSettings.isOurs("'/Applications/Space Tap/spacetap' signal --hook"))
+        #expect(!AgentHookSettings.isOurs("spacetap hooks status"))
+        #expect(!AgentHookSettings.isOurs("/x/notspacetap ask"))
+        #expect(!AgentHookSettings.isOurs("echo spacetap ask"))
+    }
+}
+
+@Suite("The agent settings file on disk")
+struct AgentSettingsFileTests {
+    let folder: URL
+
+    init() throws {
+        folder = FileManager.default.temporaryDirectory.appending(path: "spacetap-settings-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    }
+
+    @Test("turning answers on keeps a dated copy and writes through a link")
+    func backupAndLink() throws {
+        let real = folder.appending(path: "real-settings.json")
+        try Data(ownersFile.utf8).write(to: real)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: real.path(percentEncoded: false))
+        let link = folder.appending(path: "settings.json")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: real)
+        let file = AgentSettingsFile(url: link, commandPath: command)
+        let date = Date(timeIntervalSince1970: 1_765_166_400)
+        guard case let .written(backup?) = try file.install(now: date) else {
+            Issue.record("expected a write with a copy")
+            return
+        }
+        #expect(String(decoding: try Data(contentsOf: backup), as: UTF8.self) == ownersFile)
+        #expect(backup.lastPathComponent.hasPrefix("real-settings.json.before-spacetap-"))
+        // The link is still a link, and the real file carries the hooks.
+        #expect(try FileManager.default.destinationOfSymbolicLink(atPath: link.path(percentEncoded: false)) == real.path(percentEncoded: false))
+        #expect(try file.isInstalled())
+        let permissions = try FileManager.default.attributesOfItem(atPath: real.path(percentEncoded: false))[.posixPermissions] as? Int
+        #expect(permissions == 0o600)
+        #expect(try file.install(now: date) == .unchanged)
+    }
+
+    @Test("Claude Code's default settings follow CLAUDE_CONFIG_DIR")
+    func defaultPath() {
+        let home = URL(filePath: "/Users/someone", directoryHint: .isDirectory)
+        #expect(AgentSettingsFile.defaultURL(environment: [:], home: home).path(percentEncoded: false) == "/Users/someone/.claude/settings.json")
+        #expect(AgentSettingsFile.defaultURL(environment: ["CLAUDE_CONFIG_DIR": "/p/x"], home: home).path(percentEncoded: false) == "/p/x/settings.json")
+    }
+}

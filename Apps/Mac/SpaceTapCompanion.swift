@@ -1,6 +1,7 @@
 import AppKit
 import CoreImage
 import CoreImage.CIFilterBuiltins
+import SpaceTapCommand
 import SpaceTapCore
 
 @main
@@ -25,6 +26,8 @@ private final class CompanionDelegate: NSObject, NSApplicationDelegate, NSMenuDe
     private var titlesItem: NSMenuItem?
     private var titlesNoteItem: NSMenuItem?
     private let titleReader = AccessibilityWindowTitles()
+    private static let signals = SignalAgentSource()
+    private var commands: CommandSocketServer?
     private var pairing: MacPairingService?
     private var invitationWindow: (alert: NSAlert, encoded: String)?
     private let health = SpacemanHealthPresentation(
@@ -34,7 +37,8 @@ private final class CompanionDelegate: NSObject, NSApplicationDelegate, NSMenuDe
         tapCommands: InstalledSpacemanTapDriver(),
         tapObserver: InstalledSpacemanTapDriver(),
         stateWatch: SpacemanFolderWatch.installed,
-        agentSource: RexAgentSource(),
+        agentSource: CombinedAgentSource(rex: RexAgentSource(), signals: CompanionDelegate.signals),
+        signalSource: CompanionDelegate.signals,
         sessionChanges: MacSessionNotifications(),
         workspaceNames: WorkspaceNames(file: WorkspaceNames.installedFile),
         titleReader: AccessibilityWindowTitles()
@@ -79,6 +83,8 @@ private final class CompanionDelegate: NSObject, NSApplicationDelegate, NSMenuDe
         menu.addItem(.separator())
         let showMap = menu.addItem(withTitle: "Show Workspace Map", action: #selector(showWorkspaceMap), keyEquivalent: "")
         showMap.target = self
+        let link = menu.addItem(withTitle: "Link the spacetap Command…", action: #selector(linkCommand), keyEquivalent: "")
+        link.target = self
         menu.addItem(.separator())
         let titles = menu.addItem(withTitle: "Show window titles on the iPad", action: #selector(toggleWindowTitles), keyEquivalent: "")
         titles.target = self
@@ -96,6 +102,8 @@ private final class CompanionDelegate: NSObject, NSApplicationDelegate, NSMenuDe
         if let pairing {
             Task { try? await pairing.start() }
         }
+        // `spacetap` reaches the companion here whether or not an iPad watches.
+        commands = CompanionCommands.start(path: CommandSocketServer.installedPath, health: health)
         health.statusDidChange = { [weak self] status in
             self?.healthItem?.title = status.label
             self?.workspaceMap.healthDidChange(status)
@@ -139,6 +147,31 @@ private final class CompanionDelegate: NSObject, NSApplicationDelegate, NSMenuDe
         _ = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
         health.windowTitleSettingChanged()
         updateTitlesItems()
+    }
+
+    /// Links the bundled `spacetap` into `~/.local/bin`, so a shell or a hook can run it.
+    @objc private func linkCommand() {
+        let alert = NSAlert()
+        let link = CommandLink.defaultLink(home: FileManager.default.homeDirectoryForCurrentUser)
+        let path = link.path(percentEncoded: false)
+        if let command = CompanionCommands.bundledCommand,
+           let outcome = try? CommandLink.link(link, to: command) {
+            switch outcome {
+            case .linked, .alreadyLinked:
+                alert.messageText = "spacetap is linked"
+                alert.informativeText = """
+                Agents and hooks can run \(path). Add ~/.local/bin to your shell's PATH to type spacetap by name. \
+                Run spacetap help to see what it does.
+                """
+            case .occupied:
+                alert.messageText = "Couldn’t link spacetap"
+                alert.informativeText = "Something other than Space Tap's command is already at \(path). It was left as it is."
+            }
+        } else {
+            alert.messageText = "Couldn’t link spacetap"
+            alert.informativeText = "Space Tap could not write \(path)."
+        }
+        alert.runModal()
     }
 
     @objc private func showWorkspaceMap() {

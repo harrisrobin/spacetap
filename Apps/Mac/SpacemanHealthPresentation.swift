@@ -154,6 +154,9 @@ final class SpacemanHealthPresentation {
     /// agent marks to it.
     var baseMap: WorkspaceMap?
     let agentSource: (any AgentSource)?
+    /// What `spacetap signal` reports, also inside `agentSource`. Asks of
+    /// agents no source knows become its agents.
+    let signalSource: SignalAgentSource?
     /// What the source reported, and whether it is fresh. Memory only.
     var agentRoster = AgentRoster()
     var agentFollowTask: Task<Void, Never>?
@@ -197,6 +200,7 @@ final class SpacemanHealthPresentation {
         tapObserver: (any TapObserving)? = nil,
         stateWatch: (any SpacemanChangeWatching)? = nil,
         agentSource: (any AgentSource)? = nil,
+        signalSource: SignalAgentSource? = nil,
         sessionChanges: (any SessionChangeWatching)? = nil,
         wallClock: @escaping @Sendable () -> Date = { Date() },
         workspaceNames: WorkspaceNames = WorkspaceNames(file: nil),
@@ -205,6 +209,7 @@ final class SpacemanHealthPresentation {
         self.workspaceNames = workspaceNames
         self.titleReader = titleReader
         self.agentSource = agentSource
+        self.signalSource = signalSource
         self.sessionChanges = sessionChanges
         self.wallClock = wallClock
         self.stateWatch = stateWatch
