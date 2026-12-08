@@ -291,7 +291,7 @@ extension SpacemanHealthPresentation {
     }
 
     /// The Mac's own view is good enough for **Ready**.
-    private func readyForTaps(at now: Duration) -> Bool {
+    func readyForTaps(at now: Duration) -> Bool {
         guard !macLocked,
               let workspaceObservedAt, now < workspaceObservedAt + workspaceFreshness,
               explicitMode == nil, automaticTilingObserved,

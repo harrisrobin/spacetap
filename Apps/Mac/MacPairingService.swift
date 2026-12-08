@@ -9,6 +9,8 @@ actor MacPairingService {
     typealias IconProvider = @MainActor @Sendable (String) async -> Data?
     typealias TapProvider = @MainActor @Sendable (TapRequest, String) async -> (TapOutcome, RemoteHealthReply)
     typealias NameProvider = @MainActor @Sendable (WorkspaceNameRequest, String) async -> (Bool, RemoteHealthReply)
+    typealias LinesProvider = @MainActor @Sendable (LastLinesRequest, String) async -> LastLinesReply
+    static let noLines: LinesProvider = { request, _ in LastLinesReply(state: .off, agentID: request.agentID) }
     struct Started: Sendable {
         let invitation: PairingInvitation
         let pairedDevices: [PairingDevice]
@@ -28,6 +30,7 @@ actor MacPairingService {
     private let iconProvider: IconProvider
     private let tapProvider: TapProvider
     private let nameProvider: NameProvider
+    private let linesProvider: LinesProvider
     private let accessRevoked: @MainActor @Sendable (String) -> Void
 
     init(
@@ -35,6 +38,7 @@ actor MacPairingService {
         iconProvider: @escaping IconProvider,
         tapProvider: @escaping TapProvider,
         nameProvider: @escaping NameProvider,
+        linesProvider: @escaping LinesProvider = MacPairingService.noLines,
         accessRevoked: @escaping @MainActor @Sendable (String) -> Void
     ) throws {
         identity = try MacTLSIdentityStore().loadOrCreate()
@@ -48,6 +52,7 @@ actor MacPairingService {
         self.iconProvider = iconProvider
         self.tapProvider = tapProvider
         self.nameProvider = nameProvider
+        self.linesProvider = linesProvider
         self.accessRevoked = accessRevoked
     }
 
@@ -85,6 +90,7 @@ actor MacPairingService {
         let iconProvider = iconProvider
         let tapProvider = tapProvider
         let nameProvider = nameProvider
+        let linesProvider = linesProvider
         let listener = try PairingTLSListener(
             identity: identity.identity,
             port: stablePort,
@@ -92,7 +98,7 @@ actor MacPairingService {
         ) { request in
             await Self.respond(
                 to: request, authority: authority, macID: identity.macID, macName: macName,
-                health: healthProvider, icon: iconProvider, tap: tapProvider, name: nameProvider
+                health: healthProvider, icon: iconProvider, tap: tapProvider, name: nameProvider, lines: linesProvider
             )
         }
         let startedPort = try await listener.start()
@@ -113,7 +119,8 @@ actor MacPairingService {
         tap tapProvider: TapProvider,
         name nameProvider: NameProvider = { request, _ in
             (false, .init(requestID: request.requestID, sessionID: UUID(), workspace: .checking, mode: .unknown))
-        }
+        },
+        lines linesProvider: LinesProvider = MacPairingService.noLines
     ) async -> PairingWireResponse {
         switch request {
         case let .redeem(device, invitationSecret, recoveryCredential):
@@ -187,6 +194,19 @@ actor MacPairingService {
                 return .rejected(.credentialRejected)
             }
             return Self.bounded(.workspaceNamed(macID: macID, macName: macName, named: named, reply: reply))
+        case let .lastLines(deviceID, credential, request):
+            guard deviceID.utf8.count <= 128, credential.value.utf8.count <= 128, request.isWellFormed else {
+                return .rejected(.invalidRequest)
+            }
+            guard await authority.authenticate(deviceID: deviceID, credential: credential) else {
+                return .rejected(.credentialRejected)
+            }
+            let reply = await linesProvider(request, deviceID)
+            // A device revoked while the request was held is sent no lines.
+            guard await authority.authenticate(deviceID: deviceID, credential: credential) else {
+                return .rejected(.credentialRejected)
+            }
+            return .lastLines(macID: macID, reply: reply)
         }
     }
 

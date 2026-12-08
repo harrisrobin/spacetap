@@ -53,6 +53,9 @@ public struct RemoteHealthReply: Codable, Equatable, Sendable {
     /// The whole agent list, present only when the Mac's current version
     /// differs from the one the request said the iPad holds.
     public let agentUpdate: AgentListUpdate?
+    /// What the owner turned on for the console, sent with the agents. Nil
+    /// from a Mac before last lines and answers: both off.
+    public let console: ConsoleFeatures?
 
     public init(
         requestID: UInt64,
@@ -65,7 +68,8 @@ public struct RemoteHealthReply: Codable, Equatable, Sendable {
         holdsRequests: Bool = false,
         heldMilliseconds: Int64? = nil,
         agents: AgentEvidence? = nil,
-        agentUpdate: AgentListUpdate? = nil
+        agentUpdate: AgentListUpdate? = nil,
+        console: ConsoleFeatures? = nil
     ) {
         self.requestID = requestID
         self.sessionID = sessionID
@@ -79,11 +83,12 @@ public struct RemoteHealthReply: Codable, Equatable, Sendable {
         // Nothing about agents leaves a locked Mac.
         self.agents = macLocked ? nil : agents
         self.agentUpdate = macLocked || agents == nil ? nil : agentUpdate
+        self.console = macLocked || agents == nil ? nil : console
     }
 
     private enum CodingKeys: String, CodingKey {
         case requestID, sessionID, workspace, mode, map, mapUpdate, macLocked, holdsRequests, heldMilliseconds
-        case agents, agentUpdate
+        case agents, agentUpdate, console
     }
 
     /// Every field added with held requests is optional on the wire, so a
@@ -101,7 +106,8 @@ public struct RemoteHealthReply: Codable, Equatable, Sendable {
             holdsRequests: try container.decodeIfPresent(Bool.self, forKey: .holdsRequests) ?? false,
             heldMilliseconds: try container.decodeIfPresent(Int64.self, forKey: .heldMilliseconds),
             agents: try container.decodeIfPresent(AgentEvidence.self, forKey: .agents),
-            agentUpdate: try container.decodeIfPresent(AgentListUpdate.self, forKey: .agentUpdate)
+            agentUpdate: try container.decodeIfPresent(AgentListUpdate.self, forKey: .agentUpdate),
+            console: try? container.decodeIfPresent(ConsoleFeatures.self, forKey: .console)
         )
     }
 
@@ -111,7 +117,7 @@ public struct RemoteHealthReply: Codable, Equatable, Sendable {
         .init(
             requestID: requestID, sessionID: sessionID, workspace: workspace, mode: mode, map: .unavailable,
             macLocked: macLocked, holdsRequests: holdsRequests, heldMilliseconds: heldMilliseconds,
-            agents: agents, agentUpdate: agentUpdate
+            agents: agents, agentUpdate: agentUpdate, console: console
         )
     }
 
@@ -195,6 +201,8 @@ public struct RemoteHealthState: Sendable {
     public private(set) var heldAgents: AgentListUpdate?
     /// When the held list's ages were measured, on this iPad's clock.
     private var agentsMeasuredAt: Duration = .zero
+    /// What the owner turned on for the console, as the last reply said.
+    private var console: ConsoleFeatures = .off
     /// The request ID of the last reply taken in, which is what the panel
     /// shows. A held request names it so the Mac knows what to compare with.
     public private(set) var shownReplyID: UInt64?
@@ -238,6 +246,7 @@ public struct RemoteHealthState: Sendable {
             mapEvidence = .reading
             agentEvidence = .none
             heldAgents = nil
+            console = .off
         } else if currentSessionID == nil {
             currentSessionID = reply.sessionID
         }
@@ -275,6 +284,7 @@ public struct RemoteHealthState: Sendable {
         } else if let update = reply.mapUpdate, update.version.sessionID == reply.sessionID {
             heldMap = update
         }
+        console = reply.console ?? .off
         switch reply.agents {
         case nil:
             // No source, a locked Mac, or a Mac before agents: no console.
@@ -295,6 +305,17 @@ public struct RemoteHealthState: Sendable {
     public func agents(at now: Duration) -> AgentConsoleState {
         guard let heldAgents, !heldAgents.agents.isEmpty, !macLocked else { return .absent }
         return .listed(agents: heldAgents.agents, measuredAt: agentsMeasuredAt, stale: !agentsAreFresh(at: now))
+    }
+
+    /// What the console may show besides its list: nothing without agents.
+    public func consoleFeatures(at now: Duration) -> ConsoleFeatures {
+        guard case .listed = agents(at: now) else { return .off }
+        return console
+    }
+
+    /// The status is **Ready**, whatever outcome label shows over it.
+    public func isReady(at now: Duration) -> Bool {
+        healthStatus(at: now).tone == .ready
     }
 
     private func agentsAreFresh(at now: Duration) -> Bool {

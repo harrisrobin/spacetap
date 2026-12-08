@@ -25,6 +25,7 @@ private final class CompanionDelegate: NSObject, NSApplicationDelegate, NSMenuDe
     private var healthItem: NSMenuItem?
     private var titlesItem: NSMenuItem?
     private var titlesNoteItem: NSMenuItem?
+    private var lastLinesItem: NSMenuItem?
     private let titleReader = AccessibilityWindowTitles()
     private static let signals = SignalAgentSource()
     private var commands: CommandSocketServer?
@@ -61,6 +62,8 @@ private final class CompanionDelegate: NSObject, NSApplicationDelegate, NSMenuDe
                 await health.remoteTapRequested(tap, observerID: observerID)
             } nameProvider: { [health] request, observerID in
                 await health.remoteNameRequested(request, observerID: observerID)
+            } linesProvider: { [health] request, observerID in
+                await health.remoteLastLinesRequested(request, observerID: observerID)
             } accessRevoked: { [health] observerID in
                 health.remoteAccessRevoked(observerID: observerID)
             }
@@ -93,6 +96,10 @@ private final class CompanionDelegate: NSObject, NSApplicationDelegate, NSMenuDe
         note.isEnabled = false
         titlesNoteItem = note
         updateTitlesItems()
+        let lines = menu.addItem(withTitle: "Send agents’ last lines to the iPad", action: #selector(toggleLastLines), keyEquivalent: "")
+        lines.target = self
+        lastLinesItem = lines
+        updateConsoleItems()
         menu.addItem(.separator())
         let quit = menu.addItem(withTitle: "Quit Space Tap", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         quit.target = NSApp
@@ -172,6 +179,31 @@ private final class CompanionDelegate: NSObject, NSApplicationDelegate, NSMenuDe
             alert.informativeText = "Space Tap could not write \(path)."
         }
         alert.runModal()
+    }
+
+    private func updateConsoleItems() {
+        lastLinesItem?.state = ConsoleSettings.current.lastLines ? .on : .off
+    }
+
+    /// Off by default. Turning it on says what leaves the Mac first.
+    @objc private func toggleLastLines() {
+        if ConsoleSettings.current.lastLines {
+            ConsoleSettings.setLastLines(false)
+        } else {
+            let alert = NSAlert()
+            alert.messageText = "Send agents’ last lines to the iPad?"
+            alert.informativeText = """
+            The last 12 lines of the agent you select on the iPad go to your paired iPads while they watch, the panel \
+            is Ready and this Mac is unlocked. Lines are never stored or logged, and the iPad forgets them when the \
+            panel leaves the screen.
+            """
+            alert.addButton(withTitle: "Send Last Lines")
+            alert.addButton(withTitle: "Cancel")
+            guard alert.runModal() == .alertFirstButtonReturn else { return }
+            ConsoleSettings.setLastLines(true)
+        }
+        health.consoleSettingsChanged()
+        updateConsoleItems()
     }
 
     @objc private func showWorkspaceMap() {
@@ -260,6 +292,7 @@ private final class CompanionDelegate: NSObject, NSApplicationDelegate, NSMenuDe
 
     func menuWillOpen(_ menu: NSMenu) {
         updateTitlesItems()
+        updateConsoleItems()
         health.surfaceOpened(.menu)
         Task { await refreshPairedDevices(in: menu) }
     }

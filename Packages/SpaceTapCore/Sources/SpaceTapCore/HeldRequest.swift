@@ -49,6 +49,7 @@ extension RemoteHealthReply {
         /// No source, a fresh list of a version, or a stale list.
         public enum Agents: Equatable, Sendable { case none, fresh(SnapshotVersion), stale }
         public let agents: Agents
+        public let console: ConsoleFeatures?
     }
 
     /// What the panel shows from this reply `age` after the Mac sent it,
@@ -74,7 +75,7 @@ extension RemoteHealthReply {
         case nil: .none
         case let .verified(version, remaining)?: fresh(remaining) ? .fresh(version) : .stale
         }
-        return PanelFacts(workspace: workspace, mode: mode, map: map, macLocked: macLocked, agents: agents)
+        return PanelFacts(workspace: workspace, mode: mode, map: map, macLocked: macLocked, agents: agents, console: console)
     }
 
     /// Whether a held request must be answered with this reply, built just
@@ -92,7 +93,7 @@ extension RemoteHealthReply {
             requestID: requestID, sessionID: sessionID, workspace: workspace, mode: mode, map: map,
             mapUpdate: mapUpdate, macLocked: macLocked, holdsRequests: holdsRequests,
             heldMilliseconds: components.seconds * 1_000 + components.attoseconds / 1_000_000_000_000_000,
-            agents: agents, agentUpdate: agentUpdate
+            agents: agents, agentUpdate: agentUpdate, console: console
         )
     }
 

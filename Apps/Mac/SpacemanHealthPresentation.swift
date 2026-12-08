@@ -179,6 +179,11 @@ final class SpacemanHealthPresentation {
     /// The publish a change of the titles setting starts; tests await it.
     var titleSettingPublish: Task<Void, Never>?
     private var sessionWatchTask: Task<Void, Never>?
+    /// What the owner turned on for the console, read afresh each time.
+    var consoleSettings: () -> ConsoleFeatures = { ConsoleSettings.current }
+    /// Each agent's last lines as last read, kept a second for another
+    /// request. Memory only, never logged, and dropped when the Mac locks.
+    var screenReads: [String: (lines: [String], readAt: Duration)] = [:]
 
     private(set) var status: SpacemanHealthStatus = .checking {
         didSet { statusDidChange?(status) }
@@ -526,7 +531,8 @@ final class SpacemanHealthPresentation {
             macLocked: macLocked,
             holdsRequests: true,
             agents: agents,
-            agentUpdate: agentUpdate
+            agentUpdate: agentUpdate,
+            console: agents == nil ? nil : consoleSettings()
         )
     }
 
@@ -544,6 +550,7 @@ final class SpacemanHealthPresentation {
         rememberedWindows = [:]
         currentIconSources = [:]
         mapReadAt = nil
+        screenReads = [:]
         heldReplyStateChanged()
     }
 
@@ -599,11 +606,11 @@ final class SpacemanHealthPresentation {
         return true
     }
 
-    private var hasRemoteWatcher: Bool {
+    var hasRemoteWatcher: Bool {
         openSurfaces.contains { if case .remote = $0 { true } else { false } }
     }
 
-    private func hasRemoteWatcher(_ observerID: String) -> Bool {
+    func hasRemoteWatcher(_ observerID: String) -> Bool {
         openSurfaces.contains(.remote(observerID))
     }
 

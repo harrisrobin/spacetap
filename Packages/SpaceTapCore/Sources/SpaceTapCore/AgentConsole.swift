@@ -81,6 +81,15 @@ public struct AgentConsole: Equatable, Sendable {
         }
     }
 
+    /// The row the detail pane follows until the owner picks one: the first
+    /// waiting, else failed, else done, else the first row.
+    public var mostUrgentRowID: String? {
+        for state in [Agent.State.waiting, .failed, .done] {
+            if let row = rows.first(where: { $0.state == state }) { return row.id }
+        }
+        return rows.first?.id
+    }
+
     /// “5 agents”.
     public var agentCount: String { "\(rows.count) \(rows.count == 1 ? "agent" : "agents")" }
 
@@ -118,6 +127,11 @@ public enum AgentConsoleMetrics {
     public static let barBottom: CGFloat = 12
     /// Between the map's end and the console.
     public static let mapGap: CGFloat = 12
+    /// The wide console with a detail pane: its height, the list pane's
+    /// width, and the gap between the panes.
+    public static let detailHeight: CGFloat = 292
+    public static let listPaneWidth: CGFloat = 400
+    public static let paneGap: CGFloat = 12
 
     /// The card's height for this many rows a column.
     public static func cardHeight(rows: Int) -> CGFloat {
