@@ -286,7 +286,7 @@ Where the built panel differs from the reference pictures:
 - **The sheet** has no header of its own, as in the picture; VoiceOver hears it as the group “Agents” with its summary.
 - **The empty line** keeps its capsules, as above, where the console pictures show bare numbers.
 - **The lifted tile** is drawn by the system while a finger holds it, with the system's own lift and shadow; the panel hands it the tile at 106% on the pressed colour with its edge. The built pictures place that same view where the finger is, since no finger holds it in a test.
-- **While a tile is held** every label on the empty line becomes a chip, view only ones included, because a window can be dropped on any workspace.
+- **While a tile is held** every label on the empty line becomes a chip, view only ones included, because a window can be dropped on any workspace. The chip under the finger also wears a 2 point mint ring, as the card under the finger does, so colour is not its only signal.
 - **Under 500 points** the capsule sits 8 points below the top bar and covers the first display's heading while it shows.
 - **The move pictures** show the one-pane console; the detail pane in the reference comes with last lines and asks.
 - **Two displays with one name** both head their group of the “Move to” menu with that name, in the Mac's order, as their headings on the map do.

@@ -53,7 +53,7 @@ func movesNeedReadyAndTheCommand() {
     #expect(!paused.movesEnabled(at: .zero))
 }
 
-@Test("Moved shows its notice with Undo for 8 seconds, leaves Ready in place, and goes when Undo is pressed")
+@Test("“Moved” shows its notice with Undo for 8 seconds, leaves Ready in place, and goes when Undo is pressed")
 func movedNoticeLastsEightSeconds() throws {
     var health = ready()
     let token = UUID()

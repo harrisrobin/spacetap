@@ -32,6 +32,9 @@ struct LiveMapMoveLook: Equatable {
     static let chipShown = UIColor.white.withAlphaComponent(0.06)
     static let chipOver = PanelTheme.mint.withAlphaComponent(0.2)
     static let chipRadius: CGFloat = 10
+    /// The 2 point mint ring the chip under the finger takes, so colour is
+    /// not its only signal; the card under the finger has its ring and words.
+    static let chipRing: CGFloat = 2
     /// The dashed outline a held tile leaves in its place.
     static let liftedPlace = UIColor.white.withAlphaComponent(0.2)
     /// The lifted tile's 1 point edge.
@@ -91,8 +94,13 @@ extension LiveMapView: LiveMapMoving {
     /// **Ready** with nothing pending, and the tile takes taps: never a
     /// **window unavailable** tile, nor one on a crowded card.
     func canLift(_ tile: LiveMapTileView) -> Bool {
+        movesPossible && tile.tapTarget != nil && LiveMapCards.moveTile(tile.tapTarget) != nil && moves.source == nil
+    }
+
+    /// A move can be sent right now: the map moves windows, the panel is
+    /// **Ready** and nothing is pending. It can stop being true mid-drag.
+    private var movesPossible: Bool {
         cards?.movesWindows == true && taps.enabled && taps.pending == nil && !isDimmed
-            && tile.tapTarget != nil && LiveMapCards.moveTile(tile.tapTarget) != nil && moves.source == nil
     }
 
     // MARK: Holding, hovering and dropping
@@ -113,7 +121,8 @@ extension LiveMapView: LiveMapMoving {
     @discardableResult
     func updateMove(at point: CGPoint) -> Bool {
         guard let source = moves.source else { return false }
-        let over = destination(at: convert(point, to: collectionView))
+        // Once the panel stops being Ready, nothing is a place to land.
+        let over = movesPossible ? destination(at: convert(point, to: collectionView)) : nil
         setMoveLook(.init(lifted: source.lifted, over: over?.id))
         autoScroll(at: point)
         return over != nil
@@ -134,7 +143,14 @@ extension LiveMapView: LiveMapMoving {
         moves.source = nil
         stopScrolling()
         setMoveLook(.init())
-        if let target { moves.onMove(source.tile, target.move, source.appName) }
+        guard let target else { return }
+        // Dropped on a place after the panel stopped being Ready: nothing is
+        // sent, and the status says why, as for any press that cannot work.
+        guard movesPossible else {
+            if taps.pending == nil { onRefusedPress() }
+            return
+        }
+        moves.onMove(source.tile, target.move, source.appName)
     }
 
     /// Where the held tile would land: another workspace's card, or any

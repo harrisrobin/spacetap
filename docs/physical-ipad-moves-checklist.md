@@ -51,7 +51,7 @@ Note these on the pull request or issue with the results:
    dark green with a mint ring and **Move here**, empty numbers drawn as chips.
    Compare with `docs/design/console/move-drag.png`.
    *Expect* after letting go: the tile back in its old place, lit as pending,
-   then within about a second the window in its new card and **Moved App to N**
+   then within about a second the window in its new card and “Moved App to N”
    with **Undo** in the middle of the top bar. Compare with
    `docs/design/console/move-done.png`.
    *Expect on the Mac:* no workspace switched on either display, the pointer
@@ -95,8 +95,8 @@ Note these on the pull request or issue with the results:
     *Expect* tiles not to lift and no menu on hold, while taps work as before,
     and empty workspaces on the second display to stay **view only**.
 15. **Outcomes.** Disconnect the second display right after dropping a tile on
-    it, if you can do it in time. *Expect* **Move failed** in red or **Move
-    unconfirmed** in amber in the status control for 5 seconds, and the map to
+    it, if you can do it in time. *Expect* “Move failed” in red or “Move
+    unconfirmed” in amber in the status control for 5 seconds, and the map to
     show where the window really is.
 
 ## Looks

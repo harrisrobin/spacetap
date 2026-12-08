@@ -529,6 +529,8 @@ final class LiveMapEmptyLabelControl: LiveMapTargetControl {
     }
 
     var capsuleFrame: CGRect { capsule.frame }
+    /// The ring the chip under a held tile wears.
+    var chipRingWidth: CGFloat { capsule.layer.borderWidth }
 
     // The capsule carries the colours; the target around it stays clear.
     override var restingColor: UIColor? { nil }
@@ -542,6 +544,8 @@ final class LiveMapEmptyLabelControl: LiveMapTargetControl {
         case .shown: LiveMapMoveLook.chipShown
         case .none: isPending ? PanelTheme.pendingHeader : (isPressed ? PanelTheme.tilePressed : PanelTheme.tile)
         }
+        capsule.layer.borderWidth = chip == .over ? LiveMapMoveLook.chipRing : 0
+        capsule.layer.borderColor = PanelTheme.mint.cgColor
     }
 
     override func layoutSubviews() {

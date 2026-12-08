@@ -146,7 +146,7 @@ func moveOutcomesOnThePanel() async throws {
 }
 
 @MainActor
-@Test("no answer in four seconds is Move unconfirmed, nothing is sent again, and health is asked at once", .timeLimit(.minutes(1)))
+@Test("no answer in four seconds is “Move unconfirmed”, nothing is sent again, and health is asked at once", .timeLimit(.minutes(1)))
 func unansweredMoveIsUnconfirmed() async throws {
     let (panel, _) = try await movePanel()
     defer { panel.close() }
@@ -210,8 +210,10 @@ func quickTouchIsStillATap() async throws {
     #expect(!tile.isPressed)
     tile.sendActions(for: .touchUpInside)
     panel.view.endMove(droppedAt: nil)
-    try? await Task.sleep(for: .milliseconds(50))
-    #expect(await panel.sender.requests.count == 1)
+    // Nothing was sent: a tap or a move would be pending at once.
+    #expect(panel.view.moves.source == nil)
+    #expect(panel.view.taps.pending == nil)
+    #expect(panel.controller.movesEnabled)
 
     panel.press(tile)
     await panel.sender.waitForRequests(2)
@@ -286,6 +288,10 @@ func landingLook() async throws {
     #expect(map.updateMove(at: centre(of: six, in: map)))
     #expect(six.chip == .over)
     #expect(six.label.textColor == PanelTheme.mint)
+    // Not colour alone: the chip under the finger wears a ring, as the card does.
+    #expect(six.chipRingWidth == 2)
+    let seven = try #require(map.emptyLabel(forWorkspace: "7", onDisplay: "display-main"))
+    #expect(seven.chipRingWidth == 0)
 
     // Let go nowhere: the tile goes back and nothing is sent.
     var sent: [(MoveTile, MoveDestination)] = []
@@ -461,7 +467,7 @@ func crowdedCardOffersMoveTo() async throws {
 // MARK: The capsule
 
 @MainActor
-@Test("Moved shows a 44 point capsule in the middle of the top bar, under it below 500 points, with an Undo target at least 44 points wide", .timeLimit(.minutes(1)))
+@Test("“Moved” shows a 44 point capsule in the middle of the top bar, under it below 500 points, with an Undo target at least 44 points wide", .timeLimit(.minutes(1)))
 func movedCapsule() async throws {
     let notice = MovedNotice(appName: "Safari", label: "4", undo: UUID(), until: .seconds(8))
     for width in [1194.0, 375] {
@@ -554,4 +560,29 @@ func movePictures() async throws {
         try await done.picture(named: "move-done-\(Int(width))")
         expectTargetsFit(done.panel.liveMap, in: done.window)
     }
+}
+
+@MainActor
+@Test("a drop after the panel stops being Ready mid-drag lands nowhere, sends nothing, and pulses the status", .timeLimit(.minutes(1)))
+func dropAfterReadyEndsIsRefused() async throws {
+    let hosted = try hostedMoveDesk(width: 1194)
+    defer { hosted.close() }
+    let map = hosted.panel.liveMap
+    var sent = 0
+    var refused = 0
+    map.moves.onMove = { _, _, _ in sent += 1 }
+    map.onRefusedPress = { refused += 1 }
+    let safari = try #require(map.card(forWorkspace: "5", onDisplay: "display-main")?.tileViews.last)
+    let four = try #require(map.card(forWorkspace: "4", onDisplay: "display-main"))
+    map.beginMove(from: safari)
+    #expect(map.updateMove(at: centre(of: four, in: map)))
+
+    // The Mac stops answering: the panel leaves Ready under the finger.
+    hosted.panel.showTaps(.init(enabled: false))
+    #expect(!map.updateMove(at: centre(of: four, in: map)))
+    #expect(!four.showsLandingRing)
+    map.endMove(droppedAt: centre(of: four, in: map))
+    #expect(sent == 0)
+    #expect(refused == 1)
+    #expect(!safari.isLiftedAway)
 }
