@@ -807,6 +807,8 @@ final class AgentSheetViewController: UIViewController {
             row.place(in: CGRect(x: 0, y: y, width: scrollView.bounds.width, height: height))
             y += height + AgentConsoleMetrics.rowGap
             if row.row.id == opened {
+                // An ask in the sheet offers Allow only if the sheet shows all of it at once.
+                detail.askCard.maxHeight = scrollView.bounds.height
                 let detailHeight = detail.height(width: scrollView.bounds.width)
                 detail.frame = CGRect(x: 0, y: y, width: scrollView.bounds.width, height: detailHeight)
                 y += detailHeight + AgentConsoleMetrics.rowGap

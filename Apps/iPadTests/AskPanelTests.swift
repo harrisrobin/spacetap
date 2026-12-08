@@ -175,6 +175,63 @@ struct AskPanelTests {
         #expect(card.offersAllow)
     }
 
+    @Test("at large text sizes Allow shows only when the whole ask fits below the header", arguments: [
+        UIContentSizeCategory.large, .extraExtraExtraLarge,
+    ])
+    func fitsAtLargeSizes(size: UIContentSizeCategory) async throws {
+        for lines in [1, 5, 8] {
+            let ask = AgentAsk(id: "ask-\(lines)", label: "Run a command", text: (1...lines).map { "step \($0)" }.joined(separator: "\n"), complete: true)
+            let hosted = try HostedPanel(width: 1194)
+            defer { hosted.close() }
+            hosted.window.traitOverrides.preferredContentSizeCategory = size
+            hosted.show(RemoteStatus(macName: "MacBook", words: "Ready", tone: .ready), map: .shown(consoleDesk()), taps: .init(enabled: true))
+            hosted.panel.showAgents(AgentFixture.listed(AskFixture.agents(ask)))
+            hosted.panel.agentConsole.showFeatures(.init(answers: true))
+            hosted.window.layoutIfNeeded()
+            let detail = hosted.panel.agentConsole.detail
+            let card = detail.askCard
+            #expect(hosted.panel.agentConsole.isTwoPane)
+            if card.offersAllow {
+                // Every line of it shows, and none of it sits under the header.
+                #expect(card.frame.minY >= AgentConsoleMetrics.headerHeight + 12)
+                #expect(card.frame.height == card.height(width: card.frame.width))
+                #expect(card.textLabel.frame.maxY <= card.bounds.height)
+            } else {
+                #expect(!card.tooLongLabel.isHidden)
+            }
+        }
+    }
+
+    @Test("at the largest accessibility size a short request in a short sheet offers no Allow")
+    func accessibilitySheet() async throws {
+        let ask = AgentAsk(id: "ask-5", label: "Run a command", text: (1...5).map { "step \($0)" }.joined(separator: "\n"), complete: true)
+        let hosted = try HostedPanel(width: 834)
+        defer { hosted.close() }
+        hosted.window.traitOverrides.preferredContentSizeCategory = .accessibilityExtraExtraExtraLarge
+        hosted.show(RemoteStatus(macName: "MacBook", words: "Ready", tone: .ready), map: .shown(consoleDesk()), taps: .init(enabled: true))
+        hosted.panel.showAgents(AgentFixture.listed(AskFixture.agents(ask)))
+        hosted.panel.agentConsole.showFeatures(.init(answers: true))
+        hosted.window.layoutIfNeeded()
+        // At accessibility sizes the console is the bar at any width.
+        #expect(!hosted.panel.agentConsole.isCard)
+        let sheet = try openSheet(hosted)
+        defer { sheet.dismiss(animated: false) }
+        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+        while sheet.view.window == nil, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(20)) }
+        try #require(hosted.panel.agentConsole.row(forAgent: "agent-auth")).sendActions(for: .touchUpInside)
+        sheet.view.frame.size.height = 300
+        sheet.view.layoutIfNeeded()
+        let card = sheet.detail.askCard
+        card.layoutIfNeeded()
+        #expect(card.maxHeight < 300)
+        #expect(!card.offersAllow && card.allow.isHidden && !card.tooLongLabel.isHidden)
+        // Given the room, the same request offers Allow.
+        sheet.view.frame.size.height = 2_000
+        sheet.view.layoutIfNeeded()
+        sheet.view.layoutIfNeeded()
+        #expect(card.offersAllow == (card.height(width: card.bounds.width) <= sheet.scrollView.bounds.height))
+    }
+
     @Test("an ask that leaves fades out in 200 ms and the lines take its place")
     func askLeaves() async throws {
         let hosted = try hostedDetail(width: 1194, features: .init(lastLines: true, answers: true), agents: AskFixture.agents())

@@ -255,7 +255,9 @@ final class AgentDetailView: UIView {
         var linesBottom = bounds.height - 14
         if !askCard.isHidden {
             let width = max(0, bounds.width - 2 * inset)
-            let height = askCard.height(width: width)
+            // The ask never reaches above the header: what it may take decides whether it offers Allow.
+            askCard.maxHeight = max(0, bounds.height - 14 - linesTop)
+            let height = min(askCard.height(width: width), askCard.maxHeight)
             askCard.frame = CGRect(x: inset, y: bounds.height - 14 - height, width: width, height: height)
             linesBottom = askCard.frame.minY - 12
         }
@@ -442,6 +444,7 @@ final class AgentAskCard: UIView {
         layer.cornerRadius = 12
         layer.cornerCurve = .continuous
         layer.borderWidth = 1
+        clipsToBounds = true
         backgroundColor = PanelTheme.amber.withAlphaComponent(0.07)
         layer.borderColor = PanelTheme.amber.withAlphaComponent(0.32).cgColor
         titleLabel.textColor = PanelTheme.amber
@@ -477,7 +480,16 @@ final class AgentAskCard: UIView {
 
     deinit { wake?.cancel() }
 
+    /// The text size the fonts were made for: a card measured before it is
+    /// on screen catches up the moment it is laid out or measured.
+    private var fontsFor: UIContentSizeCategory?
+
+    private func updateFontsIfNeeded() {
+        if fontsFor != traitCollection.preferredContentSizeCategory { updateFonts() }
+    }
+
     private func updateFonts() {
+        fontsFor = traitCollection.preferredContentSizeCategory
         titleLabel.font = PanelTheme.font(11, .bold, style: .caption2, traits: traitCollection)
         textLabel.font = PanelTheme.askTextFont(traitCollection)
         tooLongLabel.font = PanelTheme.font(13, .regular, style: .footnote, traits: traitCollection)
@@ -565,17 +577,31 @@ final class AgentAskCard: UIView {
         return max(0, inner - 12 - deny.fittingWidth - 8 - max(allow.fittingWidth, jump.fittingWidth))
     }
 
-    private func offersAllowAt(textWidth: CGFloat?) -> Bool {
-        guard let ask, ask.complete else { return false }
-        return lineCount(width: textWidth ?? self.textWidth(cardWidth: bounds.width)) <= maxLines
+    /// The most the card may take and still show whole, without scrolling:
+    /// what its pane leaves below the header, or what the sheet shows at once.
+    var maxHeight: CGFloat = .greatestFiniteMagnitude {
+        didSet { if maxHeight != oldValue { setNeedsLayout() } }
+    }
+
+    /// Allow is offered only for a complete request of at most 8 lines (10 in
+    /// the sheet) whose whole card fits the space it is given, at the owner's
+    /// text size.
+    func allowFits(cardWidth: CGFloat) -> Bool {
+        updateFontsIfNeeded()
+        guard let ask, ask.complete, lineCount(width: textWidth(cardWidth: cardWidth)) <= maxLines else { return false }
+        return height(width: cardWidth, fits: true) <= maxHeight
     }
 
     /// The card's height at a width: the label, the request or its first lines
     /// and the words, and in the sheet a row of buttons.
     func height(width: CGFloat) -> CGFloat {
+        height(width: width, fits: allowFits(cardWidth: width))
+    }
+
+    private func height(width: CGFloat, fits: Bool) -> CGFloat {
+        updateFontsIfNeeded()
         guard ask != nil else { return 0 }
         let textWidth = textWidth(cardWidth: width)
-        let fits = offersAllowAt(textWidth: textWidth)
         let font = textLabel.font ?? PanelTheme.askTextFont(traitCollection)
         let lines = fits ? lineCount(width: textWidth) : min(Self.tooLongPreview, lineCount(width: textWidth))
         var height = 12 + ceil(titleLabel.font.lineHeight) + 4 + ceil(CGFloat(lines) * font.lineHeight) + 12
@@ -589,7 +615,7 @@ final class AgentAskCard: UIView {
         guard ask != nil else { return }
         let inset = Self.inset
         let textWidth = textWidth(cardWidth: bounds.width)
-        offersAllow = offersAllowAt(textWidth: textWidth)
+        offersAllow = allowFits(cardWidth: bounds.width)
         allow.isHidden = !offersAllow
         jump.isHidden = offersAllow && style == .card
         tooLongLabel.isHidden = offersAllow
