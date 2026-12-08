@@ -252,6 +252,30 @@ func rexShowsAnAgentInANewApp() async throws {
     ])
 }
 
+@MainActor
+@Test("a jump whose remembered Rex client has gone stale looks the client up once and selects with the fresh one", .timeLimit(.minutes(1)))
+func rexShowsAnAgentAfterTheClientChanged() async throws {
+    let runner = RexFixture.desk()
+    runner.setOutput("", for: "focus -s session:api block:m2")
+    let source = RexAgentSource(runner: runner, sleep: { _ in })
+    var events = source.follow().makeAsyncIterator()
+    let report = try await nextReport(&events)
+    let key = try #require(report.agents.first { $0.name == "migrate · right" }?.key)
+    // The Rex app reconnected as the same process under a new client, and no
+    // client event has reached the follower: the remembered client is refused.
+    runner.setOutput(RexFixture.clients(appPID: 777).replacingOccurrences(of: "client:app", with: "client:new"), for: "client ls --json")
+    runner.setOutput("{}", for: "-C client:new do session.select session_id=session:api window_id=window:migrate")
+
+    let callsBefore = runner.calls.count
+    try await source.show(agentKey: key, inProcess: 777)
+    #expect(Array(runner.calls.dropFirst(callsBefore)) == [
+        ["-C", "client:app", "do", "session.select", "session_id=session:api", "window_id=window:migrate"],
+        ["client", "ls", "--json"],
+        ["-C", "client:new", "do", "session.select", "session_id=session:api", "window_id=window:migrate"],
+        ["focus", "-s", "session:api", "block:m2"],
+    ])
+}
+
 @Test("the command line never starts a Rex server and reads through pipes only")
 func rexCLIArguments() async throws {
     let folder = FileManager.default.temporaryDirectory.appending(path: "rex-\(UUID().uuidString.prefix(8))", directoryHint: .isDirectory)

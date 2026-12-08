@@ -530,16 +530,32 @@ nonisolated struct RexAgentSource: AgentSource {
     /// tab in the app whose process is `pid`, then focuses its pane. Selecting
     /// needs Rex's Remote Control setting; without it this throws. The app's
     /// client is the one the follower knows, so a jump makes two calls inside
-    /// its 2 seconds; only a process it does not know yet is looked up.
+    /// its 2 seconds; only a process it does not know yet is looked up. A
+    /// known client that is refused may be stale, as when the app reconnected
+    /// before the follower heard: it is looked up once and, if it changed,
+    /// selected again, inside the same jump.
     @concurrent
     func show(agentKey: String, inProcess pid: Int) async throws {
         guard let desk = latest.desk, let location = desk.location(ofAgent: agentKey) else { throw RexCLIError.commandFailed }
-        var client = desk.appClients[pid]
-        if client == nil { client = RexDesk.appClients(from: try await runner.run(["client", "ls", "--json"]))?[pid] }
-        guard let client else { throw RexCLIError.commandFailed }
-        _ = try await runner.run([
-            "-C", client, "do", "session.select", "session_id=\(location.session)", "window_id=\(location.tab)",
-        ])
+        func lookUp() async throws -> String? {
+            RexDesk.appClients(from: try await runner.run(["client", "ls", "--json"]))?[pid]
+        }
+        func select(in client: String) async throws {
+            _ = try await runner.run([
+                "-C", client, "do", "session.select", "session_id=\(location.session)", "window_id=\(location.tab)",
+            ])
+        }
+        if let known = desk.appClients[pid] {
+            do {
+                try await select(in: known)
+            } catch {
+                guard let fresh = try await lookUp(), fresh != known else { throw error }
+                try await select(in: fresh)
+            }
+        } else {
+            guard let fresh = try await lookUp() else { throw RexCLIError.commandFailed }
+            try await select(in: fresh)
+        }
         _ = try await runner.run(["focus", "-s", location.session, location.pane])
     }
 
