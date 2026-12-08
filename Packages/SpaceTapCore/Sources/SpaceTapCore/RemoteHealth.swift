@@ -200,6 +200,10 @@ public struct RemoteHealthState: Sendable {
     public private(set) var shownReplyID: UInt64?
     /// The target of the **tap** waiting for its answer, if any.
     public private(set) var pendingTap: TapTarget?
+    /// The **move** waiting for its answer, if any. It holds taps back like a tap.
+    public private(set) var pendingMove: PendingMove?
+    /// “Moved Safari to 4” with Undo, after a move the Mac saw land.
+    private var moved: MovedNotice?
     private var outcome: (status: RemoteStatus, until: Duration)?
     /// How long an outcome label replaces **Ready**. Provisional.
     public static let outcomeLabelDuration: Duration = .seconds(5)
@@ -348,9 +352,18 @@ public struct RemoteHealthState: Sendable {
         pendingTap = nil
     }
 
+    // The move state's own storage; `MoveStatus.swift` holds its rules.
+    mutating func setPendingMove(_ move: PendingMove?) { pendingMove = move }
+    mutating func setMoved(_ notice: MovedNotice?) { moved = notice }
+    var currentMoved: MovedNotice? { moved }
+    mutating func clearOutcome() { outcome = nil }
+    mutating func showOutcome(_ words: String, _ tone: RemoteStatus.Tone, at now: Duration) {
+        outcome = (status(words, tone), now + Self.outcomeLabelDuration)
+    }
+
     /// Taps work only at **Ready** and one at a time.
     public func tapsEnabled(at now: Duration) -> Bool {
-        pendingTap == nil && healthStatus(at: now).tone == .ready
+        pendingTap == nil && pendingMove == nil && healthStatus(at: now).tone == .ready
     }
 
     public func label(at now: Duration) -> String {
@@ -416,6 +429,7 @@ public struct RemoteHealthState: Sendable {
         if case let .verified(_, expiresAt) = mapEvidence { candidates.append(expiresAt) }
         if case let .verified(_, expiresAt) = agentEvidence { candidates.append(expiresAt) }
         if let outcome { candidates.append(outcome.until) }
+        if let moved { candidates.append(moved.until) }
         return candidates.filter { $0 > now }.min()
     }
 

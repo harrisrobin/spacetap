@@ -34,12 +34,17 @@ final class RemoteHealthController {
     private var tapTask: Task<Void, Never>?
     private var nameTask: Task<Void, Never>?
     private var tapTimeoutTask: Task<Void, Never>?
+    private var moveTask: Task<Void, Never>?
+    private var moveTimeoutTask: Task<Void, Never>?
+    private var publishedMoved: MovedNotice?
     private var publishedTaps = TapAvailability()
     /// How long the iPad waits for a tap's answer before calling it unconfirmed.
     private let tapWait: Duration
     /// The status to show; its label is what VoiceOver reads.
     var statusDidChange: (RemoteStatus) -> Void
     var tapsDidChange: (TapAvailability) -> Void = { _ in }
+    /// “Moved Safari to 4” with Undo, or nil when it goes.
+    var movedDidChange: (MovedNotice?) -> Void = { _ in }
     /// Speaks an outcome label to VoiceOver when it appears.
     var announce: (String) -> Void = { UIAccessibility.post(notification: .announcement, argument: $0) }
     var mapDidChange: (LiveMapPresentation) -> Void = { _ in }
@@ -132,6 +137,11 @@ final class RemoteHealthController {
         generation += 1
         // A tap pending when the panel leaves the foreground ends without a label.
         if state.pendingTap != nil { state.tapDropped() }
+        if state.pendingMove != nil { state.moveDropped() }
+        moveTask?.cancel()
+        moveTimeoutTask?.cancel()
+        moveTask = nil
+        moveTimeoutTask = nil
         tapTask?.cancel()
         tapTimeoutTask?.cancel()
         nameTask?.cancel()
@@ -344,7 +354,9 @@ final class RemoteHealthController {
     }
 
     private func publishTaps() {
-        let taps = TapAvailability(enabled: state.tapsEnabled(at: now), pending: state.pendingTap)
+        // A pending move keeps its tile's pending look, like a tap.
+        let pending = state.pendingTap ?? state.pendingMove?.tile.map { TapTarget.tile(display: $0.display, label: $0.label, slotID: $0.slotID) }
+        let taps = TapAvailability(enabled: state.tapsEnabled(at: now), pending: pending)
         guard taps != publishedTaps else { return }
         publishedTaps = taps
         tapsDidChange(taps)
@@ -405,6 +417,11 @@ final class RemoteHealthController {
             agentsDidChange(agents)
         }
         publishTaps()
+        let moved = state.movedNotice(at: instant)
+        if moved != publishedMoved {
+            publishedMoved = moved
+            movedDidChange(moved)
+        }
         requestMissingIcons(generation: generation)
         deadlineTask?.cancel()
         guard let deadline = state.nextDeadline(after: instant) else { return }
@@ -463,4 +480,103 @@ final class RemoteHealthController {
 
     /// The clock the panel's evidence runs on, for the agents' ages.
     var clockNow: Duration { nowProvider() }
+}
+
+// MARK: Moves
+
+extension RemoteHealthController {
+    /// Whether a tile can lift right now.
+    var movesEnabled: Bool { state.movesEnabled(at: clockNow) }
+
+    /// Sends one **move**, once, to the endpoint the health poll last reached,
+    /// exactly as a tap is sent: never again, and unconfirmed when no answer
+    /// arrives in time.
+    func move(_ tile: MoveTile, to destination: MoveDestination, appName: String) {
+        guard state.movesEnabled(at: clockNow) else { return }
+        send(.tile(tile, to: destination), appName: appName)
+    }
+
+    /// Sends the Undo of the move the notice shows; the notice goes at once.
+    func undoMove() {
+        guard let notice = state.movedNotice(at: clockNow), state.tapsEnabled(at: clockNow) else { return }
+        send(.undo(token: notice.undo), appName: notice.appName)
+    }
+
+    private func send(_ subject: MoveSubject, appName: String) {
+        guard moveTask == nil else { return }
+        let generation = self.generation
+        let request = MoveRequest(requestID: nextRequestID, heldMap: state.heldMapVersion, subject: subject, agents: state.agentAsk)
+        nextRequestID += 1
+        state.moveBegan(subject, appName: appName)
+        publishAndScheduleDeadline(generation: generation)
+        let endpoint = resolvedEndpoint
+        moveTask = Task { [weak self, pairing, sender] in
+            do {
+                let exchange = try await sender.exchange(
+                    .move(deviceID: pairing.deviceID, credential: pairing.credential, move: request),
+                    endpoint: endpoint,
+                    pinnedFingerprint: pairing.fingerprint,
+                    now: { .zero }
+                )
+                self?.moveAnswered(exchange.response, generation: generation)
+            } catch {
+                guard !Task.isCancelled else { return }
+                self?.moveUnanswered(generation: generation)
+            }
+        }
+        let deadline = clockNow + tapWait
+        moveTimeoutTask = Task { [weak self] in
+            guard let self else { return }
+            do { try await self.sleepUntil(deadline) }
+            catch { return }
+            self.moveUnanswered(generation: generation)
+        }
+    }
+
+    private func moveAnswered(_ response: PairingWireResponse, generation: Int) {
+        guard self.generation == generation, moveTask != nil else { return }
+        finishMove()
+        switch response {
+        case let .moved(macID, _, outcome, undo, reply) where macID == pairing.macID:
+            explicitStatus = nil
+            // Built after the Mac watched for the window, like a tap's reply.
+            state.received(reply, requestStartedAt: nil, isTapReply: true, at: clockNow)
+            state.moveEnded(outcome, undo: undo, at: clockNow)
+            publishAndScheduleDeadline(generation: generation)
+            announceMove()
+        case .rejected(.credentialRejected):
+            state.moveEnded(.moveFailed, undo: nil, at: clockNow)
+            stop()
+            forgetMap()
+            credentialWasRejected()
+        default:
+            state.moveEnded(.moveUnconfirmed, undo: nil, at: clockNow)
+            publishAndScheduleDeadline(generation: generation)
+            announceMove()
+            requestHealth(generation: generation, atOnce: true)
+        }
+    }
+
+    /// No answer within the wait, or the exchange failed: nothing is sent
+    /// again, and the iPad asks for health at once to see what happened.
+    private func moveUnanswered(generation: Int) {
+        guard self.generation == generation, moveTask != nil else { return }
+        moveTask?.cancel()
+        finishMove()
+        state.moveEnded(.moveUnconfirmed, undo: nil, at: clockNow)
+        publishAndScheduleDeadline(generation: generation)
+        announceMove()
+        requestHealth(generation: generation, atOnce: true)
+    }
+
+    private func finishMove() {
+        moveTask = nil
+        moveTimeoutTask?.cancel()
+        moveTimeoutTask = nil
+    }
+
+    private func announceMove() {
+        if let notice = state.movedNotice(at: clockNow) { announce(notice.spoken) }
+        else if let label = state.outcomeLabel(at: clockNow) { announce(label) }
+    }
 }

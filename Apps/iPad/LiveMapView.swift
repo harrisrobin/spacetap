@@ -36,6 +36,8 @@ final class LiveMapView: UIView {
     private var pressedFrame: CGRect?
     private(set) var isWaitingForAnswer = false
     private var waitTask: Task<Void, Never>?
+    /// A tile held for a **move**, where it would land, and what a drop sends.
+    let moves = LiveMapMoveState()
 
     /// A dimmed map stays in view for context while its accuracy is in doubt.
     /// VoiceOver hears the same doubt on every element.
@@ -63,6 +65,8 @@ final class LiveMapView: UIView {
         collectionView.alwaysBounceHorizontal = false
         collectionView.showsHorizontalScrollIndicator = false
         collectionView.delaysContentTouches = false
+        // One drop target for the whole map: it finds the card or label under the finger.
+        collectionView.addInteraction(UIDropInteraction(delegate: self))
         addSubview(collectionView)
         NSLayoutConstraint.activate([
             collectionView.leadingAnchor.constraint(equalTo: leadingAnchor),
@@ -74,6 +78,8 @@ final class LiveMapView: UIView {
         let cardRegistration = UICollectionView.CellRegistration<WorkspaceCardCell, String> { [weak self] cell, _, id in
             guard let self, let card = cardsByID[id] else { return }
             cell.windowListMenu = { [weak self] card in self?.windowList(for: card) }
+            cell.mover = self
+            cell.moveLook = moves.look
             cell.renameRequested = self.onRename == nil ? nil : { [weak self] card in self?.onRename?(card) }
             cell.configure(card, icon: icon, taps: taps, presses: self, motion: motion)
             cell.isDimmed = isDimmed
@@ -82,6 +88,7 @@ final class LiveMapView: UIView {
         let emptyRegistration = UICollectionView.CellRegistration<EmptyLineCell, String> { [weak self] cell, _, id in
             guard let self, let labels = emptyLinesByID[id] else { return }
             cell.configure(labels, taps: taps, presses: self, motion: motion)
+            cell.moveLook = moves.look
             cell.isDimmed = isDimmed
             cell.isWaiting = isWaitingForAnswer
         }
@@ -287,7 +294,7 @@ final class LiveMapView: UIView {
                 guard let self, let target = tile.target else { return }
                 self.chooseFromWindowList(target, app: tile.appName)
             }
-        })
+        } + [windowListMoves(for: card)].compactMap { $0 })
     }
 
     /// The tap a window list entry sends, under the same rules as its tile.
@@ -299,7 +306,7 @@ final class LiveMapView: UIView {
         onTap(target)
     }
 
-    private static func menuIcon(_ image: UIImage) -> UIImage {
+    static func menuIcon(_ image: UIImage) -> UIImage {
         UIGraphicsImageRenderer(size: CGSize(width: 28, height: 28)).image { _ in
             image.draw(in: CGRect(x: 0, y: 0, width: 28, height: 28))
         }

@@ -10,6 +10,23 @@ public struct LiveMapCards: Equatable, Sendable {
         public let cards: [Card]
         /// The display's workspaces with no tiled windows that are not on screen.
         public let emptyLine: [EmptyLabel]
+        /// Every workspace a **move** can put a window in, in the Mac's order.
+        public let destinations: [Destination]
+    }
+
+    /// A workspace a tile can be moved to, as the “Move to” menu lists it.
+    public struct Destination: Equatable, Sendable {
+        /// The card or empty-line label it is drawn as.
+        public let id: String
+        public let displayID: String
+        public let label: String
+        public let name: String?
+
+        /// “2”, or “2 Research” for a named workspace.
+        public var title: String { name.map { "\(label) \($0)" } ?? label }
+        /// “Workspace 2, Research”.
+        public var spoken: String { (["Workspace \(label)"] + [name].compactMap { $0 }).joined(separator: ", ") }
+        public var move: MoveDestination { MoveDestination(display: displayID, label: label) }
     }
 
     public struct Card: Equatable, Sendable {
@@ -102,8 +119,11 @@ public struct LiveMapCards: Equatable, Sendable {
     public static let tileDetailsUnavailable = "Tile details unavailable"
 
     public let groups: [Group]
+    /// Tiles can lift: the Mac's Spaceman moves a window by name.
+    public let movesWindows: Bool
 
     public init(map: WorkspaceMap) {
+        movesWindows = map.movesWindows
         var seenDisplayIDs: [String: Int] = [:]
         groups = map.displays.map { display in
             let occurrence = seenDisplayIDs[display.id, default: 0] + 1
@@ -113,7 +133,11 @@ public struct LiveMapCards: Equatable, Sendable {
             let id = occurrence == 1 ? display.id : "\(display.id) #\(occurrence)"
             var cards: [Card] = []
             var empties: [EmptyLabel] = []
+            var destinations: [Destination] = []
             for workspace in display.workspaces {
+                destinations.append(Destination(
+                    id: Self.cardID(display: id, label: workspace.label), displayID: id, label: workspace.label, name: workspace.name
+                ))
                 let target: TapTarget? = workspace.acceptsTaps ? .workspace(display: id, label: workspace.label) : nil
                 let itemID = Self.cardID(display: id, label: workspace.label)
                 if workspace.tiles.isEmpty, workspace.tileDetailsAvailable, !workspace.isOnScreen {
@@ -125,7 +149,7 @@ public struct LiveMapCards: Equatable, Sendable {
                     cards.append(Self.card(workspace, id: itemID, displayID: id, target: target))
                 }
             }
-            return Group(id: id, title: display.name, size: display.size, cards: cards, emptyLine: empties)
+            return Group(id: id, title: display.name, size: display.size, cards: cards, emptyLine: empties, destinations: destinations)
         }
     }
 
@@ -135,6 +159,12 @@ public struct LiveMapCards: Equatable, Sendable {
     }
 
     public var cards: [Card] { groups.flatMap(\.cards) }
+
+    /// The tile behind a tap target, as a **move** names it.
+    public static func moveTile(_ target: TapTarget?) -> MoveTile? {
+        guard case let .tile(display, label, slotID)? = target else { return nil }
+        return MoveTile(display: display, label: label, slotID: slotID)
+    }
     public var emptyLabels: [EmptyLabel] { groups.flatMap(\.emptyLine) }
 
     /// Every target the map offers: card headers, tiles and empty-line buttons.

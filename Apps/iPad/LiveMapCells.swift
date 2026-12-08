@@ -98,6 +98,15 @@ final class WorkspaceCardCell: UICollectionViewCell {
     private var motion: PanelMotion?
     var isDimmed = false { didSet { updateDimmedNote() } }
     var isWaiting = false { didSet { targetControls.forEach { $0.isWaiting = isWaiting } } }
+    /// Lifts tiles for a **move**; set by the map.
+    weak var mover: (any LiveMapMoving)?
+    /// How a held tile shows on this card.
+    var moveLook = LiveMapMoveLook() {
+        didSet {
+            guard moveLook != oldValue else { return }
+            updateCardAppearance()
+        }
+    }
     /// Opens the window list of a crowded card; set by the map.
     var windowListMenu: ((LiveMapCards.Card) -> UIMenu?)?
     /// Holding the header for half a second asks to rename the workspace; set by the map.
@@ -149,6 +158,8 @@ final class WorkspaceCardCell: UICollectionViewCell {
     var spokenDetail: String? { card?.tiles.isEmpty == true ? detailLabel.text : nil }
     var isCrowded: Bool { cardLayout?.isCrowded ?? false }
     var showsOnScreenOutline: Bool { card?.isOnScreen == true && contentView.layer.borderColor == PanelTheme.mint.cgColor }
+    /// The mint ring and “Move here” of the card a held tile is over.
+    var showsLandingRing: Bool { moveLook.over == card?.id && contentView.layer.borderColor == PanelTheme.mint.cgColor }
 
     func configure(
         _ card: LiveMapCards.Card,
@@ -174,6 +185,7 @@ final class WorkspaceCardCell: UICollectionViewCell {
             if view.superview == nil { diagram.insertSubview(view, belowSubview: windowListButton) }
             view.motion = motion
             view.update(tile, icon: tile.iconKey.flatMap(icon), onScreen: card.isOnScreen)
+            mover?.installMoves(on: view)
             kept[tile.id] = view
         }
         for (id, view) in tileViewsByID where kept[id] == nil {
@@ -218,7 +230,12 @@ final class WorkspaceCardCell: UICollectionViewCell {
         let crowded = cardLayout?.isCrowded ?? false
         for tile in card.tiles {
             // On a crowded card no tile is a target: the diagram opens the window list.
-            tileViewsByID[tile.id]?.setTarget(crowded ? nil : tile.target, taps: taps, presses: presses)
+            guard let view = tileViewsByID[tile.id] else { continue }
+            view.setTarget(crowded ? nil : tile.target, taps: taps, presses: presses)
+            view.moveAction = mover?.canLift(view) == true ? { [weak self, weak view] in
+                guard let view else { return }
+                self?.mover?.moveByVoiceOver(view)
+            } : nil
         }
         let listed = crowded && !card.windowList.isEmpty && card.acceptsTaps
         let available = listed && taps.enabled && taps.pending == nil
@@ -253,10 +270,20 @@ final class WorkspaceCardCell: UICollectionViewCell {
 
     private func updateCardAppearance() {
         guard let card else { return }
-        contentView.backgroundColor = card.isOnScreen ? PanelTheme.onScreenCard : PanelTheme.card
+        // The card a held tile would land on is the one other mint outline.
+        let landing = moveLook.over == card.id
+        let outlined = card.isOnScreen || landing
+        contentView.backgroundColor = landing ? LiveMapMoveLook.landingCard : (card.isOnScreen ? PanelTheme.onScreenCard : PanelTheme.card)
         contentView.layer.cornerRadius = cornerRadius
-        contentView.layer.borderWidth = card.isOnScreen ? PanelTheme.onScreenOutlineWidth(traitCollection) : 1
-        contentView.layer.borderColor = (card.isOnScreen ? PanelTheme.mint : PanelTheme.hairline).resolvedColor(with: traitCollection).cgColor
+        contentView.layer.borderWidth = outlined ? PanelTheme.onScreenOutlineWidth(traitCollection) : 1
+        contentView.layer.borderColor = (outlined ? PanelTheme.mint : PanelTheme.hairline).resolvedColor(with: traitCollection).cgColor
+        headerControl.showsMoveHere = landing
+        headerControl.moveDim = moveLook.isHolding && !landing ? LiveMapMoveLook.headerDim : 1
+        for view in tileViews {
+            let lifted = moveLook.lifted == LiveMapMoveLook.Lifted(cardID: card.id, tileID: view.tile.id)
+            view.isLiftedAway = lifted
+            view.moveDim = !moveLook.isHolding || lifted ? 1 : (landing ? LiveMapMoveLook.landingTileDim : LiveMapMoveLook.tileDim)
+        }
         headerControl.configure(card, slim: cardLayout?.isSlim ?? false, compact: widthClass == .compact, cornerRadius: max(4, cornerRadius - 4))
         detailBorder.strokeColor = PanelTheme.glyph.cgColor
         detailBorder.isHidden = card.content != .tileDetailsUnavailable
@@ -325,6 +352,16 @@ final class EmptyLineCell: UICollectionViewCell {
     private(set) var labels: [LiveMapCards.EmptyLabel] = []
     var isDimmed = false { didSet { updateDimmedNote() } }
     var isWaiting = false { didSet { controls.forEach { $0.isWaiting = isWaiting } } }
+    /// While a tile is held, every label is a chip a tile can be dropped on.
+    var moveLook = LiveMapMoveLook() {
+        didSet { if moveLook != oldValue { updateChips() } }
+    }
+
+    private func updateChips() {
+        for control in controls {
+            control.chip = !moveLook.isHolding ? .none : (moveLook.over == control.emptyLabel.id ? .over : .shown)
+        }
+    }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -358,6 +395,7 @@ final class EmptyLineCell: UICollectionViewCell {
             control.removeFromSuperview()
         }
         controlsByID = kept
+        updateChips()
         contentView.accessibilityElements = [word] + controls
         updateDimmedNote()
         setNeedsLayout()
