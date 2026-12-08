@@ -214,8 +214,10 @@ func rexShowsAnAgent() async throws {
     let report = try await nextReport(&events)
     let key = try #require(report.agents.first { $0.name == "migrate · right" }?.key)
 
+    let callsBefore = runner.calls.count
     try await source.show(agentKey: key, inProcess: 777)
-    #expect(Array(runner.calls.suffix(2)) == [
+    // The follower already knows the app's client: the jump makes two calls, not three.
+    #expect(Array(runner.calls.dropFirst(callsBefore)) == [
         ["-C", "client:app", "do", "session.select", "session_id=session:api", "window_id=window:migrate"],
         ["focus", "-s", "session:api", "block:m2"],
     ])
@@ -224,6 +226,30 @@ func rexShowsAnAgent() async throws {
     // Remote Control off: Rex refuses the selection, and the jump fails.
     runner.removeOutput(for: "-C client:app do session.select session_id=session:api window_id=window:migrate")
     await #expect(throws: RexCLIError.self) { try await source.show(agentKey: key, inProcess: 777) }
+}
+
+@MainActor
+@Test("a jump to a Rex app the follower does not know yet looks its client up first", .timeLimit(.minutes(1)))
+func rexShowsAnAgentInANewApp() async throws {
+    let runner = RexFixture.desk()
+    // The app is not connected when the follower lists, and connects before the jump.
+    runner.setOutput(RexFixture.clients(appPID: nil), for: "client ls --json")
+    runner.setOutput("{}", for: "-C client:app do session.select session_id=session:api window_id=window:migrate")
+    runner.setOutput("", for: "focus -s session:api block:m2")
+    let source = RexAgentSource(runner: runner, sleep: { _ in })
+    var events = source.follow().makeAsyncIterator()
+    let report = try await nextReport(&events)
+    #expect(report.processIDs.isEmpty)
+    let key = try #require(report.agents.first { $0.name == "migrate · right" }?.key)
+    runner.setOutput(RexFixture.clients(appPID: 777), for: "client ls --json")
+
+    let callsBefore = runner.calls.count
+    try await source.show(agentKey: key, inProcess: 777)
+    #expect(Array(runner.calls.dropFirst(callsBefore)) == [
+        ["client", "ls", "--json"],
+        ["-C", "client:app", "do", "session.select", "session_id=session:api", "window_id=window:migrate"],
+        ["focus", "-s", "session:api", "block:m2"],
+    ])
 }
 
 @Test("the command line never starts a Rex server and reads through pipes only")
