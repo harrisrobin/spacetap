@@ -160,17 +160,18 @@ extension SpacemanHealthPresentation {
             sessionLocked()
         }
         renewRemoteDemand(observerID, at: now)
-        if macLocked {
-            return (.notReady, remoteReply(requestID: tap.requestID, heldMap: tap.heldMap, at: now))
+        func answer(_ outcome: TapOutcome, at instant: Duration) -> (TapOutcome, RemoteHealthReply) {
+            (outcome, sent(remoteReply(requestID: tap.requestID, heldMap: tap.heldMap, at: instant), to: observerID, at: instant))
         }
+        if macLocked { return answer(.notReady, at: now) }
         // A repeated tap never runs again. This comes before the Ready and
         // target checks on purpose: a repeat gets the first tap's outcome,
         // not a verdict on a map the first tap has since changed.
         switch taps[observerID]?[tap.tapID] {
         case .running:
-            return (.switchUnconfirmed, remoteReply(requestID: tap.requestID, heldMap: tap.heldMap, at: now))
+            return answer(.switchUnconfirmed, at: now)
         case let .finished(outcome):
-            return (outcome, remoteReply(requestID: tap.requestID, heldMap: tap.heldMap, at: now))
+            return answer(outcome, at: now)
         case nil:
             break
         }
@@ -187,7 +188,7 @@ extension SpacemanHealthPresentation {
 
         let answeredAt = await clock.now()
         if !(await session.isAvailable()) { sessionLocked() }
-        return (outcome, remoteReply(requestID: tap.requestID, heldMap: tap.heldMap, at: answeredAt))
+        return answer(outcome, at: answeredAt)
     }
 
     /// Checks the tap, passes at most one command to Spaceman, and watches for its result.

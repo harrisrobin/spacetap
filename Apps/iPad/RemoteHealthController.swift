@@ -9,6 +9,11 @@ final class RemoteHealthController {
     private var pollingTask: Task<Void, Never>?
     private var deadlineTask: Task<Void, Never>?
     private var requestTask: Task<Void, Never>?
+    /// The request 100 ms after a reply from a Mac that holds requests.
+    private var followUpTask: Task<Void, Never>?
+    /// The last health reply said the Mac holds requests. Until one does, and
+    /// after any request that got no reply, the iPad polls every 3 seconds.
+    private var macHolds = false
     private var nextRequestID: UInt64 = 1
     private var generation = 0
     private let recovery: PairingConnectionFlow
@@ -69,6 +74,7 @@ final class RemoteHealthController {
         sleepUntil: @escaping @Sendable (Duration) async throws -> Void,
         icons: AppIconCache? = nil,
         attemptTimeout: Duration = .seconds(2),
+        attemptsOnClock: Bool = false,
         tapWait: Duration = .seconds(4),
         statusDidChange: @escaping (RemoteStatus) -> Void,
         credentialWasRejected: @escaping () -> Void,
@@ -80,7 +86,12 @@ final class RemoteHealthController {
         let fallback = PairingConnectionEndpoint.hostPort(host: pairing.host, port: pairing.port)
         self.fallback = fallback
         resolvedEndpoint = fallback
-        recovery = PairingConnectionFlow(discovery: discovery, sender: sender, attemptTimeout: attemptTimeout)
+        // Attempt timeouts run on the continuous clock unless a test asks for
+        // them on its own clock.
+        let attemptSleep: (@Sendable (Duration) async throws -> Void)? = attemptsOnClock ? sleepUntil : nil
+        recovery = PairingConnectionFlow(
+            discovery: discovery, sender: sender, attemptTimeout: attemptTimeout, sleepUntil: attemptSleep
+        )
         self.sender = sender
         nowProvider = now
         self.sleepUntil = sleepUntil
@@ -97,6 +108,8 @@ final class RemoteHealthController {
         // The live map survives backgrounding within a launch; the link and
         // evidence start over and must be verified by a fresh reply.
         state = RemoteHealthState(macName: pairing.macName, heldMap: state.heldMap)
+        // Each activation starts on the poll until a reply says the Mac holds.
+        macHolds = false
         explicitStatus = nil
         // Each activation asks once more for icons that are still missing.
         iconsAskedThisActivation = []
@@ -123,20 +136,29 @@ final class RemoteHealthController {
         pollingTask?.cancel()
         deadlineTask?.cancel()
         requestTask?.cancel()
+        followUpTask?.cancel()
         iconTask?.cancel()
         pollingTask = nil
         deadlineTask = nil
         requestTask = nil
+        followUpTask = nil
         iconTask = nil
         iconQueue = []
     }
 
-    private func requestHealth(generation: Int) {
+    /// Asks for health unless a request is already out: there is never more
+    /// than one. The 3-second poll keeps calling this while a Mac holds
+    /// requests too, so a broken chain of follow-ups cannot stop the link.
+    /// `atOnce` leaves the hold off, for a question that needs its answer now.
+    private func requestHealth(generation: Int, atOnce: Bool = false) {
         // The poll keeps going while a tap waits: a slow tap must never let
         // the link's 6-second deadline pass.
         guard requestTask == nil else { return }
+        followUpTask?.cancel()
+        followUpTask = nil
         let requestID = nextRequestID
         nextRequestID += 1
+        let hold = macHolds && !atOnce ? HealthHold(shownReply: state.shownReplyID) : nil
         requestTask = Task { [weak self, pairing] in
             defer { self?.requestFinished(generation: generation) }
             guard let self, self.generation == generation else { return }
@@ -144,7 +166,8 @@ final class RemoteHealthController {
                 deviceID: pairing.deviceID,
                 credential: pairing.credential,
                 requestID: requestID,
-                heldMap: self.state.heldMapVersion
+                heldMap: self.state.heldMapVersion,
+                hold: hold
             )
             do {
                 let result = try await self.recovery.requestResolved(
@@ -159,6 +182,7 @@ final class RemoteHealthController {
                 self.receive(result.response, evidenceAnchor: result.sentAt, generation: generation)
             } catch PairingTransportError.localNetworkDenied {
                 guard self.generation == generation else { return }
+                self.macHolds = false
                 let status = RemoteStatus(macName: nil, words: "Local Network access denied · Enable Space Tap in Settings", tone: .attention)
                 self.explicitStatus = status
                 self.statusDidChange(status)
@@ -169,10 +193,14 @@ final class RemoteHealthController {
                 self.identityChanged()
             } catch PairingTransportError.connectionFailed {
                 guard self.generation == generation else { return }
+                self.macHolds = false
                 self.state.connectionFailed()
                 self.publishAndScheduleDeadline(generation: generation)
             } catch {
-                // Silence ages the last authenticated reply; the next scheduled request retries.
+                // Silence ages the last authenticated reply; the next scheduled
+                // request retries, without a hold, as before held requests.
+                guard self.generation == generation else { return }
+                self.macHolds = false
             }
         }
     }
@@ -231,7 +259,7 @@ final class RemoteHealthController {
             state.tapEnded(.switchUnconfirmed, at: now)
             publishAndScheduleDeadline(generation: generation)
             announceOutcome()
-            requestHealth(generation: generation)
+            requestHealth(generation: generation, atOnce: true)
         }
     }
 
@@ -248,7 +276,7 @@ final class RemoteHealthController {
         state.tapEnded(.switchUnconfirmed, at: now)
         publishAndScheduleDeadline(generation: generation)
         announceOutcome()
-        requestHealth(generation: generation)
+        requestHealth(generation: generation, atOnce: true)
     }
 
     private func finishTap() {
@@ -264,6 +292,9 @@ final class RemoteHealthController {
         tapsDidChange(taps)
     }
 
+    /// A health request is out. Tests wait on it; the panel never shows it.
+    var isAskingForHealth: Bool { requestTask != nil }
+
     private func requestFinished(generation: Int) {
         guard self.generation == generation else { return }
         requestTask = nil
@@ -276,12 +307,29 @@ final class RemoteHealthController {
             explicitStatus = nil
             state.received(reply, requestStartedAt: evidenceAnchor, at: now)
             publishAndScheduleDeadline(generation: generation)
+            macHolds = reply.holdsRequests
+            if macHolds { askAgainSoon(generation: generation) }
         case .rejected(.credentialRejected):
             stop()
             forgetMap()
             credentialWasRejected()
         default:
-            break
+            macHolds = false
+        }
+    }
+
+    /// A Mac that holds requests is asked again 100 ms after each reply.
+    private func askAgainSoon(generation: Int) {
+        followUpTask?.cancel()
+        let deadline = now + HealthHold.followUp
+        followUpTask = Task { [weak self] in
+            guard let self else { return }
+            do { try await self.sleepUntil(deadline) }
+            catch { return }
+            guard self.generation == generation else { return }
+            self.followUpTask = nil
+            // The request this follows has finished by now: its reply is in.
+            self.requestHealth(generation: generation)
         }
     }
 

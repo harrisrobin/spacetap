@@ -38,8 +38,10 @@ private final class CompanionDelegate: NSObject, NSApplicationDelegate, NSMenuDe
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         do {
-            pairing = try MacPairingService { [health] requestID, observerID, heldMap in
-                await health.remoteHealthRequested(requestID: requestID, observerID: observerID, heldMap: heldMap)
+            pairing = try MacPairingService { [health] requestID, observerID, heldMap, hold in
+                await health.remoteHealthRequested(
+                    requestID: requestID, observerID: observerID, heldMap: heldMap, hold: hold
+                )
             } iconProvider: { [health] iconKey in
                 await health.appIconRequested(iconKey: iconKey)
             } tapProvider: { [health] tap, observerID in

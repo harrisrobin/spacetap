@@ -144,7 +144,7 @@ extension ControlledHealthSender {
     /// spec's delivery contract, so tests check it on purpose despite the rule
     /// against asserting wire details.
     func heldMap(inRequest index: Int) -> SnapshotVersion? {
-        guard index <= requests.count, case let .health(_, _, _, heldMap) = requests[index - 1] else { return nil }
+        guard index <= requests.count, case let .health(_, _, _, heldMap, _) = requests[index - 1] else { return nil }
         return heldMap
     }
 }

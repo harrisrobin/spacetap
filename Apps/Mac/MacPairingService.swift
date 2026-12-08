@@ -4,7 +4,7 @@ import Darwin
 import SystemConfiguration
 
 actor MacPairingService {
-    typealias HealthProvider = @MainActor @Sendable (UInt64, String, SnapshotVersion?) async -> RemoteHealthReply
+    typealias HealthProvider = @MainActor @Sendable (UInt64, String, SnapshotVersion?, HealthHold?) async -> RemoteHealthReply
     typealias IconProvider = @MainActor @Sendable (String) async -> Data?
     typealias TapProvider = @MainActor @Sendable (TapRequest, String) async -> (TapOutcome, RemoteHealthReply)
     struct Started: Sendable {
@@ -124,14 +124,14 @@ actor MacPairingService {
             return await authority.authenticate(deviceID: deviceID, credential: credential)
                 ? .authenticated(macID: macID, macName: macName)
                 : .rejected(.credentialRejected)
-        case let .health(deviceID, credential, requestID, heldMap):
+        case let .health(deviceID, credential, requestID, heldMap, hold):
             guard deviceID.utf8.count <= 128, credential.value.utf8.count <= 128 else {
                 return .rejected(.invalidRequest)
             }
             guard await authority.authenticate(deviceID: deviceID, credential: credential) else {
                 return .rejected(.credentialRejected)
             }
-            let reply = await healthProvider(requestID, deviceID, heldMap)
+            let reply = await healthProvider(requestID, deviceID, heldMap, hold)
             guard await authority.authenticate(deviceID: deviceID, credential: credential) else {
                 return .rejected(.credentialRejected)
             }

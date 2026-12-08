@@ -226,7 +226,7 @@ func revokedIPadTapReachesNothing() async throws {
             requestID: 1, heldMap: nil, target: studioTwo
         )),
         authority: authority, macID: "mac", macName: "MacBook",
-        health: { _, _, _ in fatalError("no health request") },
+        health: { _, _, _, _ in fatalError("no health request") },
         icon: { _ in nil },
         tap: { tap, _ in
             await counter.record()

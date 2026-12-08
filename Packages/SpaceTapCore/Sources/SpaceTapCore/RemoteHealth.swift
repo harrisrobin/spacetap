@@ -34,6 +34,13 @@ public struct RemoteHealthReply: Codable, Equatable, Sendable {
     /// The Mac's screen is locked or another user's session is active. A
     /// locked reply never carries a map.
     public let macLocked: Bool
+    /// The Mac holds a request that carries a `HealthHold`. False from a Mac
+    /// from before held requests, which leaves the iPad on the 3-second poll.
+    public let holdsRequests: Bool
+    /// How long the Mac held this request before answering. The evidence
+    /// durations above are measured when the reply was sent, so the iPad
+    /// anchors them this much after it sent the request.
+    public let heldMilliseconds: Int64?
 
     public init(
         requestID: UInt64,
@@ -42,7 +49,9 @@ public struct RemoteHealthReply: Codable, Equatable, Sendable {
         mode: ModeEvidence,
         map: MapEvidence = .reading,
         mapUpdate: LiveMapUpdate? = nil,
-        macLocked: Bool = false
+        macLocked: Bool = false,
+        holdsRequests: Bool = false,
+        heldMilliseconds: Int64? = nil
     ) {
         self.requestID = requestID
         self.sessionID = sessionID
@@ -51,12 +60,38 @@ public struct RemoteHealthReply: Codable, Equatable, Sendable {
         self.map = map
         self.mapUpdate = macLocked ? nil : mapUpdate
         self.macLocked = macLocked
+        self.holdsRequests = holdsRequests
+        self.heldMilliseconds = heldMilliseconds
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case requestID, sessionID, workspace, mode, map, mapUpdate, macLocked, holdsRequests, heldMilliseconds
+    }
+
+    /// Every field added with held requests is optional on the wire, so a
+    /// reply from an older Mac still reads.
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            requestID: try container.decode(UInt64.self, forKey: .requestID),
+            sessionID: try container.decode(UUID.self, forKey: .sessionID),
+            workspace: try container.decode(WorkspaceEvidence.self, forKey: .workspace),
+            mode: try container.decode(ModeEvidence.self, forKey: .mode),
+            map: try container.decode(MapEvidence.self, forKey: .map),
+            mapUpdate: try container.decodeIfPresent(LiveMapUpdate.self, forKey: .mapUpdate),
+            macLocked: try container.decode(Bool.self, forKey: .macLocked),
+            holdsRequests: try container.decodeIfPresent(Bool.self, forKey: .holdsRequests) ?? false,
+            heldMilliseconds: try container.decodeIfPresent(Int64.self, forKey: .heldMilliseconds)
+        )
     }
 
     /// The reply without its map, reporting the map unavailable so the iPad
     /// says so rather than waiting for a map that cannot arrive.
     public func withoutMapUpdate() -> Self {
-        .init(requestID: requestID, sessionID: sessionID, workspace: workspace, mode: mode, map: .unavailable, macLocked: macLocked)
+        .init(
+            requestID: requestID, sessionID: sessionID, workspace: workspace, mode: mode, map: .unavailable,
+            macLocked: macLocked, holdsRequests: holdsRequests, heldMilliseconds: heldMilliseconds
+        )
     }
 }
 
@@ -115,6 +150,9 @@ public struct RemoteHealthState: Sendable {
     private var macLocked = false
     private let linkFreshness: Duration
     public private(set) var heldMap: LiveMapUpdate?
+    /// The request ID of the last reply taken in, which is what the panel
+    /// shows. A held request names it so the Mac knows what to compare with.
+    public private(set) var shownReplyID: UInt64?
     /// The target of the **tap** waiting for its answer, if any.
     public private(set) var pendingTap: TapTarget?
     private var outcome: (status: RemoteStatus, until: Duration)?
@@ -156,8 +194,12 @@ public struct RemoteHealthState: Sendable {
         explicitlyDisconnected = false
         if connectionAttemptedAt == nil { connectionAttemptedAt = now }
         latestRequestID = max(latestRequestID ?? 0, reply.requestID)
+        shownReplyID = reply.requestID
         replyReceivedAt = now
-        let evidenceAnchor = requestStartedAt ?? now
+        // A held reply's durations start when the Mac sent it, which is at
+        // least the hold after the request left the iPad.
+        let held = Duration.milliseconds(max(0, reply.heldMilliseconds ?? 0))
+        let evidenceAnchor = requestStartedAt.map { min($0 + held, now) } ?? now
         func expiry(_ milliseconds: Int64) -> Duration { evidenceAnchor + .milliseconds(max(0, milliseconds)) }
         workspace = switch reply.workspace {
         case .checking: .checking

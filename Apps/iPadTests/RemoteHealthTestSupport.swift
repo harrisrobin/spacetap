@@ -217,7 +217,7 @@ nonisolated final class TestRemoteHealthClock: @unchecked Sendable {
     private let lock = NSLock()
     private var instant: Duration = .zero
     private var sleepers: [(id: UUID, deadline: Duration, continuation: CheckedContinuation<Void, Error>)] = []
-    private var sleeperWaiters: [(Duration, CheckedContinuation<Void, Never>)] = []
+    private var sleeperWaiters: [(deadline: Duration, count: Int, continuation: CheckedContinuation<Void, Never>)] = []
 
     var now: Duration { lock.withLock { instant } }
 
@@ -225,7 +225,7 @@ nonisolated final class TestRemoteHealthClock: @unchecked Sendable {
         let id = UUID()
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-                let ready = lock.withLock { () -> [(Duration, CheckedContinuation<Void, Never>)] in
+                let ready = lock.withLock { () -> [(deadline: Duration, count: Int, continuation: CheckedContinuation<Void, Never>)] in
                     if Task.isCancelled {
                         continuation.resume(throwing: CancellationError())
                         return []
@@ -235,23 +235,24 @@ nonisolated final class TestRemoteHealthClock: @unchecked Sendable {
                         return []
                     }
                     sleepers.append((id, deadline, continuation))
-                    let ready = sleeperWaiters.filter { $0.0 == deadline }
-                    sleeperWaiters.removeAll { $0.0 == deadline }
+                    let sleeping = sleepers.count { $0.deadline == deadline }
+                    let ready = sleeperWaiters.filter { $0.deadline == deadline && $0.count <= sleeping }
+                    sleeperWaiters.removeAll { $0.deadline == deadline && $0.count <= sleeping }
                     return ready
                 }
-                ready.forEach { $0.1.resume() }
+                ready.forEach { $0.continuation.resume() }
             }
         } onCancel: {
             cancelSleep(id: id)
         }
     }
 
-    func waitForSleep(at deadline: Duration) async {
-        if lock.withLock({ sleepers.contains { $0.deadline == deadline } }) { return }
+    /// Waits until `count` sleepers wait for `deadline` at once.
+    func waitForSleep(at deadline: Duration, count: Int = 1) async {
         await withCheckedContinuation { continuation in
             let ready = lock.withLock {
-                if sleepers.contains(where: { $0.deadline == deadline }) { return true }
-                sleeperWaiters.append((deadline, continuation))
+                if sleepers.count(where: { $0.deadline == deadline }) >= count { return true }
+                sleeperWaiters.append((deadline, count, continuation))
                 return false
             }
             if ready { continuation.resume() }
