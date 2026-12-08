@@ -31,6 +31,10 @@ public struct AgentHookSettings: Sendable {
         Entry(event: "PostToolUse", arguments: "signal --hook", timeout: 5),
     ]
 
+    /// The order every build has inserted its events in, each after the
+    /// members already there.
+    static let insertionOrder = ["PermissionRequest", "PostToolUse", "Stop"]
+
     /// The command's path, quoted for the shell the agent runs hooks with.
     public let command: String
 
@@ -101,12 +105,19 @@ public struct AgentHookSettings: Sendable {
                 let element = spans.text(elements[index].start, elements[index].end)
                 // An event list or hooks object goes only when install made it,
                 // which it would have written exactly so; one the owner had,
-                // even empty, keeps every byte it had.
+                // even empty, keeps every byte it had. An owner's empty list
+                // filled by install reads as a fresh list, so the member is
+                // compared as install inserts one: after every member already
+                // there, with only events inserted after it to follow.
                 let freshArray = "[\n" + String(repeating: unit, count: 3) + element + "\n" + String(repeating: unit, count: 2) + "]"
                 let freshHooks = "{\n" + String(repeating: unit, count: 2) + Self.quoted(event.key) + ": " + freshArray + "\n" + unit + "}"
+                let memberStart = eventIndex > 0 ? events[eventIndex - 1].value.end : hooks.value.start + 1
+                let insertedMember = (eventIndex > 0 ? ",\n" : "\n") + String(repeating: unit, count: 2) + Self.quoted(event.key) + ": " + freshArray
+                let order = Self.insertionOrder.firstIndex(of: event.key) ?? Self.insertionOrder.count
+                let laterOnly = events[(eventIndex + 1)...].allSatisfy { (Self.insertionOrder.firstIndex(of: $0.key) ?? -1) > order }
                 if elements.count > 1 {
                     text = Self.removeElement(at: index, of: elements, text: text)
-                } else if spans.text(event.value.start, event.value.end) != freshArray {
+                } else if spans.text(memberStart, event.value.end) != insertedMember || !laterOnly {
                     text = Self.splice(text, event.value.start + 1, elements[0].end, "")
                 } else if events.count > 1 || spans.text(hooks.value.start, hooks.value.end) != freshHooks {
                     text = Self.removeMember(at: eventIndex, of: events, in: hooks.value, text: text)

@@ -191,6 +191,18 @@ struct AgentHookSettingsTests {
         #expect(try hooks.removing(from: installed) == file)
     }
 
+    /// After install these lists read exactly as a list install made: only
+    /// where they sit says they were the owner's.
+    @Test("an empty event list the owner wrote in install's own layout comes back byte for byte", arguments: [
+        "{\n  \"hooks\": {\n    \"Stop\": [\n    ]\n  },\n  \"b\": [1, 2]\n}\n",
+        "{\n  \"hooks\": {\n    \"Notification\": [\n      { \"hooks\": [] }\n    ],\n    \"Stop\": [\n    ]\n  }\n}\n",
+    ])
+    func ownersEmptyListInInstallsLayout(file: String) throws {
+        let installed = try hooks.installing(into: file)
+        #expect(try hooks.isInstalled(in: installed))
+        #expect(try hooks.removing(from: installed) == file)
+    }
+
     @Test("a file with hooks given twice is refused: readers take the last, an edit would change the first")
     func duplicateKeys() {
         #expect(throws: AgentHookSettings.Failure.unreadable) {
