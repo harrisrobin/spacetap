@@ -14,6 +14,18 @@ final class AgentRowControl: LiveMapTargetControl {
     private let ageLabel = UILabel()
     /// In the sheet at accessibility text sizes the message takes a line of its own.
     var twoLines = false { didSet { if twoLines != oldValue { setNeedsLayout() } } }
+    /// With a detail pane, or in the sheet with one, a tap selects the row rather than jumping.
+    var onSelect: (() -> Void)? {
+        didSet { updateAccessibility() }
+    }
+    /// The row the detail shows sits on the tile colour.
+    var isSelectedRow = false {
+        didSet {
+            guard isSelectedRow != oldValue else { return }
+            updateAppearance()
+            updateAccessibility()
+        }
+    }
 
     init(_ row: AgentConsole.Row) {
         self.row = row
@@ -40,9 +52,24 @@ final class AgentRowControl: LiveMapTargetControl {
         }
         updateFonts()
         update(row)
+        addAction(UIAction { [weak self] _ in self?.onSelect?() }, for: .touchUpInside)
         registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (control: AgentRowControl, _) in
             control.updateFonts()
         }
+    }
+
+    /// Makes the row select instead of jump: it takes touches whatever the status.
+    func setSelecting(_ select: (() -> Void)?) {
+        onSelect = select
+        if select != nil { isEnabled = true }
+    }
+
+    override func accessibilityActivate() -> Bool {
+        if let onSelect {
+            onSelect()
+            return true
+        }
+        return super.accessibilityActivate()
     }
 
     private func updateFonts() {
@@ -96,11 +123,15 @@ final class AgentRowControl: LiveMapTargetControl {
     var dotColor: UIColor? { dot.backgroundColor }
     var ageText: String? { ageLabel.text }
 
-    override var restingColor: UIColor? { nil }
+    override var restingColor: UIColor? { isSelectedRow ? PanelTheme.tile : nil }
     override var pressedColor: UIColor? { PanelTheme.tilePressed }
     override var pendingColor: UIColor? { PanelTheme.pendingTile }
 
     override func updateAccessibility() {
+        if onSelect != nil {
+            accessibilityTraits = isSelectedRow ? [.button, .selected] : [.button]
+            return
+        }
         var traits: UIAccessibilityTraits = tapTarget == nil ? [.staticText] : [.button]
         if tapTarget != nil, !isAvailable { traits.insert(.notEnabled) }
         accessibilityTraits = traits
@@ -256,6 +287,22 @@ final class AgentConsoleView: UIView {
     /// Waits while a leaving row fades out. Tests control the clock.
     var sleepFor: (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
     weak var motion: PanelMotion?
+    /// Asks for one agent's last lines, or for none.
+    var followLines: (String?) -> Void = { _ in }
+    /// Receives the owner's answer to an ask.
+    var onAnswer: (String, AskAnswer) -> Void = { _, _ in }
+    /// The ask whose answer is on its way to the Mac.
+    private(set) var answering: String?
+
+    /// What the owner turned on in the Mac companion.
+    private(set) var features: ConsoleFeatures = .off
+    private(set) var linesState: AgentLinesState = .none
+    /// The row the owner picked; until then the selection follows the most urgent agent.
+    private(set) var pickedID: String?
+    /// The row opened in place in the sheet.
+    private(set) var openedInSheet: String?
+    private var followed: String?
+    let detail = AgentDetailView()
 
     private(set) var state: AgentConsoleState = .absent
     private(set) var console: AgentConsole?
@@ -291,6 +338,7 @@ final class AgentConsoleView: UIView {
         card.addSubview(summaryLabel)
         card.addSubview(scrollView)
         addSubview(card)
+        addSubview(detail)
         addSubview(bar)
         bar.addAction(UIAction { [weak self] _ in self?.openSheet() }, for: .touchUpInside)
         card.isAccessibilityElement = false
@@ -350,9 +398,105 @@ final class AgentConsoleView: UIView {
     /// The height the console takes at the bottom of the panel, zero when absent.
     var preferredHeight: CGFloat {
         guard let console else { return 0 }
+        if isTwoPane { return AgentConsoleMetrics.detailHeight }
         return isCard
             ? AgentConsoleMetrics.cardHeight(rows: console.visibleRowsPerColumn)
             : AgentBarControl.height(for: traitCollection)
+    }
+
+    /// The wide console with either setting on: the list and the selected agent's detail.
+    var isTwoPane: Bool { isCard && features.showsDetail && console != nil }
+
+    /// Rows select rather than jump: in two panes, and in a sheet with a detail to open.
+    var rowsSelect: Bool { features.showsDetail && (isTwoPane || sheet != nil) }
+
+    /// The agent the detail pane shows.
+    var selectedID: String? {
+        guard let console else { return nil }
+        if let pickedID, console.rows.contains(where: { $0.id == pickedID }) { return pickedID }
+        return console.mostUrgentRowID
+    }
+
+    // MARK: Last lines and selection
+
+    /// The owner turned last lines or answers on or off in the Mac companion.
+    func showFeatures(_ features: ConsoleFeatures) {
+        guard features != self.features else { return }
+        self.features = features
+        if !features.lastLines { linesState = .none }
+        updateTargets()
+        sheet?.updateTargets()
+        updateSelection()
+        heightDidChange()
+        setNeedsLayout()
+    }
+
+    /// The selected agent's lines, as the Mac last sent them.
+    func showLines(_ state: AgentLinesState) {
+        guard state != linesState else { return }
+        linesState = features.lastLines ? state : .none
+        updateSelection()
+    }
+
+    /// The owner picks a row: from now on the detail shows it.
+    func select(_ id: String) {
+        pickedID = id
+        if sheet != nil { openedInSheet = openedInSheet == id ? nil : id }
+        updateSelection()
+        sheet?.view.setNeedsLayout()
+    }
+
+    /// The row the detail shows, the row it marks, and whose lines are asked for.
+    func updateSelection() {
+        let selected = selectedID
+        for row in rows { row.isSelectedRow = isTwoPane && row.row.id == selected }
+        let row = console?.rows.first { $0.id == selected }
+        configureAsk(detail.askCard, for: row)
+        detail.show(row, lines: features.lastLines ? linesState.lines(for: selected) : nil)
+        setJumpTarget(detail.jump, for: row)
+        sheet?.updateDetail()
+        let wanted: String? = if !features.lastLines || window == nil {
+            nil
+        } else if isTwoPane {
+            selected
+        } else if sheet != nil {
+            openedInSheet
+        } else {
+            nil
+        }
+        if wanted != followed {
+            followed = wanted
+            followLines(wanted)
+        }
+    }
+
+    /// An answer is on its way, or has ended: the ask's buttons follow.
+    func showAnswering(_ id: String?) {
+        guard id != answering else { return }
+        answering = id
+        updateTargets()
+        sheet?.updateTargets()
+    }
+
+    /// Wires an ask's card to the panel: its answers, its refusals, its Jump to it,
+    /// and whether a press can be answered now. An answer needs **Ready**, one at a time.
+    func configureAsk(_ card: AgentAskCard, for row: AgentConsole.Row?) {
+        card.motion = motion
+        card.sleepFor = sleepFor
+        card.onAnswer = { [weak self] id, answer in self?.onAnswer(id, answer) }
+        card.onRefused = { [weak self] in
+            guard self?.answering == nil else { return }
+            self?.onRefusedPress()
+        }
+        card.canAnswer = taps.enabled && taps.pending == nil && answering == nil && !(console?.isStale ?? true)
+        setJumpTarget(card.jump, for: row)
+    }
+
+    /// “Jump to it” is a jump to the agent when its window takes taps and the list is current.
+    func setJumpTarget(_ jump: AgentJumpControl, for row: AgentConsole.Row?) {
+        let current = console.map { !$0.isStale } ?? false
+        let target: TapTarget? = if let row, current, row.jumps { .agent(id: row.id) } else { nil }
+        jump.setTarget(target, taps: taps, presses: self)
     }
 
     private func render() {
@@ -364,6 +508,9 @@ final class AgentConsoleView: UIView {
             rowsByID.values.forEach { $0.removeFromSuperview() }
             rowsByID = [:]
             stopAges()
+            pickedID = nil
+            linesState = .none
+            updateSelection()
             return
         }
         let elapsed = Int64(max(0, (now() - measuredAt).components.seconds))
@@ -403,6 +550,7 @@ final class AgentConsoleView: UIView {
         updateTargets()
         sheet?.show(console)
         startAges()
+        updateSelection()
         setNeedsLayout()
     }
 
@@ -427,10 +575,21 @@ final class AgentConsoleView: UIView {
     private func updateTargets() {
         for row in rows { setTarget(of: row) }
         card.accessibilityElements = rows
+        let selected = console?.rows.first { $0.id == selectedID }
+        setJumpTarget(detail.jump, for: selected)
+        configureAsk(detail.askCard, for: selected)
     }
 
-    /// A row is a button only when its agent has a tile that takes taps and the list is current.
+    /// A row is a button only when its agent has a tile that takes taps and
+    /// the list is current. With a detail to show, every row selects instead.
     func setTarget(of control: AgentRowControl) {
+        if rowsSelect {
+            control.setTarget(nil, taps: taps, presses: self)
+            let id = control.row.id
+            control.setSelecting { [weak self] in self?.select(id) }
+            return
+        }
+        control.onSelect = nil
         let current = console.map { !$0.isStale } ?? false
         let target: TapTarget? = current && control.row.jumps ? .agent(id: control.row.id) : nil
         control.setTarget(target, taps: taps, presses: self)
@@ -460,6 +619,7 @@ final class AgentConsoleView: UIView {
     override func didMoveToWindow() {
         super.didMoveToWindow()
         if window == nil { stopAges() } else if console != nil { startAges() }
+        updateSelection()
     }
 
     // MARK: Sheet
@@ -468,6 +628,8 @@ final class AgentConsoleView: UIView {
         guard let console, sheet == nil else { return }
         let sheet = AgentSheetViewController(console: self)
         self.sheet = sheet
+        openedInSheet = nil
+        updateTargets()
         sheet.show(console)
         presentSheet(sheet)
     }
@@ -478,18 +640,36 @@ final class AgentConsoleView: UIView {
         super.layoutSubviews()
         card.isHidden = !isCard
         bar.isHidden = isCard
+        detail.isHidden = !isTwoPane
         bar.frame = bounds
-        card.frame = bounds
+        if isTwoPane {
+            let listWidth = min(AgentConsoleMetrics.listPaneWidth, bounds.width / 2)
+            card.frame = CGRect(x: 0, y: 0, width: listWidth, height: bounds.height)
+            let detailX = listWidth + AgentConsoleMetrics.paneGap
+            detail.frame = CGRect(x: detailX, y: 0, width: max(0, bounds.width - detailX), height: bounds.height)
+        } else {
+            card.frame = bounds
+        }
+        let width = card.bounds.width
         let padding = AgentConsoleMetrics.cardPadding
         let header = AgentConsoleMetrics.headerHeight
         let titleWidth = ceil(titleLabel.intrinsicContentSize.width)
         titleLabel.frame = CGRect(x: padding + 10, y: 0, width: titleWidth, height: header)
         let summaryX = titleLabel.frame.maxX + 12
-        summaryLabel.frame = CGRect(x: summaryX, y: 0, width: max(0, bounds.width - padding - 10 - summaryX), height: header)
-        scrollView.frame = CGRect(x: padding, y: header, width: max(0, bounds.width - 2 * padding), height: max(0, bounds.height - header - padding))
+        summaryLabel.frame = CGRect(x: summaryX, y: 0, width: max(0, width - padding - 10 - summaryX), height: header)
+        scrollView.frame = CGRect(x: padding, y: header, width: max(0, width - 2 * padding), height: max(0, bounds.height - header - padding))
         guard isCard, let console else { return }
-        let columnWidth = (scrollView.bounds.width - AgentConsoleMetrics.columnGap) / 2
         let step = AgentConsoleMetrics.rowHeight + AgentConsoleMetrics.rowGap
+        if isTwoPane {
+            // One column in the list pane.
+            for (index, row) in rows.enumerated() where row.superview === scrollView {
+                row.twoLines = false
+                row.place(in: CGRect(x: 0, y: CGFloat(index) * step, width: scrollView.bounds.width, height: AgentConsoleMetrics.rowHeight))
+            }
+            scrollView.contentSize = CGSize(width: scrollView.bounds.width, height: CGFloat(rows.count) * step - AgentConsoleMetrics.rowGap)
+            return
+        }
+        let columnWidth = (scrollView.bounds.width - AgentConsoleMetrics.columnGap) / 2
         for (index, row) in rows.enumerated() {
             let column = index < console.firstColumnCount ? 0 : 1
             let line = column == 0 ? index : index - console.firstColumnCount
@@ -508,6 +688,10 @@ final class AgentConsoleView: UIView {
     /// Takes a row back from the sheet when the sheet closes.
     func sheetClosed() {
         for row in rows where row.superview !== scrollView { scrollView.addSubview(row) }
+        sheet = nil
+        openedInSheet = nil
+        updateTargets()
+        updateSelection()
         setNeedsLayout()
     }
 }
@@ -534,6 +718,8 @@ extension AgentConsoleView: LiveMapPressHandling {
 final class AgentSheetViewController: UIViewController {
     private weak var console: AgentConsoleView?
     let scrollView = UIScrollView()
+    /// The opened row's lines and buttons, under the row.
+    let detail = AgentSheetDetail()
 
     init(console: AgentConsoleView) {
         self.console = console
@@ -557,6 +743,8 @@ final class AgentSheetViewController: UIViewController {
         scrollView.translatesAutoresizingMaskIntoConstraints = false
         scrollView.delaysContentTouches = false
         view.addSubview(scrollView)
+        detail.isHidden = true
+        scrollView.addSubview(detail)
         NSLayoutConstraint.activate([
             scrollView.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 20),
             scrollView.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 12),
@@ -582,18 +770,49 @@ final class AgentSheetViewController: UIViewController {
 
     func updateTargets() {
         guard isViewLoaded else { return }
-        scrollView.accessibilityElements = rows
+        updateDetail()
+    }
+
+    /// The row opened in place, if any: its lines, then its buttons.
+    var openedRow: AgentConsole.Row? {
+        guard let console, let id = console.openedInSheet else { return nil }
+        return console.console?.rows.first { $0.id == id }
+    }
+
+    func updateDetail() {
+        guard isViewLoaded, let console else { return }
+        let row = openedRow
+        detail.isHidden = row == nil
+        console.configureAsk(detail.askCard, for: row)
+        detail.show(row, lines: console.features.lastLines ? console.linesState.lines(for: row?.id) : nil)
+        console.setJumpTarget(detail.jump, for: row)
+        var elements: [Any] = []
+        for control in rows {
+            elements.append(control)
+            control.isSelectedRow = control.row.id == row?.id
+            if control.row.id == row?.id { elements.append(contentsOf: detail.accessibilityParts) }
+        }
+        scrollView.accessibilityElements = elements
+        view.setNeedsLayout()
     }
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         let twoLines = traitCollection.preferredContentSizeCategory.isAccessibilityCategory
         let height = AgentRowControl.height(for: traitCollection, twoLines: twoLines)
+        let opened = openedRow?.id
         var y: CGFloat = 0
         for row in rows {
             row.twoLines = twoLines
             row.place(in: CGRect(x: 0, y: y, width: scrollView.bounds.width, height: height))
             y += height + AgentConsoleMetrics.rowGap
+            if row.row.id == opened {
+                // An ask in the sheet offers Allow only if the sheet shows all of it at once.
+                detail.askCard.maxHeight = scrollView.bounds.height
+                let detailHeight = detail.height(width: scrollView.bounds.width)
+                detail.frame = CGRect(x: 0, y: y, width: scrollView.bounds.width, height: detailHeight)
+                y += detailHeight + AgentConsoleMetrics.rowGap
+            }
         }
         scrollView.contentSize = CGSize(width: scrollView.bounds.width, height: y + 12)
     }

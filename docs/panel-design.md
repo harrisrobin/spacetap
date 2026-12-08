@@ -237,6 +237,16 @@ Both are off until the owner turns them on in the Mac companion. With either one
 - **Waking:** Allow and Deny appear at 40% and refuse presses for 0.6 seconds, then fade to full in 250 ms.
 - **After an answer:** the card fades out in 200 ms. When the ask was already gone, “Already answered” shows in the status control for 5 seconds.
 
+As built, where the build adds to the above:
+
+- **Lines cut whole.** Lines that do not fit lose the oldest at the top a whole line at a time, so no line shows cut in half. Lines that fit start at the top of their space.
+- **A too-long ask** shows the request's first 3 lines above “Too long to answer here”, and Deny and “Jump to it” where Deny and Allow would be. The request wraps at any character, as a terminal does.
+- **In the sheet,** a row opened with no ask has its lines and a full-width “Jump to it”. Where the row of three buttons is too narrow, “Jump to it” drops its arrow and keeps its words.
+- **Selection** follows the first agent with an ask, then the first waiting, failed and done one, then the first row.
+- **Allow needs room as well as lines:** at large text sizes a request of 8 lines or fewer still offers no Allow when its whole card would not fit below the header, or in what the sheet shows at once.
+- **What the owner reads is what runs:** controls, escape sequences, bidi overrides and invisible marks in a request are written out, such as `\u{202E}`, and a shell command with anything beyond its command, description and timeout shows its whole input.
+- **The status control pulses** when Allow or Deny is pressed while the status is not **Ready**, as a tap's target does, and nothing is sent. While one answer is on its way no other is sent.
+
 ## Accessibility
 
 - **Targets** are never under 44 by 44 points.
@@ -269,6 +279,16 @@ The agent console, names and titles, drawn from the same fixture desk with five 
 
 ![Window titles at 1194 points](design/built/titles-1194.png)
 
+The detail pane, last lines and an ask, drawn from the same fixture desk with invented lines and an invented request:
+
+![The built console with a detail pane at 1194 points: the list, api · auth's last lines and its ask with Deny and Allow](design/built/console-detail-1194.png)
+
+![A request too long to answer here: its first lines, Deny and Jump to it, and no Allow](design/built/console-ask-too-long-1194.png)
+
+![Last lines on and answers off: the detail pane with no ask](design/built/console-lines-1194.png)
+
+<img src="design/built/console-detail-375-sheet.png" alt="At 375 points: a row opened in the sheet with its lines and its ask, Deny, Jump to it and Allow in one row" width="240"> <img src="design/built/console-ask-too-long-375-sheet.png" alt="At 375 points: a request too long to answer in the sheet, with Deny and Jump to it" width="240"> <img src="design/built/console-lines-375-sheet.png" alt="At 375 points: a row opened in the sheet with its lines and Jump to it, answers off" width="240">
+
 Moving a tile, drawn from the same fixture desk: Safari from Workspace 5 held over Workspace 4, and the panel after the drop.
 
 ![A tile held over another card at 1194 points](design/built/move-drag-1194.png)
@@ -285,6 +305,8 @@ Where the built panel differs from the reference pictures:
 - **The terminal in the fixtures** has three windows on the map, so with titles on each of them shows its title; in the reference picture the one Rex window keeps its name. Its mark sits under the title either way.
 - **The sheet** has no header of its own, as in the picture; VoiceOver hears it as the group “Agents” with its summary.
 - **The empty line** keeps its capsules, as above, where the console pictures show bare numbers.
+- **The detail pane** matches `console-detail.png` in layout, type and colour. The fixture's eight lines take more room than the picture leaves above a one-line ask, so the oldest line is cut, whole, at the top; in the picture all of them fit. The fixture desk's terminals carry the mark where the picture's Rex window does.
+- **The sheet with an ask** is described in words only in the reference; the built one shows the row, its lines, then the ask with three equal buttons.
 - **The lifted tile** is drawn by the system while a finger holds it, with the system's own lift and shadow; the panel hands it the tile at 106% on the pressed colour with its edge. The built pictures place that same view where the finger is, since no finger holds it in a test.
 - **While a tile is held** every label on the empty line becomes a chip, view only ones included, because a window can be dropped on any workspace. The chip under the finger also wears a 2 point mint ring, as the card under the finger does, so colour is not its only signal.
 - **Under 500 points** the capsule sits 8 points below the top bar and covers the first display's heading while it shows.

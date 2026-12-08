@@ -9,6 +9,12 @@ actor MacPairingService {
     typealias IconProvider = @MainActor @Sendable (String) async -> Data?
     typealias TapProvider = @MainActor @Sendable (TapRequest, String) async -> (TapOutcome, RemoteHealthReply)
     typealias NameProvider = @MainActor @Sendable (WorkspaceNameRequest, String) async -> (Bool, RemoteHealthReply)
+    typealias LinesProvider = @MainActor @Sendable (LastLinesRequest, String) async -> LastLinesReply
+    static let noLines: LinesProvider = { request, _ in LastLinesReply(state: .off, agentID: request.agentID) }
+    typealias AnswerProvider = @MainActor @Sendable (AskAnswerRequest, String) async -> (AskAnswerOutcome, RemoteHealthReply)
+    static let noAnswers: AnswerProvider = { request, _ in
+        (.alreadyAnswered, .init(requestID: request.requestID, sessionID: UUID(), workspace: .checking, mode: .unknown))
+    }
     typealias MoveProvider = @MainActor @Sendable (MoveRequest, String) async -> (MoveOutcome, UUID?, RemoteHealthReply)
     /// Answers a move when the companion was built without one: nothing reaches Spaceman.
     static let noMoves: MoveProvider = { move, _ in
@@ -33,6 +39,8 @@ actor MacPairingService {
     private let iconProvider: IconProvider
     private let tapProvider: TapProvider
     private let nameProvider: NameProvider
+    private let linesProvider: LinesProvider
+    private let answerProvider: AnswerProvider
     private let moveProvider: MoveProvider
     private let accessRevoked: @MainActor @Sendable (String) -> Void
 
@@ -41,6 +49,8 @@ actor MacPairingService {
         iconProvider: @escaping IconProvider,
         tapProvider: @escaping TapProvider,
         nameProvider: @escaping NameProvider,
+        linesProvider: @escaping LinesProvider = MacPairingService.noLines,
+        answerProvider: @escaping AnswerProvider = MacPairingService.noAnswers,
         accessRevoked: @escaping @MainActor @Sendable (String) -> Void,
         moveProvider: @escaping MoveProvider = MacPairingService.noMoves
     ) throws {
@@ -55,6 +65,8 @@ actor MacPairingService {
         self.iconProvider = iconProvider
         self.tapProvider = tapProvider
         self.nameProvider = nameProvider
+        self.linesProvider = linesProvider
+        self.answerProvider = answerProvider
         self.moveProvider = moveProvider
         self.accessRevoked = accessRevoked
     }
@@ -93,6 +105,8 @@ actor MacPairingService {
         let iconProvider = iconProvider
         let tapProvider = tapProvider
         let nameProvider = nameProvider
+        let linesProvider = linesProvider
+        let answerProvider = answerProvider
         let moveProvider = moveProvider
         let listener = try PairingTLSListener(
             identity: identity.identity,
@@ -101,7 +115,8 @@ actor MacPairingService {
         ) { request in
             await Self.respond(
                 to: request, authority: authority, macID: identity.macID, macName: macName,
-                health: healthProvider, icon: iconProvider, tap: tapProvider, name: nameProvider, move: moveProvider
+                health: healthProvider, icon: iconProvider, tap: tapProvider, name: nameProvider, lines: linesProvider,
+                answer: answerProvider, move: moveProvider
             )
         }
         let startedPort = try await listener.start()
@@ -123,6 +138,8 @@ actor MacPairingService {
         name nameProvider: NameProvider = { request, _ in
             (false, .init(requestID: request.requestID, sessionID: UUID(), workspace: .checking, mode: .unknown))
         },
+        lines linesProvider: LinesProvider = MacPairingService.noLines,
+        answer answerProvider: AnswerProvider = MacPairingService.noAnswers,
         move moveProvider: MoveProvider = MacPairingService.noMoves
     ) async -> PairingWireResponse {
         switch request {
@@ -197,6 +214,29 @@ actor MacPairingService {
                 return .rejected(.credentialRejected)
             }
             return Self.bounded(.workspaceNamed(macID: macID, macName: macName, named: named, reply: reply))
+        case let .lastLines(deviceID, credential, request):
+            guard deviceID.utf8.count <= 128, credential.value.utf8.count <= 128, request.isWellFormed else {
+                return .rejected(.invalidRequest)
+            }
+            guard await authority.authenticate(deviceID: deviceID, credential: credential) else {
+                return .rejected(.credentialRejected)
+            }
+            let reply = await linesProvider(request, deviceID)
+            // A device revoked while the request was held is sent no lines.
+            guard await authority.authenticate(deviceID: deviceID, credential: credential) else {
+                return .rejected(.credentialRejected)
+            }
+            return .lastLines(macID: macID, reply: reply)
+        case let .answerAsk(deviceID, credential, request):
+            guard deviceID.utf8.count <= 128, credential.value.utf8.count <= 128, request.isWellFormed else {
+                return .rejected(.invalidRequest)
+            }
+            // A revoked iPad's answers reach no hook.
+            guard await authority.authenticate(deviceID: deviceID, credential: credential) else {
+                return .rejected(.credentialRejected)
+            }
+            let (outcome, reply) = await answerProvider(request, deviceID)
+            return Self.bounded(.askAnswered(macID: macID, macName: macName, outcome: outcome, reply: reply))
         case let .move(deviceID, credential, move):
             guard deviceID.utf8.count <= 128, credential.value.utf8.count <= 128, move.isWellFormed else {
                 return .rejected(.invalidRequest)
@@ -252,6 +292,8 @@ actor MacPairingService {
             .health(macID: macID, macName: macName, reply: bounded(reply, macID: macID, macName: macName, outcome: nil))
         case let .tap(macID, macName, outcome, reply):
             .tap(macID: macID, macName: macName, outcome: outcome, reply: bounded(reply, macID: macID, macName: macName, outcome: outcome))
+        case let .askAnswered(macID, macName, outcome, reply):
+            .askAnswered(macID: macID, macName: macName, outcome: outcome, reply: bounded(reply, macID: macID, macName: macName, outcome: .confirmed))
         case let .workspaceNamed(macID, macName, named, reply):
             // A naming reply is no larger than a tap reply with the same evidence.
             .workspaceNamed(macID: macID, macName: macName, named: named, reply: bounded(reply, macID: macID, macName: macName, outcome: .confirmed))

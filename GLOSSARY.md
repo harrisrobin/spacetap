@@ -128,6 +128,10 @@ A request from the paired iPad to put one tiled window in another workspace. The
 
 The most recent lines of text on an **agent**’s terminal, shown on the paired iPad for the one agent the owner selected. They leave the Mac only while the owner has turned them on in the Mac companion, and neither device keeps them.
 
+**Already answered**
+
+The paired iPad's status for 5 seconds when the owner answered an **ask** that was already gone: answered at the terminal, withdrawn, or past its 120 seconds. Nothing reaches the agent.
+
 **Ask**
 
 A permission request from an **agent** that the owner can allow or deny from the paired iPad. The terminal’s own prompt stays in charge: whichever answers first wins, and an ask nobody answers on the iPad is still a prompt at the terminal.

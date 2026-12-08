@@ -17,6 +17,8 @@ public struct AgentConsole: Equatable, Sendable {
         public let spoken: String
         /// Whether the agent has a tile a **jump** can reach.
         public let jumps: Bool
+        /// Its permission request, when there is one.
+        public var ask: AgentAsk? = nil
     }
 
     /// One piece of the summary, in its state's colour; no state is tertiary text.
@@ -50,7 +52,7 @@ public struct AgentConsole: Equatable, Sendable {
                 .compactMap { $0 }.joined(separator: ". ")
             return Row(
                 id: agent.id, group: agent.group, name: agent.name, state: agent.state, message: agent.message,
-                stateWord: state, age: AgentAge.short(age), spoken: spoken, jumps: agent.jumps
+                stateWord: state, age: AgentAge.short(age), spoken: spoken, jumps: agent.jumps, ask: agent.ask
             )
         }
     }
@@ -79,6 +81,16 @@ public struct AgentConsole: Equatable, Sendable {
         case .working, nil:
             return row.message ?? row.stateWord
         }
+    }
+
+    /// The row the detail pane follows until the owner picks one: the first
+    /// with an ask, else waiting, else failed, else done, else the first row.
+    public var mostUrgentRowID: String? {
+        if let row = rows.first(where: { $0.ask != nil }) { return row.id }
+        for state in [Agent.State.waiting, .failed, .done] {
+            if let row = rows.first(where: { $0.state == state }) { return row.id }
+        }
+        return rows.first?.id
     }
 
     /// “5 agents”.
@@ -118,6 +130,11 @@ public enum AgentConsoleMetrics {
     public static let barBottom: CGFloat = 12
     /// Between the map's end and the console.
     public static let mapGap: CGFloat = 12
+    /// The wide console with a detail pane: its height, the list pane's
+    /// width, and the gap between the panes.
+    public static let detailHeight: CGFloat = 292
+    public static let listPaneWidth: CGFloat = 400
+    public static let paneGap: CGFloat = 12
 
     /// The card's height for this many rows a column.
     public static func cardHeight(rows: Int) -> CGFloat {

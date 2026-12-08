@@ -162,6 +162,9 @@ final class SpacemanHealthPresentation {
     /// agent marks to it.
     var baseMap: WorkspaceMap?
     let agentSource: (any AgentSource)?
+    /// What `spacetap signal` reports, also inside `agentSource`. Asks of
+    /// agents no source knows become its agents.
+    let signalSource: SignalAgentSource?
     /// What the source reported, and whether it is fresh. Memory only.
     var agentRoster = AgentRoster()
     var agentFollowTask: Task<Void, Never>?
@@ -184,6 +187,13 @@ final class SpacemanHealthPresentation {
     /// The publish a change of the titles setting starts; tests await it.
     var titleSettingPublish: Task<Void, Never>?
     private var sessionWatchTask: Task<Void, Never>?
+    /// What the owner turned on for the console, read afresh each time.
+    var consoleSettings: () -> ConsoleFeatures = { ConsoleSettings.current }
+    /// Each agent's last lines as last read, kept a second for another
+    /// request. Memory only, never logged, and dropped when the Mac locks.
+    var screenReads: [String: (lines: [String], readAt: Duration)] = [:]
+    /// The asks waiting for an answer from the iPad.
+    let asks = AgentAskBook()
 
     private(set) var status: SpacemanHealthStatus = .checking {
         didSet { statusDidChange?(status) }
@@ -205,6 +215,7 @@ final class SpacemanHealthPresentation {
         tapObserver: (any TapObserving)? = nil,
         stateWatch: (any SpacemanChangeWatching)? = nil,
         agentSource: (any AgentSource)? = nil,
+        signalSource: SignalAgentSource? = nil,
         sessionChanges: (any SessionChangeWatching)? = nil,
         wallClock: @escaping @Sendable () -> Date = { Date() },
         workspaceNames: WorkspaceNames = WorkspaceNames(file: nil),
@@ -213,6 +224,7 @@ final class SpacemanHealthPresentation {
         self.workspaceNames = workspaceNames
         self.titleReader = titleReader
         self.agentSource = agentSource
+        self.signalSource = signalSource
         self.sessionChanges = sessionChanges
         self.wallClock = wallClock
         self.stateWatch = stateWatch
@@ -395,8 +407,10 @@ final class SpacemanHealthPresentation {
             stateWatchTask = nil
             sessionWatchTask?.cancel()
             sessionWatchTask = nil
-            // Agents are followed only while an iPad watches.
+            // Agents are followed only while an iPad watches, and nobody is left to answer.
             stopFollowingAgents()
+            withdrawAllAsks()
+            screenReads = [:]
         }
     }
 
@@ -529,7 +543,8 @@ final class SpacemanHealthPresentation {
             macLocked: macLocked,
             holdsRequests: true,
             agents: agents,
-            agentUpdate: agentUpdate
+            agentUpdate: agentUpdate,
+            console: agents == nil ? nil : consoleSettings()
         )
     }
 
@@ -547,6 +562,9 @@ final class SpacemanHealthPresentation {
         rememberedWindows = [:]
         currentIconSources = [:]
         mapReadAt = nil
+        screenReads = [:]
+        // A locked Mac sends no asks: the terminal's prompts carry on alone.
+        withdrawAllAsks()
         heldReplyStateChanged()
     }
 
@@ -602,11 +620,11 @@ final class SpacemanHealthPresentation {
         return true
     }
 
-    private var hasRemoteWatcher: Bool {
+    var hasRemoteWatcher: Bool {
         openSurfaces.contains { if case .remote = $0 { true } else { false } }
     }
 
-    private func hasRemoteWatcher(_ observerID: String) -> Bool {
+    func hasRemoteWatcher(_ observerID: String) -> Bool {
         openSurfaces.contains(.remote(observerID))
     }
 

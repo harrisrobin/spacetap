@@ -28,6 +28,8 @@ public struct Agent: Codable, Equatable, Sendable {
     public let stateAgeSeconds: Int64
     /// The Mac can **jump** to it: the window it lives in has a tile that takes taps.
     public let jumps: Bool
+    /// Its permission request, when the owner turned answers on and a hook asked.
+    public let ask: AgentAsk?
 
     public init(
         id: String,
@@ -37,7 +39,8 @@ public struct Agent: Codable, Equatable, Sendable {
         waitingFor: WaitingFor? = nil,
         message: String?,
         stateAgeSeconds: Int64,
-        jumps: Bool
+        jumps: Bool,
+        ask: AgentAsk? = nil
     ) {
         self.id = id
         self.group = group
@@ -47,10 +50,11 @@ public struct Agent: Codable, Equatable, Sendable {
         self.message = message.map(Self.oneLine).flatMap { $0.isEmpty ? nil : $0 }
         self.stateAgeSeconds = max(0, stateAgeSeconds)
         self.jumps = jumps
+        self.ask = ask
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, group, name, state, waitingFor, message, stateAgeSeconds, jumps
+        case id, group, name, state, waitingFor, message, stateAgeSeconds, jumps, ask
     }
 
     /// A state or need this panel does not know, from a newer Mac, reads as
@@ -65,7 +69,8 @@ public struct Agent: Codable, Equatable, Sendable {
             waitingFor: (try? container.decodeIfPresent(WaitingFor.self, forKey: .waitingFor)) ?? nil,
             message: try container.decodeIfPresent(String.self, forKey: .message),
             stateAgeSeconds: try container.decodeIfPresent(Int64.self, forKey: .stateAgeSeconds) ?? 0,
-            jumps: try container.decodeIfPresent(Bool.self, forKey: .jumps) ?? false
+            jumps: try container.decodeIfPresent(Bool.self, forKey: .jumps) ?? false,
+            ask: try? container.decodeIfPresent(AgentAsk.self, forKey: .ask)
         )
     }
 

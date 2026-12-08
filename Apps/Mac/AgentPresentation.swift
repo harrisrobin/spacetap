@@ -14,6 +14,7 @@ nonisolated struct PublishedAgent: Equatable, Sendable {
     let message: String?
     let stateChangedAt: Date
     let jumps: Bool
+    var ask: AgentAsk? = nil
 }
 
 nonisolated struct PublishedAgentList: Equatable, Sendable {
@@ -92,6 +93,7 @@ extension SpacemanHealthPresentation {
 
     func agentEventArrived(_ event: AgentSourceEvent, at now: Duration) {
         agentRoster.received(event, at: now)
+        sourceWithdrawsAsks()
         publishMap(at: now)
         scheduleAgentStaleness()
         heldReplyStateChanged()
@@ -130,7 +132,8 @@ extension SpacemanHealthPresentation {
             PublishedAgent(
                 id: agentRoster.opaqueID(for: agent.key), key: agent.key, group: agent.group, name: agent.name,
                 state: agent.state, waitingFor: agent.waitingFor, message: agent.message,
-                stateChangedAt: agent.stateChangedAt, jumps: jumpTarget(forAgentKey: agent.key, shown: shown) != nil
+                stateChangedAt: agent.stateChangedAt, jumps: jumpTarget(forAgentKey: agent.key, shown: shown) != nil,
+                ask: wireAsk(forAgent: agent.key)
             )
         }
         guard agents != publishedAgents?.agents else { return }
@@ -145,7 +148,7 @@ extension SpacemanHealthPresentation {
             Agent(
                 id: agent.id, group: agent.group, name: agent.name, state: agent.state, waitingFor: agent.waitingFor,
                 message: agent.message, stateAgeSeconds: Int64(max(0, now.timeIntervalSince(agent.stateChangedAt))),
-                jumps: agent.jumps
+                jumps: agent.jumps, ask: agent.ask
             )
         })
     }
@@ -185,10 +188,14 @@ extension SpacemanHealthPresentation {
     /// if it can place no window of that process, every window shows them all.
     func agentsShownByWindow() -> [PhysicalWindowIdentity: Set<String>] {
         guard let report = agentRoster.report else { return [:] }
-        let everyone = Set(report.agents.map(\.key))
+        // An agent shows in its own processes' windows when it names them,
+        // else in the report's.
+        func shownBy(_ agent: SourceAgent) -> Set<Int> { agent.processIDs ?? report.processIDs }
+        let processes = report.agents.reduce(into: report.processIDs) { $0.formUnion(shownBy($1)) }
         var shown: [PhysicalWindowIdentity: Set<String>] = [:]
-        let windows = Set(currentEvidence.windows.values).filter { report.processIDs.contains($0.app.pid) }
-        for (_, appWindows) in Dictionary(grouping: windows, by: \.app) {
+        let windows = Set(currentEvidence.windows.values).filter { processes.contains($0.app.pid) }
+        for (app, appWindows) in Dictionary(grouping: windows, by: \.app) {
+            let everyone = Set(report.agents.filter { shownBy($0).contains(app.pid) }.map(\.key))
             let placed = appWindows.count >= 2
                 ? appWindows.map { ($0, windowTitles[$0].flatMap(report.agentKeys(shownByWindowTitled:))) }
                 : []

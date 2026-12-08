@@ -90,6 +90,35 @@ Every build signed this way with the same team and bundle identifier keeps the g
 
 Before agents and names merge, run the [agents desk checklist](docs/physical-ipad-agents-checklist.md) on the physical iPad.
 
+## The spacetap command
+
+The companion carries a `spacetap` command. Choose **Link the spacetap Command…** in its menu to link it as `~/.local/bin/spacetap`. It reaches the running companion through a socket in `~/Library/Application Support/Space Tap` that only your user can open. With no companion running it returns at once, succeeds and prints nothing, so a hook that runs it never breaks its agent.
+
+```sh
+spacetap signal --group web --name checkout --state waiting --waiting-for question --message "Which branch?" --pid $$
+spacetap signal --group web --name checkout --state working
+```
+
+`spacetap signal` reports an **agent** from anywhere: a group, a name, a state (`working`, `waiting`, `failed`, `done` or `none`), what a waiting agent needs (`permission`, `question` or `login`), a message and its process. It appears in the panel's list like a Rex agent. Given a process, it leaves when that process ends; without one, a working state older than 15 minutes shows no state. A signal from a pane Rex already reports changes nothing in the list. Nothing it says is stored or logged.
+
+## Last lines and answers
+
+Both are off until you turn them on in the companion's menu, and with either one on the wide console gains a detail pane beside the list.
+
+**Send agents’ last lines to the iPad** shows the selected agent's last 12 lines in the detail pane, read from its terminal once a second while the panel is on screen at **Ready** and the Mac is unlocked. Lines are never stored or logged, and the iPad forgets them when the panel leaves the screen.
+
+**Answer agents from the iPad** shows the hook entries it adds to `~/.claude/settings.json`, keeps a dated copy of the file, and adds only those entries: `spacetap ask` on each permission request and `spacetap signal --hook` at the end of each turn. A hook's signal only withdraws an ask; it never adds an agent to the panel, and with answering off it is ignored. An agent's permission request then shows on the panel as an **ask** with Deny and Allow, while the terminal's own prompt keeps working; whichever answers first wins. Allow approves that one request, never a rule, and is offered only when the whole request is on screen. For another agent profile, or to remove the hooks:
+
+```sh
+spacetap hooks install --settings ~/.claude-work/settings.json
+spacetap hooks status --settings ~/.claude-work/settings.json
+spacetap hooks uninstall --settings ~/.claude-work/settings.json
+```
+
+Before last lines and answers merge, run the [answers desk checklist](docs/physical-ipad-answers-checklist.md) on the physical iPad.
+
+![The built console with a detail pane: last lines and an ask](docs/design/built/console-detail-1194.png)
+
 ## Build and test
 
 The project uses Swift 6 language mode with main-actor isolation in both app targets. The deployment floors are iPadOS 18 and macOS 15. The shared package requires Swift 6.2 or newer. For a physical iPad, choose your development team and an available bundle identifier in Signing & Capabilities.
@@ -103,7 +132,7 @@ xcodebuild -project SpaceTap.xcodeproj -scheme SpaceTapCompanion -destination 'p
 python3 -m unittest qa/tests/test_spaceman_read_proxy.py
 ```
 
-Use an installed iPad simulator name for the iPad test destination. For the two six-second deadline checks on a real iPad, follow the [physical Wi-Fi acceptance procedure](docs/physical-ipad-health-acceptance.md). Before the live map merges, run the [live map desk checklist](docs/physical-ipad-live-map-checklist.md) on the physical iPad.
+The package tests include the `spacetap` command's own (`SpaceTapCommandTests`): its socket client, the permission hook's input and answer, and the settings-file edits. The companion's tests build the `spacetap` target, which the companion bundles, and run that real command against a companion socket in a temporary folder. Use an installed iPad simulator name for the iPad test destination. For the two six-second deadline checks on a real iPad, follow the [physical Wi-Fi acceptance procedure](docs/physical-ipad-health-acceptance.md). Before the live map merges, run the [live map desk checklist](docs/physical-ipad-live-map-checklist.md) on the physical iPad.
 
 ## Spaceman source
 

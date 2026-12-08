@@ -13,6 +13,12 @@ nonisolated struct SourceAgent: Equatable, Sendable {
     let message: String?
     /// When the agent's state last changed, by the source's clock.
     let stateChangedAt: Date
+    /// The processes whose windows show this agent, when they are its own
+    /// rather than the report's.
+    var processIDs: Set<Int>? = nil
+    /// The terminal pane the agent runs in, for a source that has panes. A
+    /// hook started in that pane names it, so its **ask** finds this agent.
+    var pane: String? = nil
 }
 
 /// Everything a source knows right now. Nothing here is logged or written down.
@@ -50,6 +56,18 @@ nonisolated protocol AgentSource: Sendable {
     /// Brings the agent to the front inside the window of process `pid`.
     /// Throws when the source could not.
     func show(agentKey: String, inProcess pid: Int) async throws
+    /// The text on the agent's screen now, oldest line first. Throws when
+    /// the source cannot read it.
+    func screenText(agentKey: String) async throws -> String
+}
+
+nonisolated enum AgentSourceError: Error, Equatable {
+    /// The source has no way to do that for this agent.
+    case unsupported
+}
+
+extension AgentSource {
+    func screenText(agentKey: String) async throws -> String { throw AgentSourceError.unsupported }
 }
 
 /// Turns a source's reports into the agent list: opaque identities, rows in

@@ -54,7 +54,7 @@ public actor SavedPairingConnectionCoordinator {
             case .rejected(.credentialRejected):
                 try clearRevokedPairing()
                 return .pairAgain
-            case .rejected, .paired, .health, .appIcon, .tap, .workspaceNamed:
+            case .rejected, .paired, .health, .appIcon, .tap, .workspaceNamed, .lastLines, .askAnswered:
                 return .retry
             case .moved:
                 return .retry
@@ -171,7 +171,7 @@ public actor PairingRedemptionCoordinator {
         case .moved:
             try persistence.removePending()
             return .invalidResponse
-        case .authenticated, .health, .appIcon, .tap, .workspaceNamed:
+        case .authenticated, .health, .appIcon, .tap, .workspaceNamed, .lastLines, .askAnswered:
             try persistence.removePending()
             return .invalidResponse
         }

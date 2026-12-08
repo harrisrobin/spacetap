@@ -1,6 +1,7 @@
 import AppKit
 import CoreImage
 import CoreImage.CIFilterBuiltins
+import SpaceTapCommand
 import SpaceTapCore
 
 @main
@@ -24,7 +25,11 @@ private final class CompanionDelegate: NSObject, NSApplicationDelegate, NSMenuDe
     private var healthItem: NSMenuItem?
     private var titlesItem: NSMenuItem?
     private var titlesNoteItem: NSMenuItem?
+    private var lastLinesItem: NSMenuItem?
+    private var answersItem: NSMenuItem?
     private let titleReader = AccessibilityWindowTitles()
+    private static let signals = SignalAgentSource()
+    private var commands: CommandSocketServer?
     private var pairing: MacPairingService?
     private var invitationWindow: (alert: NSAlert, encoded: String)?
     private let health = SpacemanHealthPresentation(
@@ -34,7 +39,8 @@ private final class CompanionDelegate: NSObject, NSApplicationDelegate, NSMenuDe
         tapCommands: InstalledSpacemanTapDriver(),
         tapObserver: InstalledSpacemanTapDriver(),
         stateWatch: SpacemanFolderWatch.installed,
-        agentSource: RexAgentSource(),
+        agentSource: CombinedAgentSource(rex: RexAgentSource(), signals: CompanionDelegate.signals),
+        signalSource: CompanionDelegate.signals,
         sessionChanges: MacSessionNotifications(),
         workspaceNames: WorkspaceNames(file: WorkspaceNames.installedFile),
         titleReader: AccessibilityWindowTitles()
@@ -57,6 +63,10 @@ private final class CompanionDelegate: NSObject, NSApplicationDelegate, NSMenuDe
                 await health.remoteTapRequested(tap, observerID: observerID)
             } nameProvider: { [health] request, observerID in
                 await health.remoteNameRequested(request, observerID: observerID)
+            } linesProvider: { [health] request, observerID in
+                await health.remoteLastLinesRequested(request, observerID: observerID)
+            } answerProvider: { [health] request, observerID in
+                await health.remoteAnswerRequested(request, observerID: observerID)
             } accessRevoked: { [health] observerID in
                 health.remoteAccessRevoked(observerID: observerID)
             } moveProvider: { [health] move, observerID in
@@ -82,6 +92,8 @@ private final class CompanionDelegate: NSObject, NSApplicationDelegate, NSMenuDe
         menu.addItem(.separator())
         let showMap = menu.addItem(withTitle: "Show Workspace Map", action: #selector(showWorkspaceMap), keyEquivalent: "")
         showMap.target = self
+        let link = menu.addItem(withTitle: "Link the spacetap Command…", action: #selector(linkCommand), keyEquivalent: "")
+        link.target = self
         menu.addItem(.separator())
         let titles = menu.addItem(withTitle: "Show window titles on the iPad", action: #selector(toggleWindowTitles), keyEquivalent: "")
         titles.target = self
@@ -90,6 +102,13 @@ private final class CompanionDelegate: NSObject, NSApplicationDelegate, NSMenuDe
         note.isEnabled = false
         titlesNoteItem = note
         updateTitlesItems()
+        let lines = menu.addItem(withTitle: "Send agents’ last lines to the iPad", action: #selector(toggleLastLines), keyEquivalent: "")
+        lines.target = self
+        lastLinesItem = lines
+        let answers = menu.addItem(withTitle: "Answer agents from the iPad", action: #selector(toggleAnswers), keyEquivalent: "")
+        answers.target = self
+        answersItem = answers
+        updateConsoleItems()
         menu.addItem(.separator())
         let quit = menu.addItem(withTitle: "Quit Space Tap", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         quit.target = NSApp
@@ -99,6 +118,8 @@ private final class CompanionDelegate: NSObject, NSApplicationDelegate, NSMenuDe
         if let pairing {
             Task { try? await pairing.start() }
         }
+        // `spacetap` reaches the companion here whether or not an iPad watches.
+        commands = CompanionCommands.start(path: CommandSocketServer.installedPath, health: health)
         health.statusDidChange = { [weak self] status in
             self?.healthItem?.title = status.label
             self?.workspaceMap.healthDidChange(status)
@@ -142,6 +163,114 @@ private final class CompanionDelegate: NSObject, NSApplicationDelegate, NSMenuDe
         _ = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
         health.windowTitleSettingChanged()
         updateTitlesItems()
+    }
+
+    /// Links the bundled `spacetap` into `~/.local/bin`, so a shell or a hook can run it.
+    @objc private func linkCommand() {
+        let alert = NSAlert()
+        let link = CommandLink.defaultLink(home: FileManager.default.homeDirectoryForCurrentUser)
+        let path = link.path(percentEncoded: false)
+        if let command = CompanionCommands.bundledCommand,
+           let outcome = try? CommandLink.link(link, to: command) {
+            switch outcome {
+            case .linked, .alreadyLinked:
+                alert.messageText = "spacetap is linked"
+                alert.informativeText = """
+                Agents and hooks can run \(path). Add ~/.local/bin to your shell's PATH to type spacetap by name. \
+                Run spacetap help to see what it does.
+                """
+            case .occupied:
+                alert.messageText = "Couldn’t link spacetap"
+                alert.informativeText = "Something other than Space Tap's command is already at \(path). It was left as it is."
+            }
+        } else {
+            alert.messageText = "Couldn’t link spacetap"
+            alert.informativeText = "Space Tap could not write \(path)."
+        }
+        alert.runModal()
+    }
+
+    private func updateConsoleItems() {
+        lastLinesItem?.state = ConsoleSettings.current.lastLines ? .on : .off
+        answersItem?.state = ConsoleSettings.current.answers ? .on : .off
+    }
+
+    /// Off by default. Turning it on shows the hook entries it adds to the
+    /// agent's settings file, keeps a dated copy of the file, and adds only
+    /// those entries. Turning it off stops asks at once and leaves the file:
+    /// with answering off the hook returns at once and prints nothing.
+    @objc private func toggleAnswers() {
+        if ConsoleSettings.current.answers {
+            ConsoleSettings.setAnswers(false)
+            health.consoleSettingsChanged()
+            updateConsoleItems()
+            return
+        }
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        let link = CommandLink.defaultLink(home: home)
+        let settings = AgentSettingsFile.defaultURL(environment: ProcessInfo.processInfo.environment, home: home)
+        let file = AgentSettingsFile(url: settings, commandPath: link.path(percentEncoded: false))
+        let alert = NSAlert()
+        alert.messageText = "Answer agents from the iPad?"
+        alert.informativeText = """
+        Space Tap adds these entries to \(settings.path(percentEncoded: false)) and changes nothing else in it. \
+        It keeps a dated copy of the file first. When an agent asks for permission, the request shows on your \
+        paired iPad while it watches at Ready and this Mac is unlocked, and the terminal's own prompt keeps \
+        working. Allow approves that one request, never a rule. Requests are never stored or logged.
+
+        The hooks run spacetap, so Space Tap also links it as \(link.path(percentEncoded: false)).
+
+        For another agent profile, run: spacetap hooks install --settings PATH
+        """
+        let preview = NSTextView(frame: NSRect(x: 0, y: 0, width: 460, height: 220))
+        preview.string = file.hooks.preview
+        preview.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
+        preview.isEditable = false
+        let scroll = NSScrollView(frame: preview.frame)
+        scroll.documentView = preview
+        scroll.hasVerticalScroller = true
+        alert.accessoryView = scroll
+        alert.addButton(withTitle: "Add Hooks and Turn On")
+        alert.addButton(withTitle: "Cancel")
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        do {
+            guard let command = CompanionCommands.bundledCommand,
+                  try CommandLink.link(link, to: command) != .occupied else { throw AgentHookSettings.Failure.unreadable }
+            _ = try file.install()
+        } catch {
+            let failed = NSAlert()
+            failed.messageText = "Couldn’t add the hooks"
+            failed.informativeText = """
+            \(settings.path(percentEncoded: false)) was left as it was. It may not be plain JSON, or \
+            \(link.path(percentEncoded: false)) is taken. Answering stays off.
+            """
+            failed.runModal()
+            return
+        }
+        ConsoleSettings.setAnswers(true)
+        health.consoleSettingsChanged()
+        updateConsoleItems()
+    }
+
+    /// Off by default. Turning it on says what leaves the Mac first.
+    @objc private func toggleLastLines() {
+        if ConsoleSettings.current.lastLines {
+            ConsoleSettings.setLastLines(false)
+        } else {
+            let alert = NSAlert()
+            alert.messageText = "Send agents’ last lines to the iPad?"
+            alert.informativeText = """
+            The last 12 lines of the agent you select on the iPad go to your paired iPads while they watch, the panel \
+            is Ready and this Mac is unlocked. Lines are never stored or logged, and the iPad forgets them when the \
+            panel leaves the screen.
+            """
+            alert.addButton(withTitle: "Send Last Lines")
+            alert.addButton(withTitle: "Cancel")
+            guard alert.runModal() == .alertFirstButtonReturn else { return }
+            ConsoleSettings.setLastLines(true)
+        }
+        health.consoleSettingsChanged()
+        updateConsoleItems()
     }
 
     @objc private func showWorkspaceMap() {
@@ -230,6 +359,7 @@ private final class CompanionDelegate: NSObject, NSApplicationDelegate, NSMenuDe
 
     func menuWillOpen(_ menu: NSMenu) {
         updateTitlesItems()
+        updateConsoleItems()
         health.surfaceOpened(.menu)
         Task { await refreshPairedDevices(in: menu) }
     }

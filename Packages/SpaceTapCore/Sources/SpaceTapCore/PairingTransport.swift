@@ -28,6 +28,11 @@ public enum PairingWireRequest: Codable, Sendable {
     case tap(deviceID: String, credential: PairingCredential, tap: TapRequest)
     /// Names a workspace. Its reply carries the evidence of a health reply and the new map.
     case nameWorkspace(deviceID: String, credential: PairingCredential, request: WorkspaceNameRequest)
+    /// One agent's **last lines**, held at the Mac until they change or the
+    /// wait ends. It does not count as watching.
+    case lastLines(deviceID: String, credential: PairingCredential, request: LastLinesRequest)
+    /// Allow or deny one **ask**. Its reply carries the evidence of a health reply.
+    case answerAsk(deviceID: String, credential: PairingCredential, request: AskAnswerRequest)
     /// A **move**. Its reply carries the outcome, an Undo token after “Moved”,
     /// and the evidence of a health reply. Sent only to a Mac whose map says
     /// it can move windows.
@@ -64,6 +69,8 @@ public enum PairingWireResponse: Codable, Sendable {
     case tap(macID: String, macName: String, outcome: TapOutcome, reply: RemoteHealthReply)
     /// `named` is false when the Mac could not name it: locked, or the workspace is gone.
     case workspaceNamed(macID: String, macName: String, named: Bool, reply: RemoteHealthReply)
+    case lastLines(macID: String, reply: LastLinesReply)
+    case askAnswered(macID: String, macName: String, outcome: AskAnswerOutcome, reply: RemoteHealthReply)
     case rejected(PairingWireRejection)
     /// `undo` is set only for “Moved”: the token an Undo sends within `MoveUndo.duration`.
     case moved(macID: String, macName: String, outcome: MoveOutcome, undo: UUID?, reply: RemoteHealthReply)
@@ -228,8 +235,8 @@ private extension PairingWireRequest {
         switch self {
         case .redeem: nil
         case let .authenticate(deviceID, _), let .health(deviceID, _, _, _, _, _), let .appIcon(deviceID, _, _),
-             let .tap(deviceID, _, _), let .nameWorkspace(deviceID, _, _),
-             let .move(deviceID, _, _): deviceID
+             let .tap(deviceID, _, _), let .nameWorkspace(deviceID, _, _), let .lastLines(deviceID, _, _),
+             let .answerAsk(deviceID, _, _), let .move(deviceID, _, _): deviceID
         }
     }
 }

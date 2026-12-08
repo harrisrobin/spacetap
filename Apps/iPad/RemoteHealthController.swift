@@ -53,6 +53,20 @@ final class RemoteHealthController {
     var mapDidChange: (LiveMapPresentation) -> Void = { _ in }
     /// The agent console: absent, or the list and whether it is stale.
     var agentsDidChange: (AgentConsoleState) -> Void = { _ in }
+    /// What the owner turned on in the Mac companion for the console.
+    var consoleDidChange: (ConsoleFeatures) -> Void = { _ in }
+    /// The followed agent's last lines. Memory only.
+    var linesDidChange: (AgentLinesState) -> Void = { _ in }
+    private var publishedConsole: ConsoleFeatures = .off
+    /// The agent whose lines the console asks for.
+    private var linesAgent: String?
+    private var linesTask: Task<Void, Never>?
+    private var shownLines: AgentLinesState = .none
+    /// The ask whose answer is out, with its exchange and its deadline.
+    var answerDidChange: (String?) -> Void = { _ in }
+    private var answering: String?
+    private var answerTask: Task<Void, Never>?
+    private var answerTimeoutTask: Task<Void, Never>?
     var iconsDidArrive: (Set<String>) -> Void = { _ in }
     var credentialWasRejected: () -> Void
     var identityChanged: () -> Void
@@ -153,12 +167,19 @@ final class RemoteHealthController {
         nameTimeoutTask = nil
         tapTask = nil
         tapTimeoutTask = nil
+        answerTask?.cancel()
+        answerTimeoutTask?.cancel()
+        finishAnswer()
         publishTaps()
         pollingTask?.cancel()
         deadlineTask?.cancel()
         requestTask?.cancel()
         followUpTask?.cancel()
         iconTask?.cancel()
+        // The panel left the screen: it forgets every line it was shown.
+        linesTask?.cancel()
+        linesTask = nil
+        publishLines(.none)
         pollingTask = nil
         deadlineTask = nil
         requestTask = nil
@@ -428,12 +449,18 @@ final class RemoteHealthController {
             publishedAgents = agents
             agentsDidChange(agents)
         }
+        let console = state.consoleFeatures(at: instant)
+        if console != publishedConsole {
+            publishedConsole = console
+            consoleDidChange(console)
+        }
         publishTaps()
         let moved = state.movedNotice(at: instant)
         if moved != publishedMoved {
             publishedMoved = moved
             movedDidChange(moved)
         }
+        updateLinesFollow(generation: generation)
         requestMissingIcons(generation: generation)
         deadlineTask?.cancel()
         guard let deadline = state.nextDeadline(after: instant) else { return }
@@ -455,6 +482,151 @@ final class RemoteHealthController {
         mapDidChange(.hidden)
         publishedAgents = .absent
         agentsDidChange(.absent)
+        publishedConsole = .off
+        consoleDidChange(.off)
+        publishLines(.none)
+    }
+
+    // MARK: Answers
+
+    /// Sends the owner's answer to one ask, once, to the endpoint the health
+    /// poll last reached. It needs **Ready** and goes one at a time. An ask
+    /// that is gone by then says “Already answered”.
+    func answer(_ askID: String, _ answer: AskAnswer) {
+        guard answering == nil, state.tapsEnabled(at: now) else { return }
+        let currentGeneration = generation
+        let request = AskAnswerRequest(
+            requestID: nextRequestID, askID: askID, answer: answer, heldMap: state.heldMapVersion, agents: state.agentAsk
+        )
+        nextRequestID += 1
+        answering = askID
+        answerDidChange(askID)
+        let endpoint = resolvedEndpoint
+        answerTask = Task { [weak self, pairing, sender] in
+            let response = try? await sender.exchange(
+                .answerAsk(deviceID: pairing.deviceID, credential: pairing.credential, request: request),
+                endpoint: endpoint, pinnedFingerprint: pairing.fingerprint, now: { .zero }
+            ).response
+            guard !Task.isCancelled else { return }
+            self?.answerArrived(response, askID: askID, generation: currentGeneration)
+        }
+        let deadline = now + tapWait
+        answerTimeoutTask = Task { [weak self] in
+            guard let self else { return }
+            do { try await self.sleepUntil(deadline) } catch { return }
+            guard self.answering == askID else { return }
+            self.answerTask?.cancel()
+            self.answerArrived(nil, askID: askID, generation: currentGeneration)
+        }
+    }
+
+    private func answerArrived(_ response: PairingWireResponse?, askID: String, generation: Int) {
+        guard self.generation == generation, answering == askID else { return }
+        finishAnswer()
+        switch response {
+        case let .askAnswered(macID, _, outcome, reply)? where macID == pairing.macID:
+            explicitStatus = nil
+            // Built after the answer was passed on, so no older than a health reply in flight.
+            state.received(reply, requestStartedAt: nil, isTapReply: true, at: now)
+            state.answerEnded(outcome, at: now)
+            publishAndScheduleDeadline(generation: generation)
+            announceOutcome()
+        case .rejected(.credentialRejected)?:
+            stop()
+            forgetMap()
+            credentialWasRejected()
+        default:
+            // Nothing is sent again: the next health reply shows whether the ask is still there.
+            requestHealth(generation: generation, atOnce: true)
+        }
+    }
+
+    private func finishAnswer() {
+        answerTask = nil
+        answerTimeoutTask?.cancel()
+        answerTimeoutTask = nil
+        guard answering != nil else { return }
+        answering = nil
+        answerDidChange(nil)
+    }
+
+    // MARK: Last lines
+
+    /// The console asks for this agent's lines, or for none.
+    func followLines(of agentID: String?) {
+        guard agentID != linesAgent else { return }
+        linesAgent = agentID
+        linesTask?.cancel()
+        linesTask = nil
+        if shownLines.lines(for: agentID) == nil { publishLines(.none) }
+        updateLinesFollow(generation: generation)
+    }
+
+    private func publishLines(_ lines: AgentLinesState) {
+        guard lines != shownLines else { return }
+        shownLines = lines
+        linesDidChange(lines)
+    }
+
+    /// Lines are asked for only while the panel is on screen, the owner has
+    /// them on, an agent is followed and the status is **Ready**. Without
+    /// the setting, or with the console gone, the panel forgets them.
+    private func updateLinesFollow(generation: Int) {
+        guard self.generation == generation else { return }
+        let instant = now
+        guard publishedConsole.lastLines, let agentID = linesAgent else {
+            linesTask?.cancel()
+            linesTask = nil
+            publishLines(.none)
+            return
+        }
+        guard pollingTask != nil, state.isReady(at: instant) else {
+            linesTask?.cancel()
+            linesTask = nil
+            return
+        }
+        guard linesTask == nil else { return }
+        linesTask = Task { [weak self] in
+            await self?.followLines(agentID, generation: generation)
+        }
+    }
+
+    /// One held request after another, each answered when the lines change
+    /// or the wait ends, on its own connection beside the health exchange.
+    private func followLines(_ agentID: String, generation: Int) async {
+        defer { if self.generation == generation, linesAgent == agentID, !Task.isCancelled { linesTask = nil } }
+        while !Task.isCancelled, self.generation == generation, linesAgent == agentID {
+            let held = shownLines.lines(for: agentID).map(LastLines.digest)
+            let request = PairingWireRequest.lastLines(
+                deviceID: pairing.deviceID, credential: pairing.credential,
+                request: LastLinesRequest(agentID: agentID, held: held)
+            )
+            let response = try? await sender.exchange(
+                request, endpoint: resolvedEndpoint, pinnedFingerprint: pairing.fingerprint, now: { .zero }
+            ).response
+            guard !Task.isCancelled, self.generation == generation, linesAgent == agentID else { return }
+            var pause = HealthHold.followUp
+            switch response {
+            case let .lastLines(macID, reply)? where macID == pairing.macID && reply.agentID == agentID:
+                switch reply.state {
+                case .lines:
+                    publishLines(.lines(agentID: agentID, reply.lines))
+                case .off:
+                    // The Mac's next health reply says so too and ends this.
+                    publishLines(.none)
+                    pause = .seconds(1)
+                case .unavailable:
+                    pause = .seconds(1)
+                }
+            case .rejected(.credentialRejected)?:
+                return
+            default:
+                pause = .seconds(1)
+            }
+            do { try await sleepUntil(now + pause) } catch { return }
+            // Only while Ready: otherwise the next health reply starts it again.
+            guard state.isReady(at: now), publishedConsole.lastLines else { return }
+        }
     }
 
     /// Icons travel on their own requests, one at a time, beside the health

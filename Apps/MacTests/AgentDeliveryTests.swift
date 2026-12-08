@@ -13,6 +13,8 @@ nonisolated final class FakeAgentSource: AgentSource {
         var showFails = false
         var showWaits = false
         var held: [CheckedContinuation<Void, Never>] = []
+        var screens: [String: String] = [:]
+        var screenReads: [String] = []
     }
 
     private let state = Mutex(State())
@@ -35,6 +37,21 @@ nonisolated final class FakeAgentSource: AgentSource {
     }
 
     func failShows(_ fails: Bool) { state.withLock { $0.showFails = fails } }
+
+    /// What each agent's screen shows; an agent with none cannot be read.
+    func setScreen(_ text: String?, for key: String) { state.withLock { $0.screens[key] = text } }
+
+    /// Every screen read, by agent key, in order.
+    var screenReads: [String] { state.withLock { $0.screenReads } }
+
+    func screenText(agentKey: String) async throws -> String {
+        let text = state.withLock { state -> String? in
+            state.screenReads.append(agentKey)
+            return state.screens[agentKey]
+        }
+        guard let text else { throw AgentSourceError.unsupported }
+        return text
+    }
 
     func show(agentKey: String, inProcess pid: Int) async throws {
         let fails = state.withLock { state -> Bool in
@@ -120,13 +137,21 @@ struct AgentDesk {
     var heldAgents: SnapshotVersion?
     var nextRequest: UInt64 = 1
 
-    init(names: WorkspaceNames = WorkspaceNames(file: nil), titleReader: (any WindowTitleReading)? = nil) async {
+    init(
+        names: WorkspaceNames = WorkspaceNames(file: nil), titleReader: (any WindowTitleReading)? = nil,
+        signals: SignalAgentSource? = nil
+    ) async {
+        // With a signal source, the fake stands for Rex beside it.
+        let rex = agents
+        let agentSource: any AgentSource = signals.map { CombinedAgentSource(rex: rex, signals: $0) } ?? rex
         health = SpacemanHealthPresentation(
             source: source, clock: clock, mapReader: reader, session: session,
             tapCommands: commands, tapObserver: observer,
-            agentSource: agents, sessionChanges: changes, wallClock: { Date(timeIntervalSince1970: 1_090) },
+            agentSource: agentSource, signalSource: signals, sessionChanges: changes, wallClock: { Date(timeIntervalSince1970: 1_090) },
             workspaceNames: names, titleReader: titleReader
         )
+        // Never the owner's own settings: each test turns on what it needs.
+        health.consoleSettings = { .off }
         _ = await ask()
         await reader.waitForRead(count: 1)
         await reader.finishRead(with: AgentDeskFixture.map(), evidence: AgentDeskFixture.evidence())
