@@ -35,6 +35,8 @@ public struct LiveMapCards: Equatable, Sendable {
         public let content: Content
         /// What a press on the header asks for; nil for a **view only** card.
         public let target: TapTarget?
+        /// The **workspace name** beside the label, if it has one.
+        public let name: String?
 
         public var tiles: [Tile] {
             if case let .tiles(tiles) = content { tiles } else { [] }
@@ -49,8 +51,8 @@ public struct LiveMapCards: Equatable, Sendable {
             return markers
         }
 
-        /// What VoiceOver says for the header: “Workspace 4, On screen”.
-        public var spokenHeader: String { ([title] + markers).joined(separator: ", ") }
+        /// What VoiceOver says for the header: “Workspace 2, Research, On screen”.
+        public var spokenHeader: String { ([title] + [name].compactMap { $0 } + markers).joined(separator: ", ") }
 
         /// Tiles a person can pick, in reading order: every identified window
         /// that is a target. A crowded card lists these in its window list.
@@ -165,7 +167,7 @@ public struct LiveMapCards: Equatable, Sendable {
         return Card(
             id: id, displayID: displayID, label: workspace.label, title: "Workspace \(workspace.label)",
             isOnScreen: workspace.isOnScreen, isFullscreenLayout: workspace.isFullscreenLayout,
-            acceptsTaps: workspace.acceptsTaps, content: content, target: target
+            acceptsTaps: workspace.acceptsTaps, content: content, target: target, name: workspace.name
         )
     }
 

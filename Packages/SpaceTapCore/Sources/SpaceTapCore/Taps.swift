@@ -69,3 +69,32 @@ public struct TapRequest: Codable, Equatable, Sendable {
         }
     }
 }
+
+/// Naming a workspace from the panel. It is not a **tap**: it changes
+/// nothing on the Mac's screen and works whenever the panel shows a map.
+public struct WorkspaceNameRequest: Codable, Equatable, Sendable {
+    /// The health sequence number the reply answers, like a tap's.
+    public let requestID: UInt64
+    public let heldMap: SnapshotVersion?
+    /// The workspace, by the display and label the map the iPad holds gives it.
+    public let display: String
+    public let label: String
+    /// The new name; nil or empty takes the name away.
+    public let name: String?
+    public let agents: AgentListAsk?
+
+    public init(requestID: UInt64, heldMap: SnapshotVersion?, display: String, label: String, name: String?, agents: AgentListAsk? = nil) {
+        self.requestID = requestID
+        self.heldMap = heldMap
+        self.display = display
+        self.label = label
+        self.name = name
+        self.agents = agents
+    }
+
+    /// Short enough that it always fits the request limit.
+    public var isWellFormed: Bool {
+        !display.isEmpty && display.utf8.count <= 128 && !label.isEmpty && label.utf8.count <= 8
+            && (name?.utf8.count ?? 0) <= 1_024
+    }
+}

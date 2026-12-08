@@ -64,6 +64,10 @@ enum PanelTheme {
     static func emptyWordFont(_ traits: UITraitCollection? = nil) -> UIFont { font(13, .regular, style: .footnote, traits: traits) }
     static func emptyLabelFont(_ traits: UITraitCollection? = nil) -> UIFont { font(13, .semibold, style: .footnote, rounded: true, traits: traits) }
     static func initialFont(_ traits: UITraitCollection? = nil) -> UIFont { font(17, .semibold, style: .headline, traits: traits) }
+    /// A workspace name beside its label: 13 point semibold, 12 at compact widths.
+    static func workspaceNameFont(compact: Bool, _ traits: UITraitCollection? = nil) -> UIFont {
+        font(compact ? 12 : 13, .semibold, style: .footnote, traits: traits)
+    }
     static func markWordsFont(_ traits: UITraitCollection? = nil) -> UIFont { font(10.5, .semibold, style: .caption2, traits: traits) }
 
     /// An agent state's colour: amber for waiting, red for failed, the text

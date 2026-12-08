@@ -32,6 +32,7 @@ final class RemoteHealthController {
     private var iconQueue: [String] = []
     private var iconTask: Task<Void, Never>?
     private var tapTask: Task<Void, Never>?
+    private var nameTask: Task<Void, Never>?
     private var tapTimeoutTask: Task<Void, Never>?
     private var publishedTaps = TapAvailability()
     /// How long the iPad waits for a tap's answer before calling it unconfirmed.
@@ -133,6 +134,8 @@ final class RemoteHealthController {
         if state.pendingTap != nil { state.tapDropped() }
         tapTask?.cancel()
         tapTimeoutTask?.cancel()
+        nameTask?.cancel()
+        nameTask = nil
         tapTask = nil
         tapTimeoutTask = nil
         publishTaps()
@@ -241,6 +244,55 @@ final class RemoteHealthController {
             do { try await self.sleepUntil(deadline) }
             catch { return }
             self.tapUnanswered(generation: currentGeneration)
+        }
+    }
+
+    /// Names a workspace, or takes its name away. It is no tap: it works
+    /// whenever the panel shows a map, and its reply carries the new map.
+    func nameWorkspace(display: String, label: String, name: String?) {
+        guard state.heldMap != nil else { return }
+        let currentGeneration = generation
+        let request = WorkspaceNameRequest(
+            requestID: nextRequestID, heldMap: state.heldMapVersion, display: display, label: label,
+            name: name.flatMap(WorkspaceName.clean), agents: state.agentAsk
+        )
+        nextRequestID += 1
+        let endpoint = resolvedEndpoint
+        nameTask?.cancel()
+        nameTask = Task { [weak self, pairing, sender, tapWait] in
+            let exchange = Task {
+                try await sender.exchange(
+                    .nameWorkspace(deviceID: pairing.deviceID, credential: pairing.credential, request: request),
+                    endpoint: endpoint, pinnedFingerprint: pairing.fingerprint, now: { .zero }
+                )
+            }
+            // An answer that takes longer than a tap's is given up on; health shows what happened.
+            let timeout = Task { [weak self] in
+                guard let self else { return }
+                try? await self.sleepUntil(self.now + tapWait)
+                exchange.cancel()
+            }
+            let response = try? await exchange.value.response
+            timeout.cancel()
+            self?.nameAnswered(response, generation: currentGeneration)
+        }
+    }
+
+    private func nameAnswered(_ response: PairingWireResponse?, generation: Int) {
+        guard self.generation == generation else { return }
+        nameTask = nil
+        switch response {
+        case let .workspaceNamed(macID, _, _, reply)? where macID == pairing.macID:
+            explicitStatus = nil
+            // Built after the name was kept, so no older than a health reply in flight.
+            state.received(reply, requestStartedAt: nil, isTapReply: true, at: now)
+            publishAndScheduleDeadline(generation: generation)
+        case .rejected(.credentialRejected)?:
+            stop()
+            forgetMap()
+            credentialWasRejected()
+        default:
+            requestHealth(generation: generation, atOnce: true)
         }
     }
 

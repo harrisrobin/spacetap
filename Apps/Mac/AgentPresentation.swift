@@ -142,13 +142,17 @@ extension SpacemanHealthPresentation {
         })
     }
 
-    /// The map the iPad is sent: the last read with each tile marked for the
-    /// agents its window shows. Stale agent data marks nothing.
+    /// The map the iPad is sent: the last read with each workspace's name and
+    /// each tile marked for the agents its window shows. Stale agent data marks nothing.
     func decorated(_ map: WorkspaceMap, at now: Duration) -> WorkspaceMap {
         let shown = agentRoster.isStale(at: now) ? [:] : agentsShownByWindow()
+        let perDisplay = currentEvidence.perDisplayWorkspaces
         return WorkspaceMap(displays: map.displays.map { display in
             WorkspaceMapDisplay(id: display.id, name: display.name, size: display.size, workspaces: display.workspaces.map { workspace in
-                workspace.withTiles(workspace.tiles.map { tile in
+                let name = workspaceNames.name(
+                    display: currentEvidence.durableDisplays[display.id], label: workspace.label, perDisplay: perDisplay
+                )
+                return workspace.named(name).withTiles(workspace.tiles.map { tile in
                     guard let slot = tile.slotID,
                           let window = currentEvidence.windows[LiveMapTileKey(row: .init(display: display.id, label: workspace.label), slotID: slot)],
                           let keys = shown[window] else { return tile.marked(nil) }

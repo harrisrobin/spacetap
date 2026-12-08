@@ -108,6 +108,7 @@ final class WorkspaceViewController: UIViewController {
         liveMap.onTap = { [weak self] target in self?.remoteHealth?.tap(target) }
         liveMap.onRefusedPress = { [weak self] in self?.statusControl.pulse() }
         liveMap.waitingDidChange = { [weak self] waiting in self?.previousWorkspace.isWaiting = waiting }
+        liveMap.onRename = { [weak self] card in self?.rename(card) }
         view.addSubview(liveMap)
         agentConsole.translatesAutoresizingMaskIntoConstraints = false
         agentConsole.motion = liveMap.motion
@@ -200,6 +201,42 @@ final class WorkspaceViewController: UIViewController {
             mapToBottom.isActive = !shows
             mapToConsole.isActive = shows
         }
+    }
+
+    /// The system alert that names a workspace: a field holding its name,
+    /// Save, Cancel, and Remove Name when it has one.
+    func rename(_ card: LiveMapCards.Card) {
+        guard presentedViewController == nil else { return }
+        present(renameAlert(for: card), animated: true)
+    }
+
+    func renameAlert(for card: LiveMapCards.Card) -> UIAlertController {
+        let alert = UIAlertController(title: card.title, message: nil, preferredStyle: .alert)
+        alert.addTextField { field in
+            field.text = card.name
+            field.placeholder = "Name"
+            field.autocapitalizationType = .words
+            field.clearButtonMode = .whileEditing
+            field.returnKeyType = .done
+            // At most 24 characters, as the Mac keeps it.
+            field.addAction(UIAction { action in
+                guard let field = action.sender as? UITextField, let text = field.text, text.count > WorkspaceName.limit else { return }
+                field.text = String(text.prefix(WorkspaceName.limit))
+            }, for: .editingChanged)
+        }
+        alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+        if card.name != nil {
+            alert.addAction(UIAlertAction(title: "Remove Name", style: .destructive) { [weak self] _ in
+                self?.remoteHealth?.nameWorkspace(display: card.displayID, label: card.label, name: nil)
+            })
+        }
+        let save = UIAlertAction(title: "Save", style: .default) { [weak self, weak alert] _ in
+            let text = alert?.textFields?.first?.text
+            self?.remoteHealth?.nameWorkspace(display: card.displayID, label: card.label, name: text)
+        }
+        alert.addAction(save)
+        alert.preferredAction = save
+        return alert
     }
 
     /// Shows the agents under the map, or takes the console away.

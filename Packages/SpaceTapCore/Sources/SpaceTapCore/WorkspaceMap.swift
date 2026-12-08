@@ -70,6 +70,10 @@ public struct WorkspaceMapWorkspace: Codable, Equatable, Sendable {
     /// False for a **view only** row: Spaceman offers no command that names
     /// this workspace, so the Mac accepts no tap on it.
     public let acceptsTaps: Bool
+    /// The **workspace name** the owner gave it, shown beside the label. Never
+    /// its identity: taps and moves still name the label. Nil without one, and
+    /// in maps from a companion before names.
+    public let name: String?
 
     public init(
         label: String,
@@ -77,7 +81,8 @@ public struct WorkspaceMapWorkspace: Codable, Equatable, Sendable {
         tiles: [WorkspaceMapTile],
         isOnScreen: Bool,
         isFullscreenLayout: Bool,
-        acceptsTaps: Bool = true
+        acceptsTaps: Bool = true,
+        name: String? = nil
     ) {
         self.label = label
         self.tileDetailsAvailable = tileDetailsAvailable
@@ -85,6 +90,19 @@ public struct WorkspaceMapWorkspace: Codable, Equatable, Sendable {
         self.isOnScreen = isOnScreen
         self.isFullscreenLayout = isFullscreenLayout
         self.acceptsTaps = acceptsTaps
+        self.name = name.flatMap(WorkspaceName.clean)
+    }
+}
+
+/// The rule for a **workspace name**: trimmed, one line, at most 24 characters.
+public enum WorkspaceName {
+    public static let limit = 24
+
+    /// The name as kept and shown, or nil when nothing is left.
+    public static func clean(_ text: String) -> String? {
+        let flat = text.split(whereSeparator: \.isNewline).joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !flat.isEmpty else { return nil }
+        return String(flat.prefix(limit)).trimmingCharacters(in: .whitespaces)
     }
 }
 
@@ -208,7 +226,15 @@ public extension WorkspaceMapWorkspace {
     func withTiles(_ tiles: [WorkspaceMapTile]) -> WorkspaceMapWorkspace {
         WorkspaceMapWorkspace(
             label: label, tileDetailsAvailable: tileDetailsAvailable, tiles: tiles,
-            isOnScreen: isOnScreen, isFullscreenLayout: isFullscreenLayout, acceptsTaps: acceptsTaps
+            isOnScreen: isOnScreen, isFullscreenLayout: isFullscreenLayout, acceptsTaps: acceptsTaps, name: name
+        )
+    }
+
+    /// The same workspace with another name.
+    func named(_ name: String?) -> WorkspaceMapWorkspace {
+        WorkspaceMapWorkspace(
+            label: label, tileDetailsAvailable: tileDetailsAvailable, tiles: tiles,
+            isOnScreen: isOnScreen, isFullscreenLayout: isFullscreenLayout, acceptsTaps: acceptsTaps, name: name
         )
     }
 

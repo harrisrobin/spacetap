@@ -141,15 +141,25 @@ class LiveMapTargetControl: UIControl {
 /// to the workspace.
 final class LiveMapHeadingControl: LiveMapTargetControl {
     let label = UILabel()
+    /// The **workspace name** beside the label.
+    let nameLabel = UILabel()
     private let fullscreen = UIImageView(image: UIImage(systemName: "arrow.up.left.and.arrow.down.right"))
     private let marker = UILabel()
     private let dot = UIView()
     private(set) var card: LiveMapCards.Card?
     private var slim = false
+    private var compact = false
+    /// Asks the panel to rename this card's workspace; VoiceOver offers it as an action.
+    var onRename: ((LiveMapCards.Card) -> Void)? { didSet { updateAccessibility() } }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
         layer.cornerCurve = .continuous
+        nameLabel.textColor = PanelTheme.secondaryText
+        nameLabel.adjustsFontForContentSizeCategory = true
+        nameLabel.lineBreakMode = .byTruncatingTail
+        nameLabel.isUserInteractionEnabled = false
+        addSubview(nameLabel)
         label.textColor = PanelTheme.text
         label.adjustsFontForContentSizeCategory = true
         label.numberOfLines = 1
@@ -170,16 +180,23 @@ final class LiveMapHeadingControl: LiveMapTargetControl {
 
     private func updateFonts() {
         label.font = PanelTheme.workspaceLabelFont(traitCollection)
+        nameLabel.font = PanelTheme.workspaceNameFont(compact: compact, traitCollection)
         marker.font = PanelTheme.markerFont(traitCollection)
         fullscreen.preferredSymbolConfiguration = .init(font: PanelTheme.markerFont(traitCollection))
         setNeedsLayout()
     }
 
-    func configure(_ card: LiveMapCards.Card, slim: Bool, cornerRadius: CGFloat) {
+    func configure(_ card: LiveMapCards.Card, slim: Bool, compact: Bool = false, cornerRadius: CGFloat) {
         self.card = card
         self.slim = slim
+        if compact != self.compact {
+            self.compact = compact
+            updateFonts()
+        }
         layer.cornerRadius = cornerRadius
         label.text = card.label
+        nameLabel.text = card.name
+        nameLabel.isHidden = card.name == nil
         fullscreen.isHidden = !card.isFullscreenLayout
         if card.isOnScreen {
             marker.text = LiveMapCards.onScreen
@@ -223,6 +240,20 @@ final class LiveMapHeadingControl: LiveMapTargetControl {
             marker.frame = CGRect(x: bounds.width - 4 - width, y: (bounds.height - size.height) / 2, width: width, height: size.height)
         }
         dot.frame = CGRect(x: bounds.width - 8 - 8, y: (bounds.height - 8) / 2, width: 8, height: 8)
+        // The name takes what is left before the marker, cut at the end; the
+        // marker keeps its words.
+        let end = !marker.isHidden ? marker.frame.minX - 6 : (!dot.isHidden ? dot.frame.minX - 6 : bounds.width - inset)
+        let nameHeight = ceil(nameLabel.font.lineHeight)
+        let nameX = (fullscreen.isHidden ? label.frame.maxX + 8 : x + 2)
+        let nameWidth = min(ceil(nameLabel.intrinsicContentSize.width), max(0, end - nameX))
+        // On the label's baseline, like the reference.
+        let baseline = label.frame.minY + label.font.ascender
+        nameLabel.frame = CGRect(x: nameX, y: baseline - nameLabel.font.ascender, width: nameWidth, height: nameHeight)
+    }
+
+    /// Whether the whole name shows.
+    var showsWholeName: Bool {
+        nameLabel.isHidden || nameLabel.bounds.width + 0.5 >= ceil(nameLabel.intrinsicContentSize.width)
     }
 
     /// The header's height for the current text size: at least 44 points.
@@ -235,6 +266,13 @@ final class LiveMapHeadingControl: LiveMapTargetControl {
         var traits: UIAccessibilityTraits = tapTarget == nil ? [.staticText, .notEnabled] : [.button]
         if tapTarget != nil, !isAvailable { traits.insert(.notEnabled) }
         accessibilityTraits = traits
+        accessibilityCustomActions = onRename == nil ? nil : [
+            UIAccessibilityCustomAction(name: "Rename") { [weak self] _ in
+                guard let self, let card = self.card else { return false }
+                self.onRename?(card)
+                return true
+            },
+        ]
     }
 }
 

@@ -32,7 +32,8 @@ private final class CompanionDelegate: NSObject, NSApplicationDelegate, NSMenuDe
         tapObserver: InstalledSpacemanTapDriver(),
         stateWatch: SpacemanFolderWatch.installed,
         agentSource: RexAgentSource(),
-        sessionChanges: MacSessionNotifications()
+        sessionChanges: MacSessionNotifications(),
+        workspaceNames: WorkspaceNames(file: WorkspaceNames.installedFile)
     )
     private lazy var workspaceMap = WorkspaceMapWindowController(
         source: InstalledSpacemanSnapshotSource(),
@@ -50,6 +51,8 @@ private final class CompanionDelegate: NSObject, NSApplicationDelegate, NSMenuDe
             } tapProvider: { [health] tap, observerID in
                 // Taps never bring the companion forward: only Spaceman moves focus.
                 await health.remoteTapRequested(tap, observerID: observerID)
+            } nameProvider: { [health] request, observerID in
+                await health.remoteNameRequested(request, observerID: observerID)
             } accessRevoked: { [health] observerID in
                 health.remoteAccessRevoked(observerID: observerID)
             }

@@ -26,6 +26,8 @@ public enum PairingWireRequest: Codable, Sendable {
     case appIcon(deviceID: String, credential: PairingCredential, iconKey: String)
     /// A **tap**. Its reply carries the outcome and the evidence of a health reply.
     case tap(deviceID: String, credential: PairingCredential, tap: TapRequest)
+    /// Names a workspace. Its reply carries the evidence of a health reply and the new map.
+    case nameWorkspace(deviceID: String, credential: PairingCredential, request: WorkspaceNameRequest)
 }
 
 /// Bounds on one framed message. iPad requests stay small. Mac replies may
@@ -56,6 +58,8 @@ public enum PairingWireResponse: Codable, Sendable {
     /// A PNG of `AppIconSize.pixels` square.
     case appIcon(macID: String, iconKey: String, png: Data)
     case tap(macID: String, macName: String, outcome: TapOutcome, reply: RemoteHealthReply)
+    /// `named` is false when the Mac could not name it: locked, or the workspace is gone.
+    case workspaceNamed(macID: String, macName: String, named: Bool, reply: RemoteHealthReply)
     case rejected(PairingWireRejection)
 }
 
@@ -218,7 +222,7 @@ private extension PairingWireRequest {
         switch self {
         case .redeem: nil
         case let .authenticate(deviceID, _), let .health(deviceID, _, _, _, _, _), let .appIcon(deviceID, _, _),
-             let .tap(deviceID, _, _): deviceID
+             let .tap(deviceID, _, _), let .nameWorkspace(deviceID, _, _): deviceID
         }
     }
 }

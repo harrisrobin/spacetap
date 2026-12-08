@@ -21,6 +21,8 @@ final class LiveMapView: UIView {
     var onTap: (TapTarget) -> Void = { _ in }
     /// A finger landed on a target while taps cannot work.
     var onRefusedPress: () -> Void = {}
+    /// A card's header was held: the owner wants to name its workspace.
+    var onRename: ((LiveMapCards.Card) -> Void)?
     /// The rest of the panel should fade back too: a tap is slow to answer.
     var waitingDidChange: (Bool) -> Void = { _ in }
     /// Waits before the rest dims for a slow answer. Tests control the clock.
@@ -72,6 +74,7 @@ final class LiveMapView: UIView {
         let cardRegistration = UICollectionView.CellRegistration<WorkspaceCardCell, String> { [weak self] cell, _, id in
             guard let self, let card = cardsByID[id] else { return }
             cell.windowListMenu = { [weak self] card in self?.windowList(for: card) }
+            cell.renameRequested = self.onRename == nil ? nil : { [weak self] card in self?.onRename?(card) }
             cell.configure(card, icon: icon, taps: taps, presses: self, motion: motion)
             cell.isDimmed = isDimmed
             cell.isWaiting = isWaitingForAnswer

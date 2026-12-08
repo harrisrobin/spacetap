@@ -120,11 +120,12 @@ struct AgentDesk {
     var heldAgents: SnapshotVersion?
     var nextRequest: UInt64 = 1
 
-    init() async {
+    init(names: WorkspaceNames = WorkspaceNames(file: nil)) async {
         health = SpacemanHealthPresentation(
             source: source, clock: clock, mapReader: reader, session: session,
             tapCommands: commands, tapObserver: observer,
-            agentSource: agents, sessionChanges: changes, wallClock: { Date(timeIntervalSince1970: 1_090) }
+            agentSource: agents, sessionChanges: changes, wallClock: { Date(timeIntervalSince1970: 1_090) },
+            workspaceNames: names
         )
         _ = await ask()
         await reader.waitForRead(count: 1)

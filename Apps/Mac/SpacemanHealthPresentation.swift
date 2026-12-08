@@ -164,6 +164,7 @@ final class SpacemanHealthPresentation {
     /// Says how long ago an agent's state changed.
     let wallClock: @Sendable () -> Date
     private let sessionChanges: (any SessionChangeWatching)?
+    let workspaceNames: WorkspaceNames
     private var sessionWatchTask: Task<Void, Never>?
 
     private(set) var status: SpacemanHealthStatus = .checking {
@@ -187,8 +188,10 @@ final class SpacemanHealthPresentation {
         stateWatch: (any SpacemanChangeWatching)? = nil,
         agentSource: (any AgentSource)? = nil,
         sessionChanges: (any SessionChangeWatching)? = nil,
-        wallClock: @escaping @Sendable () -> Date = { Date() }
+        wallClock: @escaping @Sendable () -> Date = { Date() },
+        workspaceNames: WorkspaceNames = WorkspaceNames(file: nil)
     ) {
+        self.workspaceNames = workspaceNames
         self.agentSource = agentSource
         self.sessionChanges = sessionChanges
         self.wallClock = wallClock
