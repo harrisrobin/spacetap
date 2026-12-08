@@ -73,7 +73,7 @@ func mapSaysWhetherWindowsMove() async throws {
 }
 
 @MainActor
-@Test("a move names its window by identity, switches nothing, and is Moved only when that window is seen in the target workspace", .timeLimit(.minutes(1)))
+@Test("a move names its window by identity, switches nothing, and is “Moved” only when that window is seen in the target workspace", .timeLimit(.minutes(1)))
 func moveIsConfirmedByTheWindowItself() async throws {
     let desk = try await movableDesk()
     defer { desk.finish() }
@@ -99,14 +99,14 @@ func moveIsConfirmedByTheWindowItself() async throws {
 @MainActor
 @Test("the move command has fixed arguments and never follows the window", .timeLimit(.minutes(1)))
 func moveCommandArguments() {
-    #expect(SpacemanTapCommand.moveWindow(window: 7067, workspace: "4", display: nil).arguments
-        == ["ctl", "move-window", "--window", "7067", "4"])
-    #expect(SpacemanTapCommand.moveWindow(window: 2308, workspace: "1", display: "display-b").arguments
-        == ["ctl", "move-window", "--window", "2308", "1", "--display", "display-b"])
+    #expect(SpacemanTapCommand.moveWindow(window: 101, workspace: "4", display: nil).arguments
+        == ["ctl", "move-window", "--window", "101", "4"])
+    #expect(SpacemanTapCommand.moveWindow(window: 202, workspace: "1", display: "display-b").arguments
+        == ["ctl", "move-window", "--window", "202", "1", "--display", "display-b"])
 }
 
 @MainActor
-@Test("a move the Mac does not see land within 2 seconds is Move unconfirmed, and nothing is sent again", .timeLimit(.minutes(1)))
+@Test("a move the Mac does not see land within 2 seconds is “Move unconfirmed”, and nothing is sent again", .timeLimit(.minutes(1)))
 func unseenMoveIsUnconfirmed() async throws {
     let desk = try await movableDesk()
     defer { desk.finish() }
@@ -126,7 +126,7 @@ func unseenMoveIsUnconfirmed() async throws {
 }
 
 @MainActor
-@Test("Spaceman refusing the move, or newly reporting an error while the Mac waits, is Move failed", .timeLimit(.minutes(1)))
+@Test("Spaceman refusing the move, or newly reporting an error while the Mac waits, is “Move failed”", .timeLimit(.minutes(1)))
 func refusedOrReportedMoveFails() async throws {
     let refused = try await movableDesk()
     defer { refused.finish() }
@@ -266,26 +266,88 @@ func undoMovesTheWindowBack() async throws {
     #expect(await desk.commands.sent.count == 2)
 }
 
+/// Moves Notes from Workspace 1 to 2 and returns the Undo token.
 @MainActor
-@Test("an Undo token is honoured for 8 seconds and not after", .timeLimit(.minutes(1)))
-func undoExpiresAfterEightSeconds() async throws {
+private func moveNotesToTwo(on desk: TapDesk, observations: Int, requestID: UInt64) async throws -> UUID {
+    let move = desk.move(notesTo("2"), requestID: requestID)
+    await desk.observer.waitForObservation(observations + 1)
+    await desk.observer.answer(deskMap())
+    await desk.observer.waitForObservation(observations + 2)
+    await desk.observer.answer(deskMap(notesOn: "2"), windows: deskEvidence(notesOn: "2").windows, placements: deskEvidence(notesOn: "2").placements)
+    return try #require(await move.value.1)
+}
+
+/// Sends an Undo and lets it land: Notes back on Workspace 1.
+@MainActor
+private func undo(_ token: UUID, on desk: TapDesk, observations: Int, requestID: UInt64) async -> MoveOutcome {
+    let undo = desk.move(.undo(token: token), requestID: requestID)
+    await desk.observer.waitForObservation(observations + 1)
+    await desk.observer.answer(deskMap(notesOn: "2"))
+    await desk.observer.waitForObservation(observations + 2)
+    await desk.observer.answer(deskMap(), windows: deskEvidence().windows, placements: deskEvidence().placements)
+    return await undo.value.0
+}
+
+@MainActor
+@Test("an Undo sent while the capsule shows is honoured: the Mac keeps it a second past the panel's 8, and not after", .timeLimit(.minutes(1)))
+func undoOutlastsTheCapsule() async throws {
     // Evidence that stays fresh for a minute keeps the desk Ready while the clock runs.
     let desk = try await TapDesk.ready(with: deskMap(), evidence: deskEvidence(), capabilities: movable, freshness: .seconds(60))
     defer { desk.finish() }
 
-    let move = desk.move(notesTo("2"))
-    await desk.observer.waitForObservation(1)
-    await desk.observer.answer(deskMap())
-    await desk.observer.waitForObservation(2)
-    await desk.observer.answer(deskMap(notesOn: "2"), windows: deskEvidence(notesOn: "2").windows, placements: deskEvidence(notesOn: "2").placements)
-    let token = try #require(await move.value.1)
+    // The reply reaches the panel a moment after the Mac granted Undo; the
+    // panel's last moment is just under 8 seconds after that.
+    let first = try await moveNotesToTwo(on: desk, observations: 0, requestID: 3)
+    await desk.clock.advance(to: .milliseconds(8_999))
+    #expect(await undo(first, on: desk, observations: 2, requestID: 4) == .moved)
+    #expect(await desk.commands.sent.count == 2)
 
-    await desk.clock.advance(to: .milliseconds(7_999))
-    #expect(desk.health.undoGrants[token] != nil)
-    await desk.clock.advance(to: .seconds(8))
-    let expired = await desk.move(.undo(token: token), requestID: 30).value.0
+    let second = try await moveNotesToTwo(on: desk, observations: 4, requestID: 5)
+    await desk.clock.advance(to: .milliseconds(17_999))
+    let expired = await desk.move(.undo(token: second), requestID: 6).value.0
     #expect(expired == .targetChanged, "\(expired)")
-    #expect(await desk.commands.sent.count == 1)
+    #expect(await desk.commands.sent.count == 3)
+}
+
+@MainActor
+@Test("an Undo that arrives in time is honoured even when a tap holds the queue past its deadline", .timeLimit(.minutes(1)))
+func undoAdmittedOnArrival() async throws {
+    let desk = try await TapDesk.ready(with: deskMap(), evidence: deskEvidence(), capabilities: movable, freshness: .seconds(60))
+    defer { desk.finish() }
+    let token = try await moveNotesToTwo(on: desk, observations: 0, requestID: 3)
+
+    await desk.clock.advance(to: .milliseconds(8_500))
+    let tap = desk.tap(.workspace(display: "Studio", label: "3"), requestID: 4)
+    await desk.observer.waitForObservation(3)
+    // The Undo arrives at 8.5 seconds and waits behind the tap.
+    let undo = desk.move(.undo(token: token), requestID: 5)
+    await waitUntil("the Undo is admitted") { desk.health.undoGrants[token]?.admitted == true }
+    await desk.observer.answer(deskMap(notesOn: "2"))
+    await desk.observer.waitForObservation(4)
+    await desk.clock.advance(to: .milliseconds(9_500))
+    let moved = deskEvidence(notesOn: "2")
+    await desk.observer.answer(deskMap(notesOn: "2", onScreen: "3"), windows: moved.windows, placements: moved.placements)
+    #expect(await tap.value.0 == .confirmed)
+
+    // Its turn comes after the grant's deadline: it still runs.
+    await desk.observer.waitForObservation(5)
+    await desk.observer.answer(deskMap(notesOn: "2", onScreen: "3"))
+    await desk.observer.waitForObservation(6)
+    await desk.observer.answer(deskMap(onScreen: "3"), windows: deskEvidence().windows, placements: deskEvidence().placements)
+    #expect(await undo.value.0 == .moved)
+    #expect(await desk.commands.sent.last == .moveWindow(window: 1, workspace: "1", display: nil))
+}
+
+@MainActor
+@Test("a repeated move ID gets its first outcome even once the Mac is locked", .timeLimit(.minutes(1)))
+func repeatedMoveBeforeTheLock() async throws {
+    let desk = try await movableDesk()
+    defer { desk.finish() }
+    let id = UUID()
+    #expect(await desk.move(notesTo("7"), id: id).value.0 == .targetChanged)
+    await desk.session.setLocked(true)
+    #expect(await desk.move(notesTo("7"), id: id, requestID: 4).value.0 == .targetChanged)
+    #expect(await desk.move(notesTo("7"), requestID: 5).value.0 == .notReady)
 }
 
 @MainActor

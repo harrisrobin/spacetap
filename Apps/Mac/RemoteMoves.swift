@@ -13,6 +13,14 @@ struct UndoGrant {
     let window: PhysicalWindowIdentity
     let back: LiveMapRowKey
     let expiresAt: Duration
+    /// The Undo arrived in time. It may still wait in the queue behind a
+    /// tap, and is honoured when its turn comes, whatever the clock says then.
+    var admitted = false
+
+    /// How much longer than the panel's capsule the Mac honours Undo. The
+    /// capsule's 8 seconds start when the reply reaches the iPad, after the
+    /// Mac's start, so the Mac's must outlast them.
+    static let grace: Duration = .seconds(1)
 }
 
 /// What a move will send and what the Mac must see before saying “Moved”.
@@ -73,8 +81,8 @@ extension SpacemanHealthPresentation {
                 to: observerID, at: instant, outcome: .confirmed
             ))
         }
-        if macLocked { return answer(.notReady, undo: nil, at: now) }
         // A repeated move never runs again, and gets the first one's outcome.
+        // This comes before the lock check on purpose, as it does for taps.
         switch moves[observerID]?[move.moveID] {
         case .running:
             return answer(.moveUnconfirmed, undo: nil, at: now)
@@ -83,7 +91,13 @@ extension SpacemanHealthPresentation {
         case nil:
             break
         }
+        if macLocked { return answer(.notReady, undo: nil, at: now) }
         moves[observerID, default: [:]][move.moveID] = .running
+        // An Undo counts as in time when it arrives, not when its turn in the queue comes.
+        if case let .undo(token) = move.subject, let grant = undoGrants[token],
+           grant.observerID == observerID, now < grant.expiresAt {
+            undoGrants[token]?.admitted = true
+        }
 
         let previous = tapQueue
         let work = Task { [weak self] () -> (MoveOutcome, UUID?) in
@@ -93,6 +107,8 @@ extension SpacemanHealthPresentation {
         tapQueue = Task { _ = await work.value }
         let (outcome, undo) = await work.value
         moves[observerID, default: [:]][move.moveID] = .finished(outcome, undo: undo)
+        // An Undo that never reached its plan is admitted no longer.
+        if outcome == .notReady, case let .undo(token) = move.subject { undoGrants[token]?.admitted = false }
 
         let answeredAt = await clock.now()
         if !(await session.isAvailable()) { sessionLocked() }
@@ -155,9 +171,11 @@ extension SpacemanHealthPresentation {
     private func grantUndo(for plan: MovePlan, observerID: String) async -> UUID? {
         guard let back = plan.undoTo else { return nil }
         let now = await clock.now()
-        undoGrants = undoGrants.filter { now < $0.value.expiresAt }
+        undoGrants = undoGrants.filter { now < $0.value.expiresAt || $0.value.admitted }
         let token = UUID()
-        undoGrants[token] = UndoGrant(observerID: observerID, window: plan.window, back: back, expiresAt: now + MoveUndo.duration)
+        undoGrants[token] = UndoGrant(
+            observerID: observerID, window: plan.window, back: back, expiresAt: now + MoveUndo.duration + UndoGrant.grace
+        )
         return token
     }
 
@@ -182,8 +200,9 @@ extension SpacemanHealthPresentation {
             else { return nil }
             return MovePlan(command: command, window: window, to: target, undoTo: from)
         case let .undo(token):
-            // An Undo is honoured once, by the device it was given to, for 8 seconds.
-            guard let grant = undoGrants[token], grant.observerID == observerID, now < grant.expiresAt else { return nil }
+            // An Undo is honoured once, by the device it was given to, when it
+            // arrived within 8 seconds of the capsule appearing.
+            guard let grant = undoGrants[token], grant.observerID == observerID, grant.admitted else { return nil }
             undoGrants[token] = nil
             guard let place = currentEvidence.placements[grant.window], place != grant.back,
                   current.workspace(display: grant.back.display, label: grant.back.label) != nil,
