@@ -205,10 +205,11 @@ struct AgentHookSettingsTests {
         #expect(try hooks.removing(from: installed) == file)
     }
 
-    @Test("an event the owner adds after install does not keep install's own lists behind on uninstall")
-    func ownersLaterEventLetsOursGo() throws {
+    /// PostToolUse is an event an earlier build wrote: the owner's own entry there is still theirs.
+    @Test("an event the owner adds after install does not keep install's own lists behind on uninstall", arguments: ["Notification", "PostToolUse"])
+    func ownersLaterEventLetsOursGo(event: String) throws {
         let installed = try hooks.installing(into: "{\n  \"a\": 1\n}\n")
-        let notification = "\"Notification\": [\n      { \"hooks\": [ { \"type\": \"command\", \"command\": \"say hi\" } ] }\n    ]"
+        let notification = "\"\(event)\": [\n      { \"hooks\": [ { \"type\": \"command\", \"command\": \"say hi\" } ] }\n    ]"
         // Where an editor puts a new event: after the last one, Space Tap's Stop.
         let stopEnd = try #require(installed.range(of: "\n    ]\n  }\n}\n", options: .backwards))
         let edited = installed.replacingCharacters(in: stopEnd, with: "\n    ],\n    " + notification + "\n  }\n}\n")

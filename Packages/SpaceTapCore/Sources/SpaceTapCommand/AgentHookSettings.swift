@@ -108,14 +108,16 @@ public struct AgentHookSettings: Sendable {
                 // even empty, keeps every byte it had. An owner's empty list
                 // filled by install reads as a fresh list, so the member is
                 // compared as install inserts one: after every member already
-                // there, so that of the events Space Tap writes only later
-                // ones it inserted follow it. An event Space Tap never writes
-                // says nothing either way: after ours, the owner added it later.
+                // there, so that of the events holding Space Tap's entries only
+                // later ones it inserted follow it. An event holding none of
+                // them, even one an earlier build wrote to, says nothing either
+                // way: after ours, the owner added it later.
                 let freshHooks = "{\n" + String(repeating: unit, count: 2) + Self.quoted(event.key) + ": "
                     + Self.freshArray(element, unit: unit) + "\n" + unit + "}"
                 let order = Self.insertionOrder.firstIndex(of: event.key) ?? Self.insertionOrder.count
                 let laterOnly = events.indices.dropFirst(eventIndex + 1).allSatisfy { later in
-                    guard let laterOrder = Self.insertionOrder.firstIndex(of: events[later].key) else { return true }
+                    guard holdsOurs(events[later], text: text) else { return true }
+                    guard let laterOrder = Self.insertionOrder.firstIndex(of: events[later].key) else { return false }
                     return laterOrder > order && isInsertedMember(later, of: events, in: hooks.value, unit: unit, text: text)
                 }
                 if elements.count > 1 {
@@ -137,6 +139,14 @@ public struct AgentHookSettings: Sendable {
     /// A list as install writes it around one element.
     private static func freshArray(_ element: String, unit: String) -> String {
         "[\n" + String(repeating: unit, count: 3) + element + "\n" + String(repeating: unit, count: 2) + "]"
+    }
+
+    /// Whether any entry of the event is wholly Space Tap's.
+    private func holdsOurs(_ event: JSONSpans.Member, text: String) -> Bool {
+        (event.value.elements ?? []).contains { element in
+            let found = commands(in: element, text: text)
+            return !found.isEmpty && found.allSatisfy { Self.isOurs($0, event: event.key) }
+        }
     }
 
     /// Whether the event at `index` reads exactly as install inserts a
