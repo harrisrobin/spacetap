@@ -119,7 +119,10 @@ struct HostedPanel {
         func settled(_ view: UIView) -> Bool {
             (view.layer.animationKeys()?.isEmpty ?? true) && view.subviews.allSatisfy(settled)
         }
-        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+        // Generous: hosted tests run side by side, and on a busy Mac the
+        // panel's entrance can take well over its 450 ms. It waits for the
+        // animations to end, never longer than it must.
+        let deadline = ContinuousClock.now.advanced(by: .seconds(20))
         try await Task.sleep(for: .milliseconds(500))
         while !settled(window) || panel.liveMap.collectionView.visibleCells.contains(where: { $0.alpha < 1 }) {
             guard ContinuousClock.now < deadline else {
