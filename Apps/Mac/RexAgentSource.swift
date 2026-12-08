@@ -591,15 +591,18 @@ nonisolated struct RexFollower {
         return desk
     }
 
-    /// Reads one session's tabs and panes. A session Rex no longer has, or
-    /// one that does not answer, is dropped; the stream itself goes on, so
+    /// Reads one session's tabs and panes. When the read fails, the session
+    /// is dropped only if Rex no longer lists it; a session that was only slow
+    /// to answer keeps what was known of it. Either way the stream goes on, so
     /// closing a session never makes the list stale.
     private func review(_ session: String, in desk: inout RexDesk) async {
         guard let data = try? await runner.run(["api", "call", "-s", session, "session.view"]),
               let view = RexDesk.view(from: data) else {
-            desk.views[session] = nil
-            desk.sessions.removeAll { $0.id == session }
-            desk.prune()
+            if let listed = try? await runner.run(["ls", "--json"]), let sessions = RexDesk.sessions(from: listed),
+               !sessions.contains(where: { $0.id == session }) {
+                desk.sessions = sessions
+                desk.prune()
+            }
             return
         }
         let known = Set(desk.terminalPanes(in: session))
@@ -627,7 +630,12 @@ nonisolated struct RexFollower {
         case let .recordsRemoved(key, ids):
             desk.remove(ids: ids, for: key)
         case let .viewChanged(session):
-            if desk.sessions.contains(where: { $0.id == session }) { await review(session, in: &desk) }
+            if desk.sessions.contains(where: { $0.id == session }) {
+                await review(session, in: &desk)
+            } else {
+                // A session the desk does not know yet: list the sessions again.
+                await apply(.sessionsChanged, to: &desk)
+            }
         case .sessionsChanged:
             // A failed list keeps the sessions known; the next event lists again.
             guard let data = try? await runner.run(["ls", "--json"]), let sessions = RexDesk.sessions(from: data) else { return }

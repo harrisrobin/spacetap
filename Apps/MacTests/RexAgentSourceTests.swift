@@ -280,8 +280,9 @@ func rexCarriesOnWhenAReadFails() async throws {
     var events = RexAgentSource(runner: runner, sleep: { _ in }).follow().makeAsyncIterator()
     _ = try await nextReport(&events)
 
-    // The web session closed: Rex no longer answers for it (it exits 3).
+    // The web session closed: Rex no longer lists it or answers for it (it exits 3).
     runner.removeOutput(for: "api call -s session:web session.view")
+    runner.setOutput(RexFixture.sessions([("session:api", "api")]), for: "ls --json")
     runner.send(RexFixture.viewChanged(session: "session:web"))
     var report = try await nextReport(&events)
     #expect(!report.agents.contains { $0.group == "web" })
@@ -300,4 +301,53 @@ func rexCarriesOnWhenAReadFails() async throws {
     #expect(report.agents.first?.state == .done)
     // One event stream, never stopped, and nothing was reported lost.
     #expect(runner.streamsStarted == 1 && runner.streamsStopped == 0)
+}
+
+@MainActor
+@Test("a live session whose view read fails once keeps its agents, and its next event reads it again", .timeLimit(.minutes(1)))
+func rexKeepsASlowSession() async throws {
+    let runner = RexFixture.desk()
+    var events = RexAgentSource(runner: runner, sleep: { _ in }).follow().makeAsyncIterator()
+    _ = try await nextReport(&events)
+    let webView = RexFixture.view(session: "session:web", label: "web", tabs: [
+        .init(id: "window:checkout", label: "checkout", panes: [.init(id: "block:w1"), .init(id: "block:w2")]),
+    ])
+
+    // Rex is busy: the web session's view read fails once, but Rex still lists the session.
+    runner.removeOutput(for: "api call -s session:web session.view")
+    runner.send(RexFixture.viewChanged(session: "session:web"))
+    // Wait until the read has failed and Rex has been asked for its sessions again.
+    let viewRead = ["api", "call", "-s", "session:web", "session.view"]
+    let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+    while (runner.calls.filter { $0 == viewRead }.count < 2 || runner.calls.filter { $0 == ["ls", "--json"] }.count < 2),
+          ContinuousClock.now < deadline {
+        try await Task.sleep(for: .milliseconds(5))
+    }
+    #expect(runner.calls.filter { $0 == ["ls", "--json"] }.count == 2)
+    // It answers on the next event, which also changes a state, so a report follows.
+    runner.setOutput(webView, for: "api call -s session:web session.view")
+    runner.send(RexFixture.viewChanged(session: "session:web"))
+    runner.send(RexFixture.changed(session: "session:web", pane: "block:w1",
+                                   RexFixture.record("blocked", kind: "question", msg: "Which branch?", at: "2026-12-08T10:10:00.000Z")))
+    let report = try await nextReport(&events)
+    #expect(readings(report).last == "web · checkout: waiting (question), Which branch?")
+    #expect(report.agents.count == 4)
+    #expect(runner.streamsStarted == 1 && runner.streamsStopped == 0)
+}
+
+@MainActor
+@Test("a view event for a session the source does not know lists the sessions again", .timeLimit(.minutes(1)))
+func rexListsAgainForAnUnknownSession() async throws {
+    let runner = RexFixture.desk()
+    var events = RexAgentSource(runner: runner, sleep: { _ in }).follow().makeAsyncIterator()
+    _ = try await nextReport(&events)
+    runner.setOutput(RexFixture.sessions([("session:api", "api"), ("session:web", "web"), ("session:docs", "docs")]), for: "ls --json")
+    runner.setOutput(RexFixture.view(session: "session:docs", label: "docs", tabs: [
+        .init(id: "window:guide", label: "guide", panes: [.init(id: "block:d1")]),
+    ]), for: "api call -s session:docs session.view")
+    runner.setOutput(RexFixture.status([RexFixture.record("working", msg: "Writing the setup page")]),
+                     for: "block call -s session:docs -b block:d1 program_status")
+    runner.send(RexFixture.viewChanged(session: "session:docs"))
+    let report = try await nextReport(&events)
+    #expect(readings(report).last == "docs · guide: working, Writing the setup page")
 }
