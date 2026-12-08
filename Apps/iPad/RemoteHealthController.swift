@@ -33,6 +33,9 @@ final class RemoteHealthController {
     private var iconTask: Task<Void, Never>?
     private var tapTask: Task<Void, Never>?
     private var nameTask: Task<Void, Never>?
+    private var nameTimeoutTask: Task<Void, Never>?
+    /// The newest naming request: only its answer is taken in.
+    private var latestNameRequest: UInt64?
     private var tapTimeoutTask: Task<Void, Never>?
     private var publishedTaps = TapAvailability()
     /// How long the iPad waits for a tap's answer before calling it unconfirmed.
@@ -136,6 +139,8 @@ final class RemoteHealthController {
         tapTimeoutTask?.cancel()
         nameTask?.cancel()
         nameTask = nil
+        nameTimeoutTask?.cancel()
+        nameTimeoutTask = nil
         tapTask = nil
         tapTimeoutTask = nil
         publishTaps()
@@ -257,30 +262,37 @@ final class RemoteHealthController {
             name: name.flatMap(WorkspaceName.clean), agents: state.agentAsk
         )
         nextRequestID += 1
+        latestNameRequest = request.requestID
         let endpoint = resolvedEndpoint
+        // A newer name replaces an older one still out: cancelling reaches its exchange.
         nameTask?.cancel()
-        nameTask = Task { [weak self, pairing, sender, tapWait] in
-            let exchange = Task {
-                try await sender.exchange(
-                    .nameWorkspace(deviceID: pairing.deviceID, credential: pairing.credential, request: request),
-                    endpoint: endpoint, pinnedFingerprint: pairing.fingerprint, now: { .zero }
-                )
-            }
-            // An answer that takes longer than a tap's is given up on; health shows what happened.
-            let timeout = Task { [weak self] in
-                guard let self else { return }
-                try? await self.sleepUntil(self.now + tapWait)
-                exchange.cancel()
-            }
-            let response = try? await exchange.value.response
-            timeout.cancel()
-            self?.nameAnswered(response, generation: currentGeneration)
+        nameTimeoutTask?.cancel()
+        nameTask = Task { [weak self, pairing, sender] in
+            let response = try? await sender.exchange(
+                .nameWorkspace(deviceID: pairing.deviceID, credential: pairing.credential, request: request),
+                endpoint: endpoint, pinnedFingerprint: pairing.fingerprint, now: { .zero }
+            ).response
+            guard !Task.isCancelled else { return }
+            self?.nameAnswered(response, requestID: request.requestID, generation: currentGeneration)
+        }
+        // An answer that takes longer than a tap's is given up on; health shows what happened.
+        let deadline = now + tapWait
+        nameTimeoutTask = Task { [weak self] in
+            guard let self else { return }
+            do { try await self.sleepUntil(deadline) } catch { return }
+            guard self.latestNameRequest == request.requestID, self.nameTask != nil else { return }
+            self.nameTask?.cancel()
+            self.nameAnswered(nil, requestID: request.requestID, generation: currentGeneration)
         }
     }
 
-    private func nameAnswered(_ response: PairingWireResponse?, generation: Int) {
-        guard self.generation == generation else { return }
+    private func nameAnswered(_ response: PairingWireResponse?, requestID: UInt64, generation: Int) {
+        // Only the newest naming request's answer is taken in; an older one
+        // arriving late would show a name the owner has since replaced.
+        guard self.generation == generation, requestID == latestNameRequest else { return }
         nameTask = nil
+        nameTimeoutTask?.cancel()
+        nameTimeoutTask = nil
         switch response {
         case let .workspaceNamed(macID, _, _, reply)? where macID == pairing.macID:
             explicitStatus = nil
