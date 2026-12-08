@@ -57,6 +57,9 @@ nonisolated protocol AgentSource: Sendable {
 nonisolated struct AgentRoster: Sendable {
     /// Agent data older than this is stale.
     static let freshness: Duration = .seconds(6)
+    /// A source unheard this long, its restarts all failing, is taken to be
+    /// gone: its agents are forgotten and the console leaves the panel.
+    static let absence: Duration = .seconds(30)
 
     private(set) var report: AgentSourceReport?
     /// While the source follows its agents, what it said last is current.
@@ -112,6 +115,12 @@ nonisolated struct AgentRoster: Sendable {
     var staleAt: Duration? {
         guard !isLive, let heardAt else { return nil }
         return heardAt + Self.freshness
+    }
+
+    /// When the source counts as gone, if it is not live.
+    var goneAt: Duration? {
+        guard !isLive, let heardAt else { return nil }
+        return heardAt + Self.absence
     }
 
     /// The agents in the order they first appeared, so rows never reorder.

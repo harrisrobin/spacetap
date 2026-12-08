@@ -99,14 +99,21 @@ extension SpacemanHealthPresentation {
 
     /// When the source stops hearing its agents, their marks leave the
     /// tiles six seconds later.
+    /// 30 seconds later, with no restart answering, the source counts as gone:
+    /// its agents are forgotten and the console leaves. A report brings them back.
     private func scheduleAgentStaleness() {
         agentStaleTask?.cancel()
         agentStaleTask = nil
-        guard let staleAt = agentRoster.staleAt else { return }
+        guard let staleAt = agentRoster.staleAt, let goneAt = agentRoster.goneAt else { return }
         agentStaleTask = Task { [weak self, clock] in
             do { try await clock.sleep(until: staleAt) } catch { return }
-            guard let self, !Task.isCancelled else { return }
-            self.publishMap(at: staleAt)
+            guard !Task.isCancelled else { return }
+            self?.publishMap(at: staleAt)
+            self?.heldReplyStateChanged()
+            do { try await clock.sleep(until: goneAt) } catch { return }
+            guard let self, !Task.isCancelled, !self.agentRoster.isLive else { return }
+            self.agentRoster.forget()
+            self.publishMap(at: goneAt)
             self.heldReplyStateChanged()
         }
     }

@@ -314,3 +314,33 @@ func agentWireCompatibility() throws {
     """
     #expect(try JSONDecoder().decode(WorkspaceMapTile.self, from: Data(tile.utf8)).agentMark == nil)
 }
+
+@MainActor
+@Test("30 seconds after the source stops answering the console leaves, and it comes back when the source answers", .timeLimit(.minutes(1)))
+func absentSourceRemovesTheConsole() async throws {
+    var desk = await AgentDesk()
+    defer { desk.finish() }
+    await desk.send(AgentDeskFixture.report([sourceAgent("a", .waiting)]))
+    _ = await desk.ask()
+    desk.agents.send(.lost)
+    await desk.waitForAgents { !$0.agentRoster.isLive }
+    // The iPad keeps asking; each request comes when no health check is due.
+    for second in [2, 7, 12, 17, 22, 27] {
+        await desk.clock.advance(to: .seconds(second))
+        let reply = await desk.ask()
+        #expect(reply.agents != nil, "still listed, stale, at \(second) s")
+    }
+    await desk.clock.waitForSleeper(deadline: .seconds(30))
+    await desk.clock.advance(to: .milliseconds(29_999))
+    #expect(desk.health.publishedAgents != nil)
+    await desk.clock.advance(to: .seconds(30))
+    await desk.waitForAgents { $0.publishedAgents == nil }
+    let gone = await desk.ask()
+    #expect(gone.agents == nil && gone.agentUpdate == nil)
+    #expect(desk.health.currentMap?.map.hasAgentMarks == false)
+
+    // Rex answers again: the console comes back.
+    await desk.send(AgentDeskFixture.report([sourceAgent("a", .waiting)]))
+    let back = await desk.ask()
+    #expect(back.agentUpdate?.agents.map(\.name) == ["a"])
+}
