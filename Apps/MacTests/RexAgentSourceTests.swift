@@ -276,7 +276,7 @@ func rexShowsAnAgentAfterTheClientChanged() async throws {
     ])
 }
 
-@Test("the command line never starts a Rex server and reads through pipes only")
+@Test("the command line never starts a Rex server and reads through pipes only", .timeLimit(.minutes(1)))
 func rexCLIArguments() async throws {
     let folder = FileManager.default.temporaryDirectory.appending(path: "rex-\(UUID().uuidString.prefix(8))", directoryHint: .isDirectory)
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)

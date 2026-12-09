@@ -203,14 +203,16 @@ final class SpacemanHealthPresentation {
     var statusDidChange: ((SpacemanHealthStatus) -> Void)?
     /// The last map read could not read Spaceman's saved state, so the iPad's
     /// hidden workspaces show no tile details. The panel's status still reads
-    /// **Ready**, since switching works, so the menu says it instead.
+    /// **Ready**, since switching works, so the menu says it instead. It
+    /// lasts until a read succeeds, the Mac locks or no iPad watches.
     private(set) var mapIncomplete = false {
         didSet { if mapIncomplete != oldValue { statusDidChange?(status) } }
     }
 
-    /// The menu's health line: the status, and whether the map is incomplete.
+    /// The menu's health line: the status, and the plan's words for partial
+    /// availability when tile details could not be read.
     var statusLabel: String {
-        mapIncomplete ? "\(status.label) · map incomplete" : status.label
+        mapIncomplete ? "\(status.label) · tile details unavailable" : status.label
     }
 
     init(
@@ -426,6 +428,8 @@ final class SpacemanHealthPresentation {
         if !hasRemoteWatcher {
             mapWatchStartedAt = nil
             mapReadQueued = false
+            // No reads run without an iPad, so nothing would clear it.
+            mapIncomplete = false
             stateWatchTask?.cancel()
             stateWatchTask = nil
             sessionWatchTask?.cancel()

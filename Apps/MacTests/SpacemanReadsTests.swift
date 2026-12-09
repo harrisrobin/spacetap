@@ -174,6 +174,23 @@ struct SpacemanSettingsTests {
     }
 }
 
+@Test("a live map read is incomplete only when the state file is there and cannot be read (#87)")
+func liveMapReadReportsAnUnreadableState() async throws {
+    let desk = try FakeSpacemanDesk()
+    defer { desk.stop() }
+    let reader = desk.reader()
+    #expect(try await reader.readMap(sharing: nil).incomplete == false)
+
+    // A folder where the file should be: there, and unreadable.
+    try FileManager.default.removeItem(at: desk.stateFile)
+    try FileManager.default.createDirectory(at: desk.stateFile, withIntermediateDirectories: false)
+    #expect(try await reader.readMap(sharing: nil).incomplete == true)
+
+    // Not saved yet is normal.
+    try FileManager.default.removeItem(at: desk.stateFile)
+    #expect(try await reader.readMap(sharing: nil).incomplete == false)
+}
+
 @Suite("Watching Spaceman's folder")
 struct SpacemanFolderWatchTests {
     @Test("a rewritten state file or config file is a change; Spaceman's temporary files are not", .timeLimit(.minutes(1)))
