@@ -565,3 +565,31 @@ func successiveUpdatesBelowAShortMap() async throws {
     #expect(view.card(forWorkspace: "4", onDisplay: "display-b") != nil)
     #expect(view.card(forWorkspace: "5", onDisplay: "display-b") == nil)
 }
+
+@MainActor
+@Test("when a workspace empties, the cards after it glide to their new places")
+func structuralUpdateStillSprings() throws {
+    let (window, view) = try hostedMapView(width: 1100)
+    defer { window.isHidden = true }
+    func studio(empty: Set<String>) -> WorkspaceMap {
+        WorkspaceMap(displays: [.init(id: "display-a", name: "Studio", workspaces: ["1", "2", "3", "4"].enumerated().map { index, label in
+            .init(label: label, tileDetailsAvailable: true,
+                  tiles: empty.contains(label) ? [] : [tile("Notes", slot: UInt64(index), x: 0, y: 0, width: 1, height: 1)],
+                  isOnScreen: index == 0, isFullscreenLayout: false)
+        })])
+    }
+
+    view.show(LiveMapCards(map: studio(empty: [])))
+    window.layoutIfNeeded()
+    let three = try #require(view.card(forWorkspace: "3"))
+    let before = three.frame
+    // The map's entrance is still playing; only the update's motion counts.
+    view.collectionView.visibleCells.forEach { $0.layer.removeAllAnimations() }
+    #expect(three.layer.animationKeys() == nil)
+
+    // Workspace 2 leaves for the empty line, so 3 takes its place.
+    view.show(LiveMapCards(map: studio(empty: ["2"])))
+    #expect(view.card(forWorkspace: "3") === three)
+    #expect(three.frame != before)
+    #expect(three.layer.animationKeys()?.isEmpty == false)
+}

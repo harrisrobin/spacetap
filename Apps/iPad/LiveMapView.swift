@@ -130,11 +130,6 @@ final class LiveMapView: UIView {
     /// appears or goes glides with a spring.
     func show(_ cards: LiveMapCards?) {
         guard cards != self.cards else { return }
-        // A layout already pending (the console reshaping the map, say) runs
-        // now, from the cards on screen. Inside the update below it would
-        // spring the map's bounds along with the cards, and UIKit can trip
-        // over bounds that animate during an update (#83).
-        layoutIfNeeded()
         let appearing = self.cards == nil && cards != nil
         let previousCards = cardsByID
         let previousEmpties = emptyLinesByID
