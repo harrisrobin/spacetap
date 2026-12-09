@@ -58,42 +58,53 @@ nonisolated struct RexCLI: RexCommandRunning {
 
     @concurrent
     func run(_ arguments: [String]) async throws -> Data {
-        guard let executable else { throw RexCLIError.notInstalled }
-        let process = Process()
-        process.executableURL = executable
-        process.arguments = [Self.autostartOff, Self.timeout] + arguments
-        let output = Pipe()
-        process.standardOutput = output
-        process.standardError = FileHandle.nullDevice
-        process.standardInput = FileHandle.nullDevice
-        try process.run()
         // Read to the end before waiting, so a large answer cannot fill the pipe and stall.
-        let data = output.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
-        guard process.terminationStatus == 0 else { throw RexCLIError.commandFailed }
-        return data
+        try collect([Self.autostartOff, Self.timeout] + arguments) { $0.readDataToEndOfFile() }
     }
 
     @concurrent
     func tail(_ arguments: [String], bytes: Int) async throws -> Data {
-        guard let executable else { throw RexCLIError.notInstalled }
-        let process = Process()
-        process.executableURL = executable
-        process.arguments = [Self.autostartOff, Self.timeout] + arguments
-        let output = Pipe()
-        process.standardOutput = output
-        process.standardError = FileHandle.nullDevice
-        process.standardInput = FileHandle.nullDevice
-        try process.run()
-        var kept = Data()
-        let handle = output.fileHandleForReading
-        while let chunk = try handle.read(upToCount: 65_536), !chunk.isEmpty {
-            kept.append(chunk)
-            if kept.count > bytes * 2 { kept = Data(kept.suffix(bytes)) }
+        try collect([Self.autostartOff, Self.timeout] + arguments) { handle in
+            var kept = Data()
+            while let chunk = try handle.read(upToCount: 65_536), !chunk.isEmpty {
+                kept.append(chunk)
+                if kept.count > bytes * 2 { kept = Data(kept.suffix(bytes)) }
+            }
+            return Data(kept.suffix(bytes))
         }
-        process.waitUntilExit()
-        guard process.terminationStatus == 0 else { throw RexCLIError.commandFailed }
-        return Data(kept.suffix(bytes))
+    }
+
+    /// Runs `rex` once and returns what `read` took from its output.
+    ///
+    /// A pipe's handle closes its descriptor only when it is freed, and
+    /// Foundation hands it out autoreleased. The follower makes these calls
+    /// back to back in one long task, on a thread whose autorelease pool is
+    /// not drained between them, so each call used to leave its pipe open
+    /// until the companion ran out of descriptors (#87). The pool frees what
+    /// the call made, and the read end is closed outright as well.
+    private func collect(_ arguments: [String], read: (FileHandle) throws -> Data) throws -> Data {
+        guard let executable else { throw RexCLIError.notInstalled }
+        return try autoreleasepool {
+            let process = Process()
+            process.executableURL = executable
+            process.arguments = arguments
+            let output = Pipe()
+            let reading = output.fileHandleForReading
+            defer {
+                try? reading.close()
+                // `run` closes the write end once the child has it; this
+                // covers a launch that failed.
+                try? output.fileHandleForWriting.close()
+            }
+            process.standardOutput = output
+            process.standardError = FileHandle.nullDevice
+            process.standardInput = FileHandle.nullDevice
+            try process.run()
+            let data = try read(reading)
+            process.waitUntilExit()
+            guard process.terminationStatus == 0 else { throw RexCLIError.commandFailed }
+            return data
+        }
     }
 
     func lines(_ arguments: [String]) -> AsyncThrowingStream<String, Error> {
@@ -102,18 +113,35 @@ nonisolated struct RexCLI: RexCommandRunning {
             continuation.finish(throwing: RexCLIError.notInstalled)
             return stream
         }
+        // Each restart of `rex events` would otherwise leave its pipe open, as
+        // `collect` explains.
+        autoreleasepool {
+            follow(executable, [Self.autostartOff] + arguments, into: continuation)
+        }
+        return stream
+    }
+
+    private func follow(
+        _ executable: URL,
+        _ arguments: [String],
+        into continuation: AsyncThrowingStream<String, Error>.Continuation
+    ) {
         let process = Process()
         process.executableURL = executable
-        process.arguments = [Self.autostartOff] + arguments
+        process.arguments = arguments
         let output = Pipe()
         process.standardOutput = output
         process.standardError = FileHandle.nullDevice
         process.standardInput = FileHandle.nullDevice
         let buffer = Mutex(Data())
+        // The handler alone reads and closes the read end, so the handle is
+        // never closed under a read in progress. Ending the stream early kills
+        // `rex`, and the end of its output still arrives here.
         output.fileHandleForReading.readabilityHandler = { handle in
             let chunk = handle.availableData
             guard !chunk.isEmpty else {
                 handle.readabilityHandler = nil
+                try? handle.close()
                 continuation.finish()
                 return
             }
@@ -131,12 +159,18 @@ nonisolated struct RexCLI: RexCommandRunning {
         // The stream ends at the end of the output, not when the process exits:
         // an exit can be seen before the last lines have been read from the pipe.
         continuation.onTermination = { _ in
-            output.fileHandleForReading.readabilityHandler = nil
             // `rex events` ignores an alarm, so it is killed outright.
             if process.isRunning { kill(process.processIdentifier, SIGKILL) }
         }
-        do { try process.run() } catch { continuation.finish(throwing: error) }
-        return stream
+        do {
+            try process.run()
+        } catch {
+            // No output will ever arrive, so nothing else closes the pipe.
+            output.fileHandleForReading.readabilityHandler = nil
+            try? output.fileHandleForReading.close()
+            try? output.fileHandleForWriting.close()
+            continuation.finish(throwing: error)
+        }
     }
 }
 
