@@ -44,7 +44,7 @@ The panel is always dark, whatever the iPad's appearance setting. All text meets
 | on-screen tile | `#243C36` | its tiles |
 | focused tile | `#31554A` with a 1.5 point inner ring of mint at 55% | the tile with keyboard focus |
 | pending tile | `#2D5248` with a 1.5 point inner ring of mint at 35% | a tile whose tap awaits its answer |
-| pending header | mint at 16% | a card header or empty-line button whose tap awaits its answer |
+| pending header | mint at 16% | a card header or empty-line button whose tap awaits its answer. On a card header it is an inset shape, not the whole target: as far from the card's top as from its sides, lined up with the tiles' outer edges, 3 points (a tile gap) above the tiles, with the card's corner radius minus that gap (11.5 points and a 4.5 point radius at regular and wide widths, 9.5 and 4.5 at compact). A pressed header's white at 7% takes the same shape. |
 | mint | `#8EE4C3` | the on-screen outline (2 points) and marker, the Ready dot |
 | amber | `#F3C26B` | a status that needs attention |
 | red | `#FF8177` | a failed switch |
@@ -62,7 +62,7 @@ Tertiary text sits only on the background, a card or the on-screen card, where i
 
 The system font throughout, sized through text styles so it follows the owner's text size.
 
-- **Workspace label:** 22 point bold, rounded design, tabular digits. The header is 44 points, or the label's line height plus 16 when that is taller.
+- **Workspace label:** 22 point bold, rounded design, tabular digits. The header is 44 points, or the label's line height plus 16 when that is taller. The label, name and markers sit on the middle of the header's pending shape, at rest too, so the shape frames them evenly when it shows; that is half the card's padding below the header's own middle: 5 points at regular and wide widths, 4 at compact.
 - **On screen, View only:** 12 point semibold.
 - **Tile name:** 11 point medium, one line, cut at the end.
 - **Display name:** 14 point semibold.
@@ -266,6 +266,8 @@ Drawn by the hosted tests from a fixture desk like the one in the reference pict
 <img src="design/built/panel-375.png" alt="The built panel at 375 points" width="280"> <img src="design/built/panel-320.png" alt="The built panel at 320 points" width="240">
 
 <img src="design/built/panel-state-slow-tap.png" alt="A slow tap: the pending tile lit, the rest dimmed" width="200"> <img src="design/built/panel-state-switch-failed.png" alt="Switch failed" width="200"> <img src="design/built/panel-state-paused.png" alt="Spaceman paused" width="200"> <img src="design/built/panel-state-locked.png" alt="Mac locked" width="200">
+
+<img src="design/built/card-pending-header-1194.png" alt="A card at 1194 points whose header's tap is pending: the mint shape inset inside the header, the label on its middle" width="303">
 
 The agent console, names and titles, drawn from the same fixture desk with five invented agents:
 

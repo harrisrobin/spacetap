@@ -45,6 +45,13 @@ public struct LiveMapLayout: Equatable, Sendable {
         public let frame: CGRect
         /// Relative to the card.
         public let headerFrame: CGRect
+        /// Where the header's pressed and pending tint is drawn, relative to
+        /// the card: inside the header, as far from the card's top as from its
+        /// sides, lined up with the tiles' outer edges, and a tile gap above them.
+        public let headerTintFrame: CGRect
+        /// The tint's corners: the card's minus the gap around the tint, so
+        /// they sit inside the card's.
+        public let headerTintCornerRadius: CGFloat
         /// Relative to the card.
         public let diagramFrame: CGRect
         /// Each tile's rectangle relative to the diagram, by tile identity.
@@ -179,6 +186,7 @@ public struct LiveMapLayout: Equatable, Sendable {
                 )
                 cards[item.id] = Self.card(
                     item, frame: frame, header: headerHeight, diagram: diagram, padding: p,
+                    cornerRadius: metrics.cornerRadius,
                     showsTileNames: showsTileNames, slim: accessibilityText || card.width < Self.slimCardWidth
                 )
             }
@@ -228,6 +236,7 @@ public struct LiveMapLayout: Equatable, Sendable {
         header: CGFloat,
         diagram: CGSize,
         padding: CGFloat,
+        cornerRadius: CGFloat,
         showsTileNames: Bool,
         slim: Bool
     ) -> Card {
@@ -241,9 +250,16 @@ public struct LiveMapLayout: Equatable, Sendable {
             ).insetBy(dx: tileInset, dy: tileInset)
         }
         let crowded = tiles.values.contains { $0.width < minimumTarget - 0.001 || $0.height < minimumTarget - 0.001 }
+        // A tile's outer edge is the padding and its inset from the card's
+        // side; the tint keeps that gap above it too, and two tile insets,
+        // the gap between two tiles, above the diagram's tiles.
+        let gap = padding + tileInset
+        let tint = CGRect(x: gap, y: gap, width: diagram.width - 2 * tileInset, height: header - tileInset - gap)
         return Card(
             id: card.id, frame: frame,
             headerFrame: CGRect(x: padding, y: 0, width: diagram.width, height: header),
+            headerTintFrame: tint,
+            headerTintCornerRadius: max(0, cornerRadius - gap),
             diagramFrame: CGRect(x: padding, y: header, width: diagram.width, height: diagram.height),
             tileFrames: tiles, isCrowded: crowded, isSlim: slim, showsTileNames: showsTileNames
         )

@@ -284,7 +284,7 @@ final class WorkspaceCardCell: UICollectionViewCell {
             view.isLiftedAway = lifted
             view.moveDim = !moveLook.isHolding || lifted ? 1 : (landing ? LiveMapMoveLook.landingTileDim : LiveMapMoveLook.tileDim)
         }
-        headerControl.configure(card, slim: cardLayout?.isSlim ?? false, compact: widthClass == .compact, cornerRadius: max(4, cornerRadius - 4))
+        headerControl.configure(card, slim: cardLayout?.isSlim ?? false, compact: widthClass == .compact)
         detailBorder.strokeColor = PanelTheme.glyph.cgColor
         detailBorder.isHidden = card.content != .tileDetailsUnavailable
         // At compact widths the dashed outline carries the meaning alone; VoiceOver still says it.
@@ -305,6 +305,10 @@ final class WorkspaceCardCell: UICollectionViewCell {
         super.layoutSubviews()
         guard let layout = cardLayout, let card else { return }
         headerControl.place(in: layout.headerFrame)
+        headerControl.placeTint(
+            in: layout.headerTintFrame.offsetBy(dx: -layout.headerFrame.minX, dy: -layout.headerFrame.minY),
+            cornerRadius: layout.headerTintCornerRadius
+        )
         diagram.frame = layout.diagramFrame
         windowListButton.frame = diagram.bounds
         for tile in card.tiles {

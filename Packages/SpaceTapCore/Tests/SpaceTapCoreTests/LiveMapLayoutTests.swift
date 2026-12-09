@@ -214,3 +214,36 @@ func emptyLinePlacement() throws {
         #expect(group.frame.maxY == line.maxY)
     }
 }
+
+@Test("a header's tint keeps the side gap above it, lines up with the tiles, sits a tile gap above them and nests its corners in the card's", arguments: widths)
+func headerTint(width: CGFloat) {
+    let cards = LiveMapCards(map: desks[1].map)
+    for headerHeight in [LiveMapLayout.minimumTarget, 70] {
+        let layout = LiveMapLayout(width: width, cards: cards, headerHeight: headerHeight, accessibilityText: headerHeight > 44)
+        let tileGap = 2 * LiveMapLayout.tileInset
+        var tiled = 0
+        for card in layout.cards.values {
+            let tint = card.headerTintFrame
+            let sideGap = card.diagramFrame.minX + LiveMapLayout.tileInset
+            #expect(tint.minX == sideGap, "leading edge at \(width)")
+            #expect(card.frame.width - tint.maxX == sideGap, "trailing edge at \(width)")
+            #expect(tint.minY == sideGap, "top gap at \(width)")
+            #expect(card.diagramFrame.minY + LiveMapLayout.tileInset - tint.maxY == tileGap, "gap above the tiles at \(width)")
+            #expect(card.headerFrame.contains(tint))
+            // Against the real tiles too: every tiled card on this desk spans its diagram.
+            if let left = card.tileFrames.values.map(\.minX).min(), let right = card.tileFrames.values.map(\.maxX).max() {
+                #expect(abs(tint.minX - (card.diagramFrame.minX + left)) < 0.001, "leading tile edge at \(width)")
+                #expect(abs(tint.maxX - (card.diagramFrame.minX + right)) < 0.001, "trailing tile edge at \(width)")
+                tiled += 1
+            }
+            #expect(card.headerTintCornerRadius == layout.metrics.cornerRadius - sideGap)
+        }
+        #expect(tiled > 0)
+    }
+    let wide = LiveMapLayout(width: 1194, cards: cards)
+    let two = wide.cards[cards.groups[0].cards[1].id]!
+    #expect(two.headerTintFrame == CGRect(x: 11.5, y: 11.5, width: 232, height: 31))
+    #expect(two.headerTintCornerRadius == 4.5)
+    let compact = LiveMapLayout(width: 375, cards: cards)
+    #expect(compact.cards[cards.groups[0].cards[1].id]!.headerTintFrame.minY == 9.5)
+}
