@@ -158,8 +158,13 @@ final class LiveMapView: UIView {
         snapshot.reconfigureItems(changedCards + changedEmpties)
         let structural = dataSource.snapshot().itemIdentifiers != snapshot.itemIdentifiers
             || dataSource.snapshot().sectionIdentifiers != snapshot.sectionIdentifiers
-        // Tile frames and crowding follow the new cards even when no item moves.
-        layout.invalidateLayout()
+        // Tile frames and crowding follow the new cards even when no item
+        // moves. A structural update lays the map out again itself, once the
+        // collection view holds the new items. Invalidating first would make
+        // UIKit lay the old items out from the new cards at the start of the
+        // update, leaving visible cells without attributes, which it treats
+        // as fatal (#83).
+        if !structural { layout.invalidateLayout() }
         if structural, window != nil, !appearing {
             UIView.animate(springDuration: PanelTheme.Duration.spring, bounce: 0, options: [.allowUserInteraction]) {
                 self.dataSource.apply(snapshot, animatingDifferences: true)
