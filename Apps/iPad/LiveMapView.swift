@@ -130,6 +130,11 @@ final class LiveMapView: UIView {
     /// appears or goes glides with a spring.
     func show(_ cards: LiveMapCards?) {
         guard cards != self.cards else { return }
+        // A layout already pending (the console reshaping the map, say) runs
+        // now, from the cards on screen. Inside the update below it would
+        // spring the map's bounds along with the cards, and UIKit can trip
+        // over bounds that animate during an update (#83).
+        layoutIfNeeded()
         let appearing = self.cards == nil && cards != nil
         let previousCards = cardsByID
         let previousEmpties = emptyLinesByID
@@ -158,8 +163,13 @@ final class LiveMapView: UIView {
         snapshot.reconfigureItems(changedCards + changedEmpties)
         let structural = dataSource.snapshot().itemIdentifiers != snapshot.itemIdentifiers
             || dataSource.snapshot().sectionIdentifiers != snapshot.sectionIdentifiers
-        // Tile frames and crowding follow the new cards even when no item moves.
-        layout.invalidateLayout()
+        // Tile frames and crowding follow the new cards even when no item
+        // moves. A structural update lays the map out again itself, once the
+        // collection view holds the new items. Invalidating first would make
+        // UIKit lay the old items out from the new cards at the start of the
+        // update, leaving visible cells without attributes, which it treats
+        // as fatal (#83).
+        if !structural { layout.invalidateLayout() }
         if structural, window != nil, !appearing {
             UIView.animate(springDuration: PanelTheme.Duration.spring, bounce: 0, options: [.allowUserInteraction]) {
                 self.dataSource.apply(snapshot, animatingDifferences: true)

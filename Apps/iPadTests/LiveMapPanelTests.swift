@@ -517,3 +517,51 @@ func dimmingReachesEveryCard() async throws {
     window.layoutIfNeeded()
     #expect(spoken().allSatisfy { $0 == nil })
 }
+
+/// Two displays of six workspaces; the named ones have no windows and sit on
+/// their display's empty line.
+private func twoDisplays(emptyOnSide empty: Set<String>) -> WorkspaceMap {
+    let labels = ["1", "2", "3", "4", "5", "6"]
+    func workspaces(_ display: Int, empty: Set<String>) -> [WorkspaceMapWorkspace] {
+        labels.enumerated().map { index, label in
+            .init(label: label, tileDetailsAvailable: true,
+                  tiles: empty.contains(label) ? [] : [tile("Notes", slot: UInt64(display * 10 + index), x: 0, y: 0, width: 1, height: 1)],
+                  isOnScreen: index == 0, isFullscreenLayout: false)
+        }
+    }
+    return WorkspaceMap(displays: [
+        .init(id: "display-a", name: "Studio", workspaces: workspaces(1, empty: [])),
+        .init(id: "display-b", name: "Side", workspaces: workspaces(2, empty: empty)),
+    ])
+}
+
+@MainActor
+@Test("in a map shorter than its cards, the lower display can lose cards one update after another", .timeLimit(.minutes(1)))
+func successiveUpdatesBelowAShortMap() async throws {
+    // The agent console squeezes the map, so the second display's cards sit
+    // below its edge. A structural update there, then another a moment later,
+    // used to end in a UIKit assertion on the panel (#83).
+    let (window, view) = try hostedMapView(width: 1100)
+    defer { window.isHidden = true }
+    view.autoresizingMask = []
+    view.frame.size.height = 250
+    window.layoutIfNeeded()
+
+    view.show(LiveMapCards(map: twoDisplays(emptyOnSide: [])))
+    window.layoutIfNeeded()
+    view.show(LiveMapCards(map: twoDisplays(emptyOnSide: ["6"])))
+    // The crash needed the run loop to turn once after the first update.
+    try await Task.sleep(for: .milliseconds(25))
+    view.show(LiveMapCards(map: twoDisplays(emptyOnSide: ["5", "6"])))
+    window.layoutIfNeeded()
+    // The layout describes the cards now shown, not the ones before.
+    #expect(view.currentLayout.map { Set($0.cards.keys) } == Set(view.cards?.cards.map(\.id) ?? []))
+
+    // Scrolled to the bottom, the lower display shows what the Mac said.
+    let collection = view.collectionView
+    collection.contentOffset.y = collection.contentSize.height - collection.bounds.height + collection.adjustedContentInset.bottom
+    window.layoutIfNeeded()
+    #expect(view.emptyLine(onDisplay: "display-b")?.controls.map(\.emptyLabel.label) == ["5", "6"])
+    #expect(view.card(forWorkspace: "4", onDisplay: "display-b") != nil)
+    #expect(view.card(forWorkspace: "5", onDisplay: "display-b") == nil)
+}
