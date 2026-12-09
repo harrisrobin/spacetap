@@ -250,7 +250,14 @@ func pendingHeaderPicture() async throws {
     #expect(header.tintFill == PanelTheme.headerPressed)
     #expect(header.tintFrame == inHeader)
     #expect(header.backgroundColor == nil)
+    // A cancelled press and a lifted finger both leave nothing behind.
     header.cancelPress()
+    #expect(header.tintFill == nil)
+    header.sendActions(for: .touchDown)
+    #expect(header.tintFill == PanelTheme.headerPressed)
+    header.sendActions(for: .touchUpInside)
+    #expect(!header.isPressed)
+    #expect(header.tintFill == nil)
 }
 
 @MainActor
@@ -280,7 +287,6 @@ func headerTintAtAccessibilitySize() throws {
     header.layoutIfNeeded()
     #expect(header.label.font.pointSize > 22)
     #expect(header.bounds.height == height)
-    #expect(header.tintFrame.minY == cardLayout.diagramFrame.minX + 1.5)
     #expect(header.showsOnScreenDot)
     #expect(abs(header.label.frame.midY - tint.midY) < 0.5)
     #expect(abs(header.dotFrame.midY - tint.midY) < 0.5)

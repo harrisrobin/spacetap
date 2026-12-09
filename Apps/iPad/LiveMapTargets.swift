@@ -246,7 +246,6 @@ final class LiveMapHeadingControl: LiveMapTargetControl {
     var tintFrame: CGRect { tint.frame }
     var tintCornerRadius: CGFloat { tint.layer.cornerRadius }
     var tintFill: UIColor? { tint.backgroundColor }
-    var markerFrame: CGRect { marker.frame }
     var dotFrame: CGRect { dot.frame }
 
     // The tint carries the colours; the target around it stays clear.

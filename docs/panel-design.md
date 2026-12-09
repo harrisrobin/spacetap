@@ -62,7 +62,7 @@ Tertiary text sits only on the background, a card or the on-screen card, where i
 
 The system font throughout, sized through text styles so it follows the owner's text size.
 
-- **Workspace label:** 22 point bold, rounded design, tabular digits. The header is 44 points, or the label's line height plus 16 when that is taller. The label, name and markers sit on the middle of the header's pending shape, at rest too, so the shape frames them evenly when it shows; that is about 5 points below the header's own middle.
+- **Workspace label:** 22 point bold, rounded design, tabular digits. The header is 44 points, or the label's line height plus 16 when that is taller. The label, name and markers sit on the middle of the header's pending shape, at rest too, so the shape frames them evenly when it shows; that is half the card's padding below the header's own middle: 5 points at regular and wide widths, 4 at compact.
 - **On screen, View only:** 12 point semibold.
 - **Tile name:** 11 point medium, one line, cut at the end.
 - **Display name:** 14 point semibold.

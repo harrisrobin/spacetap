@@ -221,6 +221,7 @@ func headerTint(width: CGFloat) {
     for headerHeight in [LiveMapLayout.minimumTarget, 70] {
         let layout = LiveMapLayout(width: width, cards: cards, headerHeight: headerHeight, accessibilityText: headerHeight > 44)
         let tileGap = 2 * LiveMapLayout.tileInset
+        var tiled = 0
         for card in layout.cards.values {
             let tint = card.headerTintFrame
             let sideGap = card.diagramFrame.minX + LiveMapLayout.tileInset
@@ -229,8 +230,15 @@ func headerTint(width: CGFloat) {
             #expect(tint.minY == sideGap, "top gap at \(width)")
             #expect(card.diagramFrame.minY + LiveMapLayout.tileInset - tint.maxY == tileGap, "gap above the tiles at \(width)")
             #expect(card.headerFrame.contains(tint))
+            // Against the real tiles too: every tiled card on this desk spans its diagram.
+            if let left = card.tileFrames.values.map(\.minX).min(), let right = card.tileFrames.values.map(\.maxX).max() {
+                #expect(abs(tint.minX - (card.diagramFrame.minX + left)) < 0.001, "leading tile edge at \(width)")
+                #expect(abs(tint.maxX - (card.diagramFrame.minX + right)) < 0.001, "trailing tile edge at \(width)")
+                tiled += 1
+            }
             #expect(card.headerTintCornerRadius == layout.metrics.cornerRadius - sideGap)
         }
+        #expect(tiled > 0)
     }
     let wide = LiveMapLayout(width: 1194, cards: cards)
     let two = wide.cards[cards.groups[0].cards[1].id]!
