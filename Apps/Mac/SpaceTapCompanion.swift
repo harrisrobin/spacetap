@@ -90,7 +90,7 @@ private final class CompanionDelegate: NSObject, NSApplicationDelegate, NSMenuDe
         let pair = menu.addItem(withTitle: "Pair an iPad", action: #selector(pairIPad), keyEquivalent: "")
         pair.target = self
         menu.addItem(.separator())
-        let healthItem = menu.addItem(withTitle: health.status.label, action: nil, keyEquivalent: "")
+        let healthItem = menu.addItem(withTitle: health.statusLabel, action: nil, keyEquivalent: "")
         self.healthItem = healthItem
         menu.addItem(.separator())
         let showMap = menu.addItem(withTitle: "Show Workspace Map", action: #selector(showWorkspaceMap), keyEquivalent: "")
@@ -124,7 +124,7 @@ private final class CompanionDelegate: NSObject, NSApplicationDelegate, NSMenuDe
         // `spacetap` reaches the companion here whether or not an iPad watches.
         commands = CompanionCommands.start(path: CommandSocketServer.installedPath, health: health)
         health.statusDidChange = { [weak self] status in
-            self?.healthItem?.title = status.label
+            self?.healthItem?.title = self?.health.statusLabel ?? status.label
             self?.workspaceMap.healthDidChange(status)
         }
     }

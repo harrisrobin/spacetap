@@ -91,3 +91,45 @@ func endedLinesCloseTheirPipe() async throws {
     }
     #expect(after - before < 10)
 }
+
+@Test("a missing Spaceman state file is normal, but one that cannot be read is reported (#87)")
+func unreadableStateIsReported() throws {
+    let folder = FileManager.default.temporaryDirectory.appending(path: "state-\(UUID().uuidString.prefix(8))", directoryHint: .isDirectory)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: folder) }
+
+    let missing = InstalledSpacemanMapReader.readState(folder.appending(path: "workspace-state.json"))
+    #expect(missing.data == nil && !missing.unreadable)
+
+    let file = folder.appending(path: "saved.json")
+    try Data("{}".utf8).write(to: file)
+    let read = InstalledSpacemanMapReader.readState(file)
+    #expect(read.data == Data("{}".utf8) && !read.unreadable)
+
+    // A folder where the file should be fails to read the way a companion
+    // out of descriptors does: the file is there, and reading it fails.
+    let unreadable = InstalledSpacemanMapReader.readState(folder)
+    #expect(unreadable.data == nil && unreadable.unreadable)
+}
+
+@MainActor
+@Test("the menu says the map is incomplete while the state file cannot be read, and stops once it can (#87)")
+func menuSaysTheMapIsIncomplete() async throws {
+    let health = SpacemanHealthPresentation(
+        source: TestHealthSource(), clock: TestHealthClock(), mapReader: TestMapReader(), session: TestSessionSource()
+    )
+    var labels: [String] = []
+    health.statusDidChange = { [unowned health] _ in labels.append(health.statusLabel) }
+    let map = testMap(onScreen: "1")
+
+    health.recordMapRead(LiveMapRead(map: map, incomplete: true), at: .zero, ticket: health.nextMapReadTicket())
+    #expect(health.statusLabel == "Checking Spaceman… · map incomplete")
+    health.recordMapRead(LiveMapRead(map: map, incomplete: true), at: .seconds(1), ticket: health.nextMapReadTicket())
+    health.recordMapRead(LiveMapRead(map: map), at: .seconds(2), ticket: health.nextMapReadTicket())
+    #expect(health.statusLabel == "Checking Spaceman…")
+    #expect(labels == ["Checking Spaceman… · map incomplete", "Checking Spaceman…"])
+
+    health.recordMapRead(LiveMapRead(map: map, incomplete: true), at: .seconds(3), ticket: health.nextMapReadTicket())
+    health.sessionLocked()
+    #expect(health.statusLabel == "Checking Spaceman…")
+}

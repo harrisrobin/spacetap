@@ -201,6 +201,17 @@ final class SpacemanHealthPresentation {
         didSet { statusDidChange?(status) }
     }
     var statusDidChange: ((SpacemanHealthStatus) -> Void)?
+    /// The last map read could not read Spaceman's saved state, so the iPad's
+    /// hidden workspaces show no tile details. The panel's status still reads
+    /// **Ready**, since switching works, so the menu says it instead.
+    private(set) var mapIncomplete = false {
+        didSet { if mapIncomplete != oldValue { statusDidChange?(status) } }
+    }
+
+    /// The menu's health line: the status, and whether the map is incomplete.
+    var statusLabel: String {
+        mapIncomplete ? "\(status.label) · map incomplete" : status.label
+    }
 
     init(
         source: any SpacemanHealthSource,
@@ -574,6 +585,7 @@ final class SpacemanHealthPresentation {
         rememberedWindows = [:]
         currentIconSources = [:]
         mapReadAt = nil
+        mapIncomplete = false
         screenReads = [:]
         // A locked Mac sends no asks: the terminal's prompts carry on alone.
         withdrawAllAsks()
@@ -671,6 +683,7 @@ final class SpacemanHealthPresentation {
         guard let result, ticket > latestRecordedRead else { return }
         latestRecordedRead = ticket
         mapReadAt = finishedAt
+        mapIncomplete = result.incomplete
         currentIconSources = result.iconSources
         // A new window behind an unchanged tile is a new version too, so a
         // tap names exactly the windows the iPad was shown.
