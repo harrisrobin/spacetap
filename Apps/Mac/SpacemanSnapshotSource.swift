@@ -19,11 +19,17 @@ nonisolated struct LiveMapRead: Sendable {
     let iconSources: [String: URL]
     /// The windows behind the map's tiles. It never leaves the Mac.
     let evidence: LiveMapEvidence
+    /// Spaceman's saved state could not be read, so hidden workspaces show
+    /// no tile details though they may have some.
+    let incomplete: Bool
 
-    init(map: WorkspaceMap, iconSources: [String: URL] = [:], evidence: LiveMapEvidence = .init()) {
+    init(
+        map: WorkspaceMap, iconSources: [String: URL] = [:], evidence: LiveMapEvidence = .init(), incomplete: Bool = false
+    ) {
         self.map = map
         self.iconSources = iconSources.filter { map.iconKeys.contains($0.key) }
         self.evidence = evidence
+        self.incomplete = incomplete
     }
 }
 
@@ -70,9 +76,12 @@ nonisolated struct InstalledSpacemanMapReader: LiveMapReading {
     @concurrent
     func readMap(sharing liveState: SpacemanLiveState?) async throws -> LiveMapRead {
         do {
-            let (input, iconSources) = try await captureInput(sharing: liveState)
+            let (input, iconSources, stateUnreadable) = try await captureInput(sharing: liveState)
             let captured = try WorkspaceMapCapture().captureWithEvidence(input)
-            return LiveMapRead(map: captured.snapshot.map, iconSources: iconSources, evidence: captured.evidence)
+            return LiveMapRead(
+                map: captured.snapshot.map, iconSources: iconSources, evidence: captured.evidence,
+                incomplete: stateUnreadable
+            )
         } catch {
             // Whatever went wrong, the next read starts from fresh settings.
             settings?.forget()
@@ -83,7 +92,7 @@ nonisolated struct InstalledSpacemanMapReader: LiveMapReading {
     @concurrent
     func captureInput(
         sharing liveState: SpacemanLiveState?
-    ) async throws -> (input: SpacemanCaptureInput, iconSources: [String: URL]) {
+    ) async throws -> (input: SpacemanCaptureInput, iconSources: [String: URL], stateUnreadable: Bool) {
         let kept: SpacemanSettings = if let settings {
             try settings.settings(
                 configFile: FileSignature.of(configFile), displayGeneration: displayGeneration(), runner: runner
@@ -96,7 +105,7 @@ nonisolated struct InstalledSpacemanMapReader: LiveMapReading {
             )
         }
         let live = if let liveState { liveState.debugJSON } else { try await control.query(.debug) }
-        let stateData = try? Data(contentsOf: stateFile)
+        let (stateData, stateUnreadable) = Self.readState(stateFile)
         // NSRunningApplication is thread-safe and returns its properties
         // atomically, so the running apps are read here, off the main actor:
         // with many apps, reading them there held up every reply waiting for it.
@@ -122,7 +131,20 @@ nonisolated struct InstalledSpacemanMapReader: LiveMapReading {
             workspaceStateJSON: stateData,
             applications: applications
         )
-        return (input, iconSources)
+        return (input, iconSources, stateUnreadable)
+    }
+
+    /// The saved state, or nil without it. A file that is not there yet is
+    /// normal: the map simply has no hidden tiles. Any other failure, such as
+    /// a companion out of descriptors, leaves the map incomplete and says so.
+    static func readState(_ file: URL) -> (data: Data?, unreadable: Bool) {
+        do {
+            return (try Data(contentsOf: file), false)
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
+            return (nil, false)
+        } catch {
+            return (nil, true)
+        }
     }
 }
 
